@@ -36,6 +36,8 @@ pub struct LoadedModel {
     pub engine: String,
     /// Caricato con il suo componente visivo (`mmproj`): legge le immagini.
     pub vision: bool,
+    /// Il fattore YaRN con cui il contesto è stato esteso, se lo è (ADR 0030).
+    pub yarn_factor: Option<f64>,
     /// Chiave casuale scelta a ogni avvio: senza, qualunque programma (o
     /// pagina web) sul computer potrebbe usare `llama-server` saltando le
     /// protezioni dell'API locale. Non esce mai dal nucleo.
@@ -172,6 +174,7 @@ impl LocalRuntime {
     /// Carica un modello con la versione di llama.cpp indicata, scaricando
     /// prima quello eventualmente presente. Con `mmproj` il modello legge
     /// anche le immagini; `thinking` dice come se ne spegne il ragionamento.
+    #[allow(clippy::too_many_arguments)]
     pub async fn load(
         &mut self,
         engine: &InstalledEngine,
@@ -180,9 +183,10 @@ impl LocalRuntime {
         params: &LoadParams,
         mmproj: Option<&str>,
         thinking: crate::gguf::ThinkingControl,
+        native_context: Option<u64>,
     ) -> Result<LoadedModel> {
         let port = free_port()?;
-        let args = build_args(model_path, params, port, mmproj, thinking);
+        let args = build_args(model_path, params, port, mmproj, thinking, native_context);
         self.start(
             engine,
             model_path,
@@ -219,7 +223,7 @@ impl LocalRuntime {
         let log = File::create(&log_path)?;
 
         let mut cmd = Command::new(exe);
-        cmd.args(args)
+        cmd.args(&args)
             // Nell'ambiente e non tra gli argomenti: la riga di comando di un
             // processo si legge facilmente (Gestione attività, `wmic`).
             .env("LLAMA_API_KEY", &api_key)
@@ -240,6 +244,10 @@ impl LocalRuntime {
             return Err(e);
         }
 
+        let yarn_factor = args
+            .windows(2)
+            .find(|w| w[0] == "--rope-scale")
+            .and_then(|w| w[1].parse().ok());
         let model = LoadedModel {
             model_path: model_path.to_string(),
             model_name: model_name.to_string(),
@@ -248,6 +256,7 @@ impl LocalRuntime {
             pid,
             engine: engine.dir_name.clone(),
             vision,
+            yarn_factor,
             api_key,
             pinned_host_bytes: 0,
             template: TemplateLimits::default(),

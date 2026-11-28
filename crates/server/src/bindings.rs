@@ -12,7 +12,8 @@
 use app_core::agents::{Agent, AgentSession, LiveState, PendingRequest, SessionStatus};
 use app_core::attachments::{AttachmentInfo, AttachmentKind};
 use app_core::chat::GenerationStats;
-use app_core::gguf::ThinkingControl;
+use app_core::context::ContextPolicy;
+use app_core::gguf::{ContextExtension, ThinkingControl};
 use app_core::instance::{InstallInfo, InstanceKind, LockInfo};
 use app_core::local::runtime::LoadedModel;
 use app_core::local::sysmon::{GpuMemory, MemorySnapshot, ProcessGpuMemory};
@@ -59,6 +60,7 @@ pub fn typescript() -> String {
         InfillReply::decl(&cfg),
         ModelInfo::decl(&cfg),
         ThinkingControl::decl(&cfg),
+        ContextExtension::decl(&cfg),
         LoadedModel::decl(&cfg),
         LoadParams::decl(&cfg),
         Placement::decl(&cfg),
@@ -93,6 +95,7 @@ pub fn typescript() -> String {
         Approval::decl(&cfg),
         ToolSettings::decl(&cfg),
         PermissionLevel::decl(&cfg),
+        ContextPolicy::decl(&cfg),
         ActionRecord::decl(&cfg),
         // Agenti
         Agent::decl(&cfg),

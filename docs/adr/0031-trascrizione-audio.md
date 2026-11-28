@@ -1,0 +1,147 @@
+# 0031 — Trascrizione di file audio con whisper.cpp
+
+**Stato:** accettata (28-11-2026), non ancora realizzata. Le verifiche su
+`whisper-server` della release `b5907` (avvio su Windows, velocità e qualità in italiano,
+formati) sono il primo passo della realizzazione (vedi "Da verificare per primo").
+
+## Contesto
+
+Oggi gli allegati ([CH-5](../requisiti.md)) sono testo, PDF e immagini: un file audio
+viene rifiutato perché "non è un file di testo". L'utente ha registrazioni m4a e mp3 da
+trascrivere e oggi può farlo solo facendo eseguire a un agente whisper.cpp installato a
+mano, con una conferma per ogni comando e il limite di 10 minuti per comando
+([ADR 0008](0008-agenti-e-terminale.md)).
+
+I requisiti escludono la **generazione** di audio, non il suo ascolto: trascrivere è audio
+in ingresso e resta nel perimetro. La trascrizione è anche la base per la voce in chat
+(microfono → testo), che avrà un suo ADR.
+
+Su whisper.cpp (verificato il 28-11-2026 sulla pagina delle release e sul README del
+server):
+
+- le release con i binari sono quelle numerate (`b5907`, 20-11-2026); le `v1.9.x` hanno
+  solo i sorgenti. Per Windows x64 ci sono `whisper-bin-win-cuda-12.4.0-x64.zip`
+  (736 MB, librerie CUDA comprese), `whisper-blas-bin-x64.zip` (22 MB) e
+  `whisper-bin-x64.zip` (9 MB), tutte con impronta SHA-256. **Non c'è una build Vulkan
+  per Windows x64**;
+- `whisper-server` risponde su `POST /inference` (multipart: `file`, `response_format`,
+  `temperature`, `prompt`…), cambia modello con `POST /load`, ha `--language auto`,
+  `--translate`, `--vad` (con un modello VAD a parte) e ascolta su `127.0.0.1` di base;
+- legge **solo WAV**. `--convert` converte gli altri formati ma vuole ffmpeg, e il README
+  stesso avverte di usarlo solo in un ambiente isolato.
+
+## Decisione
+
+### Il motore
+
+- Nuovo modulo `local::whisper`, costruito come la gestione di llama.cpp
+  ([ADR 0002](0002-motore-locale-llama-server.md), [ADR 0014](0014-modelli-locali-varianti-visione-download.md)):
+  build fissata nel codice (`WHISPER_CPP_BUILD = "b5907"`), archivi con dimensione e
+  impronta scritte nel codice e controllate prima dell'estrazione, installazione in
+  `bin/whisper.cpp/b5907-<variante>`.
+- Varianti: **CUDA** (GPU NVIDIA) e **CPU** (`blas`). Chi ha una GPU AMD o Intel usa la
+  CPU finché non esiste una build Vulkan per Windows.
+- `whisper-server` si avvia **solo quando serve** (una trascrizione) su una porta libera
+  di `127.0.0.1`, senza `--convert`, e si chiude dopo 5 minuti senza uso, come il motore
+  degli embedding ([ADR 0017](0017-rag-locale.md)). Ha il suo registro
+  (`whisper-server.log`) nella diagnostica.
+- **Memoria:** sulla GPU il modello Whisper è un processo in più accanto ai modelli di
+  chat, quindi passa dallo stesso controllo dell'[ADR 0029](0029-piu-modelli-locali.md)
+  (stima contro VRAM libera, con il margine). Se non entra, l'errore lo dice e offre di
+  trascrivere **sulla CPU** (più lento) o di scaricare un modello di chat; niente si
+  scarica da solo. Non viola la collocazione unica dell'[ADR 0003](0003-collocazione-memoria.md):
+  quella riguarda un modello e la sua cache KV, e il modello Whisper sta tutto in una
+  sola memoria.
+
+### I modelli
+
+- I modelli Whisper **non sono GGUF** (sono file `ggml-*.bin`): non entrano nella
+  libreria dei modelli di chat. Hanno una sezione a parte, Modelli → Trascrizione, con un
+  elenco breve scritto nel codice (nome, dimensione, impronta, indirizzo su Hugging
+  Face), scaricati con il meccanismo dell'[ADR 0006](0006-download-modelli.md) (file
+  `.part`, ripresa, impronta) in `models/whisper/`.
+- Proposto di base: **large-v3-turbo** (buon compromesso tra velocità e qualità, anche
+  in italiano), con in alternativa una versione quantizzata più piccola e **large-v3**
+  per la qualità massima. Le dimensioni e le impronte si prendono dalla pagina dei
+  modelli quando si scrive l'elenco; questo ADR non le dà per buone.
+- Si può aggiungere un modello già scaricato scegliendo il file.
+
+### Decodifica dell'audio nel nucleo
+
+- I formati si leggono in Rust con **symphonia** (MP3, AAC/M4A, FLAC, OGG/Vorbis, WAV),
+  si portano a **16 kHz mono** e si mandano al server come WAV. Niente ffmpeg: nessun
+  programma in più da scaricare e nessuna conversione affidata a un processo esterno.
+- Un file che symphonia non sa leggere (per esempio un m4a con un codec diverso da AAC)
+  dà un errore chiaro con il nome del formato.
+- **File lunghi:** l'audio si divide in pezzi di circa 10 minuti, tagliati dove c'è
+  silenzio se possibile, e si trascrive un pezzo alla volta. Così si mostra
+  l'avanzamento ("pezzo 3 di 12"), si può interrompere tra un pezzo e l'altro, e una
+  richiesta non resta aperta per un'ora. Il testo di un pezzo va come `prompt` al
+  successivo, per non perdere il filo. Il server tiene il modello caricato tra un pezzo e
+  l'altro.
+
+### Nell'interfaccia
+
+- **In chat:** un file audio allegato (con la graffetta o trascinato) mostra la sua barra
+  di avanzamento sotto la casella e si trascrive **subito**, non all'invio: dura minuti.
+  Finché non ha finito, "Invia" aspetta; si può togliere l'allegato e la trascrizione si
+  ferma. Il risultato diventa un **allegato di testo** ("intervista.m4a (trascrizione)"),
+  quindi va con qualsiasi modello, locale o cloud. Nel messaggio salvato resta il testo,
+  non l'audio.
+- **Trascrivi senza chattare:** in Strumenti → Trascrizione si scelgono uno o più file e
+  si salva il risultato in `.txt`, oppure in `.srt` con i tempi. È la strada per chi deve
+  solo trascrivere, senza passare da una conversazione.
+- **Lingua:** di base "riconosci da sola", con la possibilità di fissarla (più
+  affidabile su file corti o con rumore) e di tradurre in inglese.
+- Il limite di 150.000 caratteri per allegato vale anche qui (circa 2-3 ore di parlato).
+  Oltre, l'allegato si taglia come oggi e l'interfaccia lo dice; il file salvato da
+  "Trascrivi" invece è sempre intero.
+
+### Dati e permessi
+
+- L'audio non lascia il PC (GE-3). I pezzi WAV temporanei stanno nella cartella dati e si
+  cancellano a fine trascrizione, anche se interrotta.
+- Allegare un file non richiede cartelle concesse, come per gli altri allegati: è
+  l'utente a sceglierlo.
+- Per ora **nessuno strumento per gli agenti** e nessun endpoint nell'API locale:
+  arriveranno se servono, con la classe di rischio "lettura" per uno strumento che
+  trascrive un file in una cartella concessa.
+- Nuovo requisito **CH-10**: trascrizione di file audio in locale.
+
+## Alternative scartate
+
+| Alternativa | Motivo |
+|---|---|
+| ffmpeg per convertire (`--convert` o un ffmpeg scaricato dall'app) | Un programma grande in più da scaricare e aggiornare, e una conversione di file arbitrari affidata a un processo esterno, che il README di whisper.cpp stesso sconsiglia fuori da un ambiente isolato |
+| whisper.cpp dentro il nucleo come libreria (`whisper-rs`) | Andrebbe compilato con CUDA insieme all'app, che diventerebbe molto più grande anche per chi non trascrive; un processo a parte si scarica solo se serve e, se si blocca, non porta giù il nucleo |
+| `whisper-cli` lanciato per ogni file invece del server | Ricaricherebbe il modello a ogni pezzo; il server lo tiene caricato |
+| Dare l'audio direttamente a un modello di chat che lo capisce (Voxtral, Qwen2.5-Omni con llama.cpp) | Dipende dal modello caricato, non è verificato con la build b12110, e per una trascrizione fedele Whisper è più affidabile. Si può aggiungere più avanti come allegato "audio" per quei modelli |
+| Trascrizione con un servizio cloud (API Whisper di OpenAI e simili) | Manderebbe registrazioni personali fuori dal PC e costerebbe a ogni minuto; si potrà offrire come scelta esplicita, non di base |
+| Trascrivere al momento dell'invio, come i PDF | Un file di un'ora bloccherebbe l'invio per minuti senza avanzamento |
+
+## Conseguenze
+
+- Un secondo motore da tenere aggiornato, con le sue impronte, come llama.cpp. La build
+  CUDA di whisper.cpp usa CUDA 12.4 e porta le sue librerie (736 MB), separate da quelle
+  di llama.cpp (CUDA 13.4).
+- Una dipendenza nuova nel nucleo (symphonia e un ricampionatore); va controllata la
+  licenza (symphonia è MPL-2.0) e quanto pesa nell'eseguibile.
+- Con un modello di chat da 7B caricato, il modello Whisper di base dovrebbe entrare
+  accanto su 12 GB di VRAM; su schede più piccole spesso si trascrive sulla CPU.
+- La diagnostica e il backup includono le impostazioni della trascrizione, non i modelli
+  (si riscaricano).
+
+## Da verificare per primo, quando si realizza
+
+1. Che `whisper-server` di `b5907` (CUDA e CPU) parta su Windows e trascriva un WAV.
+2. Velocità e qualità in italiano di large-v3-turbo e di large-v3 sui file dell'utente,
+   sulla GPU e sulla CPU (i5-14400F).
+3. Quali `response_format` accetta davvero il server (il README mostra solo `json`; per
+   `.srt` servono i tempi dei segmenti).
+4. Che symphonia legga gli m4a dell'utente (AAC) e gli mp3.
+
+## Rimandato
+
+Voce in chat (microfono e lettura delle risposte), strumento di trascrizione per gli
+agenti, endpoint nell'API locale, riconoscimento di chi parla, build Vulkan quando
+whisper.cpp la pubblicherà per Windows.

@@ -195,6 +195,13 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE conversations ADD COLUMN model TEXT;
     ALTER TABLE conversations ADD COLUMN system_prompt TEXT;
     ",
+    // 14 — contesto pieno con i modelli locali (ADR 0030): il primo messaggio
+    //      che il modello legge ancora e il riassunto di quelli prima. Valgono
+    //      solo finché quel messaggio sta nel ramo che si vede.
+    "
+    ALTER TABLE conversations ADD COLUMN context_cut INTEGER;
+    ALTER TABLE conversations ADD COLUMN context_summary TEXT;
+    ",
 ];
 
 /// Caratteri del risultato conservati nel registro delle azioni.
@@ -597,6 +604,29 @@ impl Store {
             .unwrap_or((None, None)))
     }
 
+    /// Dove il modello locale ha smesso di leggere la conversazione perché il
+    /// contesto era pieno (ADR 0030): il primo messaggio che legge ancora e,
+    /// se i precedenti sono stati riassunti, il riassunto.
+    pub fn context_state(&self, id: i64) -> Result<(Option<i64>, Option<String>)> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT context_cut, context_summary FROM conversations WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((None, None)))
+    }
+
+    pub fn set_context_state(&self, id: i64, cut: Option<i64>, summary: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE conversations SET context_cut = ?2, context_summary = ?3 WHERE id = ?1",
+            params![id, cut, summary],
+        )?;
+        Ok(())
+    }
+
     pub fn set_conversation_model(&self, id: i64, model_json: &str) -> Result<()> {
         self.conn.execute(
             "UPDATE conversations SET model = ?2 WHERE id = ?1",
@@ -691,6 +721,62 @@ impl Store {
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Una conversazione nuova con i messaggi da inizio a `message_id`
+    /// compreso (solo il suo ramo) e le stesse impostazioni: modello, prompt
+    /// di sistema, strumenti. L'originale non cambia.
+    pub fn fork_conversation(&self, conversation_id: i64, message_id: i64, title: &str) -> Result<Conversation> {
+        let tree = self.tree(conversation_id)?;
+        let mut path = Vec::new();
+        let mut next = Some(message_id);
+        while let Some(id) = next {
+            let node = tree
+                .iter()
+                .find(|n| n.id == id)
+                .ok_or_else(|| Error::msg("Messaggio non trovato: forse è stato eliminato."))?;
+            path.push(node.id);
+            next = node.parent_id;
+        }
+        path.reverse();
+
+        // Una risposta che ha chiesto strumenti aspetta i loro risultati: senza,
+        // il modello rifiuterebbe la conversazione.
+        let (role, tool_data): (String, Option<String>) = self.conn.query_row(
+            "SELECT role, tool_data FROM messages WHERE id = ?1",
+            [message_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let calls = tool_data
+            .and_then(|d| serde_json::from_str::<ToolData>(&d).ok())
+            .is_some_and(|d| !d.calls.is_empty());
+        if role == "assistant" && calls {
+            return Err(Error::msg(
+                "Da questo messaggio non si può ramificare: aspetta il risultato di uno strumento.",
+            ));
+        }
+
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO conversations (title, tools, model, system_prompt)
+             SELECT ?2, tools, model, system_prompt FROM conversations WHERE id = ?1",
+            params![conversation_id, title],
+        )?;
+        let fork = tx.last_insert_rowid();
+        let mut parent: Option<i64> = None;
+        for id in path {
+            tx.execute(
+                "INSERT INTO messages (conversation_id, role, content, model, created_at, prompt_tokens,
+                                       completion_tokens, cost_usd, tool_data, attachments, parent_id, active)
+                 SELECT ?2, role, content, model, created_at, prompt_tokens,
+                        completion_tokens, cost_usd, tool_data, attachments, ?3, 1
+                 FROM messages WHERE id = ?1",
+                params![id, fork, parent],
+            )?;
+            parent = Some(tx.last_insert_rowid());
+        }
+        tx.commit()?;
+        self.conversation(fork)
     }
 
     /// Tutti i messaggi di tutti i rami, per l'esportazione in JSON.
@@ -1930,6 +2016,60 @@ mod tests {
         let tree = store.message_tree(c).unwrap();
         assert_eq!(tree.len(), 4);
         assert_eq!(tree.iter().filter(|m| m.active).count(), 2);
+    }
+
+    #[test]
+    fn ramificare_copia_solo_il_ramo_fino_al_messaggio() {
+        let store = Store::open_in_memory().unwrap();
+        let c = store.create_conversation("Originale").unwrap().id;
+        store
+            .conn
+            .execute(
+                "UPDATE conversations SET system_prompt = 'sii breve' WHERE id = ?1",
+                [c],
+            )
+            .unwrap();
+        store.add_message(c, "user", "a", None).unwrap();
+        let b = store.add_message(c, "assistant", "b", Some("m")).unwrap();
+        let x = store.add_message(c, "user", "x", None).unwrap();
+        store.add_message(c, "assistant", "x1", None).unwrap();
+        // Un'altra versione di "x", da lasciare fuori.
+        store.branch_from(c, x.id).unwrap();
+        store.add_message(c, "user", "y", None).unwrap();
+
+        let fork = store.fork_conversation(c, b.id, "Originale (ramo)").unwrap();
+        assert_eq!(fork.title, "Originale (ramo)");
+        assert_eq!(contents(&store, fork.id), ["a", "b"]);
+        let copied = store.messages(fork.id).unwrap();
+        assert_eq!(copied[1].model.as_deref(), Some("m"));
+        assert_eq!(copied[1].parent_id, Some(copied[0].id));
+        let prompt: Option<String> = store
+            .conn
+            .query_row("SELECT system_prompt FROM conversations WHERE id = ?1", [fork.id], |r| r.get(0))
+            .unwrap();
+        assert_eq!(prompt.as_deref(), Some("sii breve"));
+
+        // Da un ramo che non si vede si copia quel ramo; l'originale non cambia.
+        let other = store.fork_conversation(c, x.id + 1, "x").unwrap();
+        assert_eq!(contents(&store, other.id), ["a", "b", "x", "x1"]);
+        assert_eq!(contents(&store, c), ["a", "b", "y"]);
+
+        // Un messaggio di un'altra conversazione non c'è.
+        assert!(store.fork_conversation(other.id, b.id, "no").is_err());
+
+        // Una risposta che aspetta il risultato di uno strumento no.
+        let call = ToolData {
+            calls: vec![crate::tools::ToolCall {
+                id: "c1".into(),
+                name: "web_search".into(),
+                arguments: serde_json::json!({}),
+            }],
+            ..Default::default()
+        };
+        let waiting = store
+            .add_message_with(c, "assistant", "", None, Some(&call), &[])
+            .unwrap();
+        assert!(store.fork_conversation(c, waiting.id, "no").is_err());
     }
 
     #[test]

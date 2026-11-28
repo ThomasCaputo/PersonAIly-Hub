@@ -180,6 +180,9 @@ export const EN: Record<string, string> = {
   "Comando nel terminale": "Terminal command",
   "Strumento": "Tool",
   "{label} · errore": "{label} · error",
+  "Azioni sul messaggio": "Message actions",
+  "Ramifica in una nuova chat": "Branch into a new chat",
+  "{title} (ramo)": "{title} (branch)",
   Pensiero: "Thought",
   Richiesta: "Request",
   Risultato: "Result",
@@ -209,6 +212,14 @@ export const EN: Record<string, string> = {
   "Collocazione": "Placement",
   "Contesto (token)": "Context (tokens)",
   "massimo del modello: {n}": "model maximum: {n}",
+  "nativo: {n}, con YaRN fino a {max}": "native: {n}, up to {max} with YaRN",
+  "Il file ha già un'estensione del contesto (RoPE scalato da chi ha preparato il modello): il massimo indicato la comprende.":
+    "The file already includes a context extension (RoPE scaled by whoever prepared the model): the maximum shown accounts for it.",
+  "Estendi il contesto con YaRN": "Extend the context with YaRN",
+  "Permette un contesto oltre i {n} token con cui il modello è stato addestrato, fino a {max}. YaRN allunga le posizioni lontane senza toccare quelle vicine: fino a circa il doppio il modello regge bene, ma ricorda meno bene i dettagli lontani. Più contesto vuol dire anche più memoria per la cache KV.":
+    "Allows a context beyond the {n} tokens the model was trained on, up to {max}. YaRN stretches distant positions without touching nearby ones: up to about twice the length the model holds up well, but remembers distant details less precisely. More context also means more memory for the KV cache.",
+  "Con {n} token: YaRN ×{factor}.": "With {n} tokens: YaRN ×{factor}.",
+  "YaRN ×{factor}": "YaRN ×{factor}",
   "Cache KV": "KV cache",
   "q8_0 — consigliata": "q8_0 — recommended",
   "f16 — massima fedeltà, il doppio della memoria": "f16 — highest fidelity, twice the memory",
@@ -512,6 +523,17 @@ export const EN: Record<string, string> = {
   "Il modello crea e modifica file nelle cartelle concesse senza chiedere":
     "The model creates and edits files in the granted folders without asking",
   "Consenti tutto nelle cartelle": "Allow everything in the folders",
+  "A contesto pieno": "When the context is full",
+  "Vale per i modelli locali.": "Applies to local models.",
+  "Contesto pieno: dimentica i messaggi vecchi": "Full context: forget old messages",
+  "Il modello smette di leggere i turni più vecchi e segue il filo recente. Adatto a chiacchierate e giochi di ruolo.":
+    "The model stops reading the oldest turns and follows the recent thread. Suited to casual chats and role-play.",
+  "Contesto pieno: riassumi i messaggi vecchi": "Full context: summarize old messages",
+  "Il modello riassume i turni più vecchi e da lì in poi legge il riassunto. Per conversazioni lunghe in cui il passato serve ancora; ogni riassunto richiede qualche secondo.":
+    "The model summarizes the oldest turns and from then on reads the summary. For long conversations where the past still matters; each summary takes a few seconds.",
+  "Contesto pieno: fermati e avvisa": "Full context: stop and warn",
+  "Nulla si perde senza saperlo: quando la conversazione non entra più, l'app si ferma e lo dice. Per codice e documenti, dove ogni dettaglio conta.":
+    "Nothing is lost without you knowing: when the conversation no longer fits, the app stops and tells you. For code and documents, where every detail matters.",
   "Nessuna conferma, sempre e solo dentro le cartelle concesse": "No approvals, always and only inside the granted folders",
   "Concedi prima una cartella nelle Impostazioni": "First grant a folder in Settings",
   "Concedi una cartella": "Grant a folder",

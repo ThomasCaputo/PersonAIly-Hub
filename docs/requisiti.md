@@ -57,6 +57,8 @@ Come in LM Studio: ogni modello ha un pannello di parametri facile da modificare
 | CH-7 | Accesso ai file del PC: l'utente concede una o più cartelle e il modello può leggere, creare e modificare file al loro interno | M |
 | CH-8 | Modificare un proprio messaggio e rigenerare la risposta | S |
 | CH-9 | Esportazione della conversazione in Markdown | S |
+| CH-10 | Trascrizione in locale di file audio (m4a, mp3 e altri), come allegato in chat o salvata in un file (ADR 0031) | F |
+| CH-11 | Voce in chat: parlare con il microfono (premi e parla) e sentire le risposte lette ad alta voce, tutto in locale (ADR 0032) | F |
 
 ## 5. Modalità agenti
 
@@ -113,11 +115,23 @@ cartella di lavoro.
 | GE-6 | Tema chiaro e scuro | S |
 | GE-7 | Installer e aggiornamento automatico | S |
 
+## 9. Companion sul desktop
+
+Un personaggio che vive sul desktop e usa i modelli dell'app (ADR 0033).
+
+| Codice | Requisito | Pr. |
+|---|---|---|
+| CO-1 | Finestra trasparente sempre in primo piano con un avatar 3D (VRM) o 2D a immagini, scelto dall'utente, che si muove e si trascina | F |
+| CO-2 | Una conversazione continua con un agente dal carattere configurabile, scritta o a voce (ADR 0032), con gli strumenti e i permessi degli agenti | F |
+| CO-3 | Vista dello schermo su richiesta e a intervalli, con le catture vecchie tolte dal contesto, pausa decisa dall'utente e app in cui non guarda mai | F |
+| CO-4 | Iniziativa: parla da solo con frequenza regolabile, promemoria, orari di silenzio e "non disturbare" con le app a schermo intero | F |
+
 ## Fuori dal perimetro
 
 - Addestramento o fine-tuning di modelli.
 - Formati diversi da GGUF (safetensors, ONNX, MLX…).
-- Generazione di immagini, audio e video.
+- Generazione di immagini, audio e video, salvo la lettura ad alta voce delle risposte
+  (ADR 0032).
 - Account, sincronizzazione cloud, uso da più utenti.
 - App per telefono.
 

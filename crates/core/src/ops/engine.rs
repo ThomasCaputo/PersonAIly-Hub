@@ -347,6 +347,16 @@ impl Core {
                 }
             }
         }
+        if params.extend_context
+            && let Some(max) = model.extended_context_length
+            && u64::from(params.context_length) > max
+        {
+            return Err(Error::msg(format!(
+                "Con YaRN il contesto arriva al massimo a {max} token per questo modello \
+                 ({}× il suo contesto nativo): riducilo.",
+                local::YARN_MAX_FACTOR
+            )));
+        }
         let engine = self.engine()?;
         let mmproj = model.mmproj.as_deref().filter(|_| params.vision);
 
@@ -477,8 +487,11 @@ impl Core {
             }
         }
 
+        let yarn = local::yarn_factor(params, model.yarn_native_context())
+            .map(|f| format!(" con YaRN ×{f:.2}"))
+            .unwrap_or_default();
         log::info(format!(
-            "caricamento di {} con {} ({:?}, contesto {}, cache {:?}, layer GPU {:?}, immagini {}, ragionamento {}{})",
+            "caricamento di {} con {} ({:?}, contesto {}{yarn}, cache {:?}, layer GPU {:?}, immagini {}, ragionamento {}{})",
             model.name,
             engine.dir_name,
             params.placement,
@@ -497,6 +510,7 @@ impl Core {
                 params,
                 mmproj,
                 model.thinking,
+                model.yarn_native_context(),
             )
             .await
         {

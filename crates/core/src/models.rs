@@ -37,6 +37,10 @@ pub struct ModelInfo {
     /// Se e come si controlla il ragionamento ("thinking") del modello: con
     /// `switch` si accende e spegne, con `effort` (gpt-oss) si riduce.
     pub thinking: gguf::ThinkingControl,
+    /// Se il contesto si può estendere con YaRN (ADR 0030).
+    pub context_extension: gguf::ContextExtension,
+    /// Il contesto massimo con YaRN acceso; `None` se non si può estendere.
+    pub extended_context_length: Option<u64>,
     /// Limiti del template di chat, per adattare la conversazione.
     #[serde(skip)]
     #[ts(skip)]
@@ -45,6 +49,14 @@ pub struct ModelInfo {
     #[serde(skip)]
     #[ts(skip)]
     pub layout: gguf::Layout,
+}
+
+impl ModelInfo {
+    /// Il contesto nativo, se il modello si può estendere con YaRN.
+    pub fn yarn_native_context(&self) -> Option<u64> {
+        self.context_length
+            .filter(|_| self.context_extension == gguf::ContextExtension::Available)
+    }
 }
 
 /// Lunghezza del suffisso `-00001-of-00003.gguf` dei modelli divisi.
@@ -192,6 +204,11 @@ pub fn inspect(path: &Path) -> ModelInfo {
         parts,
         error,
         thinking: meta.thinking,
+        context_extension: meta.context_extension,
+        extended_context_length: crate::local::extended_context(
+            meta.context_length,
+            meta.context_extension,
+        ),
         template: meta.template,
         layout: meta.layout,
     }

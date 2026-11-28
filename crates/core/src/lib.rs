@@ -9,6 +9,7 @@ pub mod attachments;
 pub mod backup;
 pub mod bundle;
 pub mod chat;
+pub mod context;
 pub mod error;
 mod export;
 pub mod gguf;
@@ -48,6 +49,7 @@ use agents::{
 };
 use attachments::{Attachment, AttachmentKind};
 use chat::{ChatEvent, ChatMessage, GenerationStats};
+use context::ContextPolicy;
 use error::{Error, Result};
 use hub::{DownloadEnd, HubFile, HubRepo};
 use local::install::{self, Variant};

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { LoadedModel, Preset, SamplingParams } from "../api";
 import { NamedPresets } from "./NamedPresets";
-import { msg, t } from "../i18n";
+import { msg, num, t } from "../i18n";
 import { placementLabel } from "../placement";
 
 type Props = {
@@ -180,7 +180,11 @@ export function ParamsPanel({
             <dt>{t("Collocazione")}</dt>
             <dd>{placementLabel(loaded.params)}</dd>
             <dt>{t("Contesto")}</dt>
-            <dd>{t("{n} token", { n: loaded.params.contextLength })}</dd>
+            <dd>
+              {t("{n} token", { n: loaded.params.contextLength })}
+              {loaded.yarnFactor != null &&
+                ` · ${t("YaRN ×{factor}", { factor: num(loaded.yarnFactor, { maximumFractionDigits: 2 }) })}`}
+            </dd>
             <dt>{t("Cache KV")}</dt>
             <dd>{KV_LABEL[loaded.params.kvCacheType]}</dd>
           </dl>

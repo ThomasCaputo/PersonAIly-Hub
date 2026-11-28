@@ -70,9 +70,19 @@ error: string | null,
  * Se e come si controlla il ragionamento ("thinking") del modello: con
  * `switch` si accende e spegne, con `effort` (gpt-oss) si riduce.
  */
-thinking: ThinkingControl, };
+thinking: ThinkingControl, 
+/**
+ * Se il contesto si può estendere con YaRN (ADR 0030).
+ */
+contextExtension: ContextExtension, 
+/**
+ * Il contesto massimo con YaRN acceso; `None` se non si può estendere.
+ */
+extendedContextLength: number | null, };
 
 export type ThinkingControl = "none" | "switch" | "effort";
+
+export type ContextExtension = "unavailable" | "available" | "builtIn";
 
 export type LoadedModel = { modelPath: string, modelName: string, params: LoadParams, port: number, pid: number, 
 /**
@@ -82,7 +92,11 @@ engine: string,
 /**
  * Caricato con il suo componente visivo (`mmproj`): legge le immagini.
  */
-vision: boolean, };
+vision: boolean, 
+/**
+ * Il fattore YaRN con cui il contesto è stato esteso, se lo è (ADR 0030).
+ */
+yarnFactor: number | null, };
 
 export type LoadParams = { placement: Placement, contextLength: number, kvCacheType: KvCacheType, 
 /**
@@ -108,7 +122,13 @@ gpuLayers: number | null,
  * (`--reasoning off`), o ragiona il meno possibile se non sa farne a
  * meno (gpt-oss). Conta solo per i modelli che sanno ragionare.
  */
-thinking: boolean, };
+thinking: boolean, 
+/**
+ * Permette un contesto oltre quello nativo del modello, fino a
+ * [`YARN_MAX_FACTOR`] volte, applicando YaRN (ADR 0030). Conta solo se
+ * `context_length` supera il nativo e il modello non è già esteso.
+ */
+extendContext: boolean, };
 
 export type Placement = "vram" | "ram" | "hybrid";
 
@@ -172,7 +192,11 @@ engine: string,
 /**
  * Caricato con il suo componente visivo (`mmproj`): legge le immagini.
  */
-vision: boolean, };
+vision: boolean, 
+/**
+ * Il fattore YaRN con cui il contesto è stato esteso, se lo è (ADR 0030).
+ */
+yarnFactor: number | null, };
 
 export type MemorySnapshot = { ramTotalBytes: number, ramAvailableBytes: number, 
 /**
@@ -384,9 +408,16 @@ mcpServers: Array<string>,
  * Solo in chat: la coda di riserva propria della conversazione (ADR 0027).
  * `None` segue quella delle Impostazioni; una coda vuota non ne usa nessuna.
  */
-fallbackModels?: Array<ModelRef>, };
+fallbackModels?: Array<ModelRef>, 
+/**
+ * Solo in chat, con i modelli locali: che cosa fare quando la
+ * conversazione non entra più nel contesto (ADR 0030).
+ */
+contextPolicy: ContextPolicy, };
 
 export type PermissionLevel = "ask" | "edits" | "all";
+
+export type ContextPolicy = "stop" | "dropOldest" | "summarize";
 
 export type ActionRecord = { id: number, createdAt: string, conversationId: number | null, sessionId: number | null, 
 /**

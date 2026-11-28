@@ -3,6 +3,13 @@
 All notable changes to PersonAIly Hub. Versions follow [Semantic Versioning](https://semver.org).
 The section of each version is also used as the release notes shown by the in-app updater.
 
+## [Unreleased]
+
+### Added
+
+- **Longer context with YaRN**: models whose file allows it can be loaded with up to twice their native context (Models → "Extend the context with YaRN"). The new maximum is shown, and the loaded model's panel shows the YaRN factor.
+- **What to do when the context is full**, chosen per chat (local models): forget the oldest messages, summarize them, or stop and warn. The app measures each request with llama.cpp before sending it, instead of failing with a raw error.
+
 ## [1.4.2] — 2026-11-27
 
 ### Changed

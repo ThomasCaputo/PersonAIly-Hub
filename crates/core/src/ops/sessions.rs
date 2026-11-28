@@ -428,6 +428,9 @@ Ultima risposta:
         }
 
         let mut settings = self.conversation_tools(session.conversation_id)?;
+        // Un agente che dimenticasse l'inizio perderebbe il compito: a
+        // contesto pieno si ferma e lo dice (ADR 0030).
+        settings.context_policy = crate::context::ContextPolicy::Stop;
         let folders: Vec<PathBuf> = agent.folders.iter().map(PathBuf::from).collect();
         let mut defs = tools::available(&settings, &folders);
         if settings.documents && self.rag_ready() {

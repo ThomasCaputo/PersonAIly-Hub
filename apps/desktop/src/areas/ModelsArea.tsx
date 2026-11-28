@@ -16,7 +16,7 @@ import {
 import { EngineSection } from "../components/EngineSection";
 import { HubSection } from "../components/HubSection";
 import { ProvidersSection } from "../components/ProvidersSection";
-import { t, tc, tn } from "../i18n";
+import { num, t, tc, tn } from "../i18n";
 
 type Props = {
   status: RuntimeStatus | null;
@@ -189,7 +189,12 @@ function ModelCard({ model, open, onToggle, isLoaded, othersLoaded, multiModel, 
   ]
     .filter(Boolean)
     .join(" · ");
-  const maxContext = model.contextLength ?? 131072;
+  // Con YaRN acceso il contesto arriva al doppio del nativo (ADR 0030).
+  const native = model.contextLength;
+  const canExtend = model.contextExtension === "available" && native != null && model.extendedContextLength != null;
+  const extended = canExtend && preset?.load.extendContext === true;
+  const maxContext = extended ? (model.extendedContextLength ?? native) : (native ?? 131072);
+  const yarnFactor = extended && preset && native ? preset.load.contextLength / native : null;
   const layers = model.blockCount && model.blockCount > 1 ? model.blockCount : null;
 
   return (
@@ -275,10 +280,54 @@ function ModelCard({ model, open, onToggle, isLoaded, othersLoaded, multiModel, 
                 onChange={(e) => setLoad({ contextLength: clamp(Number(e.target.value), 512, maxContext) })}
               />
               {model.contextLength && (
-                <span className="dim">{t("massimo del modello: {n}", { n: model.contextLength })}</span>
+                <span className="dim">
+                  {extended
+                    ? t("nativo: {n}, con YaRN fino a {max}", { n: model.contextLength, max: maxContext })
+                    : t("massimo del modello: {n}", { n: model.contextLength })}
+                </span>
               )}
             </div>
+            {model.contextExtension === "builtIn" && (
+              <p className="dim note">
+                {t(
+                  "Il file ha già un'estensione del contesto (RoPE scalato da chi ha preparato il modello): il massimo indicato la comprende.",
+                )}
+              </p>
+            )}
           </div>
+
+          {canExtend && native != null && (
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={extended}
+                onChange={(e) =>
+                  setLoad(
+                    e.target.checked
+                      ? { extendContext: true }
+                      : { extendContext: false, contextLength: Math.min(preset.load.contextLength, native) },
+                  )
+                }
+              />
+              <span>
+                <strong>{t("Estendi il contesto con YaRN")}</strong>
+                <span className="dim note block">
+                  {t(
+                    "Permette un contesto oltre i {n} token con cui il modello è stato addestrato, fino a {max}. YaRN allunga le posizioni lontane senza toccare quelle vicine: fino a circa il doppio il modello regge bene, ma ricorda meno bene i dettagli lontani. Più contesto vuol dire anche più memoria per la cache KV.",
+                    { n: native, max: model.extendedContextLength ?? native * 2 },
+                  )}
+                </span>
+                {yarnFactor !== null && yarnFactor > 1 && (
+                  <span className="dim note block">
+                    {t("Con {n} token: YaRN ×{factor}.", {
+                      n: preset.load.contextLength,
+                      factor: num(yarnFactor, { maximumFractionDigits: 2 }),
+                    })}
+                  </span>
+                )}
+              </span>
+            </label>
+          )}
 
           <div className="field">
             <label htmlFor={`kv-${model.path}`}>{t("Cache KV")}</label>

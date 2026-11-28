@@ -82,6 +82,32 @@ pub struct LoadParams {
     /// (`--reasoning off`), o ragiona il meno possibile se non sa farne a
     /// meno (gpt-oss). Conta solo per i modelli che sanno ragionare.
     pub thinking: bool,
+    /// Permette un contesto oltre quello nativo del modello, fino a
+    /// [`YARN_MAX_FACTOR`] volte, applicando YaRN (ADR 0030). Conta solo se
+    /// `context_length` supera il nativo e il modello non è già esteso.
+    pub extend_context: bool,
+}
+
+/// Fino a quante volte il contesto nativo si estende con YaRN. Senza un
+/// riaddestramento oltre il doppio il modello perde troppa precisione.
+pub const YARN_MAX_FACTOR: u64 = 2;
+
+/// Il contesto massimo con YaRN acceso, se il modello si può estendere.
+pub fn extended_context(
+    native: Option<u64>,
+    extension: crate::gguf::ContextExtension,
+) -> Option<u64> {
+    native.filter(|_| extension == crate::gguf::ContextExtension::Available)
+        .map(|n| n.saturating_mul(YARN_MAX_FACTOR))
+}
+
+/// Il fattore YaRN da applicare: `None` se non serve (estensione spenta,
+/// contesto entro il nativo) o non si può applicare. `native` è il contesto
+/// nativo di un modello che si può estendere, `None` per gli altri.
+pub fn yarn_factor(params: &LoadParams, native: Option<u64>) -> Option<f64> {
+    let native = native.filter(|n| *n > 0)?;
+    let context = u64::from(params.context_length);
+    (params.extend_context && context > native).then(|| context as f64 / native as f64)
 }
 
 impl Default for LoadParams {
@@ -96,6 +122,7 @@ impl Default for LoadParams {
             vision: true,
             gpu_layers: None,
             thinking: true,
+            extend_context: false,
         }
     }
 }
@@ -154,13 +181,15 @@ pub struct Preset {
 
 /// Argomenti con cui avviare `llama-server`. `mmproj` è il componente
 /// visivo da caricare insieme al modello, se c'è; `thinking` dice come si
-/// spegne il ragionamento di quel modello.
+/// spegne il ragionamento di quel modello; `native_context` è il contesto
+/// nativo di un modello che si può estendere con YaRN (`None` per gli altri).
 pub fn build_args(
     model_path: &str,
     params: &LoadParams,
     port: u16,
     mmproj: Option<&str>,
     thinking: ThinkingControl,
+    native_context: Option<u64>,
 ) -> Vec<String> {
     let kv = params.kv_cache_type.arg();
     let mut args: Vec<String> = [
@@ -227,6 +256,18 @@ pub fn build_args(
         if !flag.is_empty() {
             args.extend([flag.to_string(), value.to_string()]);
         }
+    }
+    // Oltre il contesto nativo: YaRN allunga le frequenze di RoPE lasciando
+    // intatte quelle delle distanze brevi, e corregge l'attenzione.
+    if let (Some(factor), Some(native)) = (yarn_factor(params, native_context), native_context) {
+        args.extend([
+            "--rope-scaling".to_string(),
+            "yarn".to_string(),
+            "--rope-scale".to_string(),
+            format!("{factor:.4}"),
+            "--yarn-orig-ctx".to_string(),
+            native.to_string(),
+        ]);
     }
     if let Some(threads) = params.threads {
         args.extend(["--threads".to_string(), threads.to_string()]);
@@ -418,6 +459,7 @@ mod tests {
             4000,
             None,
             ThinkingControl::Switch,
+            None,
         );
         assert!(has_pair(&args, "--gpu-layers", "all"));
         assert!(has(&args, "--kv-offload"));
@@ -432,7 +474,7 @@ mod tests {
             gpu_layers: Some(14),
             ..Default::default()
         };
-        let args = build_args("m.gguf", &params, 4000, None, ThinkingControl::Switch);
+        let args = build_args("m.gguf", &params, 4000, None, ThinkingControl::Switch, None);
         assert!(has_pair(&args, "--gpu-layers", "14"));
         assert!(has(&args, "--kv-offload"));
         assert!(!has(&args, "--device"));
@@ -444,7 +486,7 @@ mod tests {
             placement: Placement::Ram,
             ..Default::default()
         };
-        let args = build_args("m.gguf", &params, 4000, None, ThinkingControl::Switch);
+        let args = build_args("m.gguf", &params, 4000, None, ThinkingControl::Switch, None);
         assert!(has_pair(&args, "--gpu-layers", "0"));
         assert!(has_pair(&args, "--device", "none"));
         assert!(has(&args, "--no-kv-offload"));
@@ -459,6 +501,7 @@ mod tests {
             4000,
             None,
             ThinkingControl::Switch,
+            None,
         );
         assert!(has_pair(&args, "--cache-type-k", "q8_0"));
         assert!(has_pair(&args, "--cache-type-v", "q8_0"));
@@ -475,20 +518,21 @@ mod tests {
             4000,
             None,
             ThinkingControl::Switch,
+            None,
         );
         assert!(!has(&on, "--reasoning"));
         let params = LoadParams {
             thinking: false,
             ..Default::default()
         };
-        let off = build_args("m.gguf", &params, 4000, None, ThinkingControl::Switch);
+        let off = build_args("m.gguf", &params, 4000, None, ThinkingControl::Switch, None);
         assert!(has_pair(&off, "--reasoning", "off"));
         // gpt-oss non sa rispondere senza ragionare: ragiona poco.
-        let low = build_args("m.gguf", &params, 4000, None, ThinkingControl::Effort);
+        let low = build_args("m.gguf", &params, 4000, None, ThinkingControl::Effort, None);
         assert!(has_pair(&low, "--reasoning-effort", "low"));
         assert!(!has(&low, "--reasoning"));
         // Un modello che non ragiona resta com'è.
-        let plain = build_args("m.gguf", &params, 4000, None, ThinkingControl::None);
+        let plain = build_args("m.gguf", &params, 4000, None, ThinkingControl::None, None);
         assert!(!has(&plain, "--reasoning") && !has(&plain, "--reasoning-effort"));
     }
 
@@ -500,6 +544,7 @@ mod tests {
             4000,
             Some("v.gguf"),
             ThinkingControl::Switch,
+            None,
         );
         assert!(has_pair(&vram, "--mmproj", "v.gguf"));
         assert!(!has(&vram, "--no-mmproj-offload"));
@@ -513,6 +558,7 @@ mod tests {
             4000,
             Some("v.gguf"),
             ThinkingControl::Switch,
+            None,
         );
         assert!(has(&ram, "--no-mmproj-offload"));
     }
@@ -548,9 +594,38 @@ mod tests {
             parts: 1,
             error: None,
             thinking: Default::default(),
+            context_extension: Default::default(),
+            extended_context_length: None,
             template: Default::default(),
             layout: Default::default(),
         }
+    }
+
+    #[test]
+    fn yarn_solo_oltre_il_contesto_nativo_e_se_richiesto() {
+        let params = |context_length, extend_context| LoadParams {
+            context_length,
+            extend_context,
+            ..Default::default()
+        };
+        let args = |p: &LoadParams, native| {
+            build_args("m.gguf", p, 4000, None, ThinkingControl::None, native)
+        };
+        // Spenta, o entro il nativo: niente YaRN.
+        assert!(!has(&args(&params(65536, false), Some(32768)), "--rope-scaling"));
+        assert!(!has(&args(&params(32768, true), Some(32768)), "--rope-scaling"));
+        // Un modello che non si può estendere non riceve nulla.
+        assert!(!has(&args(&params(65536, true), None), "--rope-scaling"));
+        // Oltre il nativo: fattore = contesto / nativo.
+        let on = args(&params(49152, true), Some(32768));
+        assert!(has_pair(&on, "--rope-scaling", "yarn"));
+        assert!(has_pair(&on, "--rope-scale", "1.5000"));
+        assert!(has_pair(&on, "--yarn-orig-ctx", "32768"));
+
+        use crate::gguf::ContextExtension::*;
+        assert_eq!(extended_context(Some(32768), Available), Some(65536));
+        assert_eq!(extended_context(Some(131072), BuiltIn), None);
+        assert_eq!(extended_context(None, Available), None);
     }
 
     #[test]

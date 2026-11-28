@@ -492,6 +492,15 @@ fn apply_chunk(
 pub(crate) async fn http_error(response: reqwest::Response) -> Error {
     let status = response.status();
     let body = response.text().await.unwrap_or_default();
+    // llama-server: la richiesta supera il contesto caricato.
+    if let Ok(value) = serde_json::from_str::<Value>(&body)
+        && value.pointer("/error/type").and_then(Value::as_str) == Some("exceed_context_size_error")
+    {
+        let number = |key: &str| value.pointer(&format!("/error/{key}")).and_then(Value::as_u64);
+        if let (Some(used), Some(context)) = (number("n_prompt_tokens"), number("n_ctx")) {
+            return crate::context::full_error(used, context);
+        }
+    }
     let hint = match status.as_u16() {
         401 | 403 => " Controlla la chiave API.",
         429 => " Troppe richieste o credito esaurito: riprova più tardi.",

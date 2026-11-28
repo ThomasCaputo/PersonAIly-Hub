@@ -29,6 +29,43 @@ pub struct GgufMeta {
     pub thinking: ThinkingControl,
     pub template: TemplateLimits,
     pub layout: Layout,
+    /// Se il contesto si può estendere con YaRN al caricamento.
+    pub context_extension: ContextExtension,
+}
+
+/// Se e come si può allungare il contesto di un modello oltre quello con cui
+/// è stato addestrato, applicando YaRN al caricamento (ADR 0030).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ContextExtension {
+    /// Nel file mancano il contesto nativo o i dati di RoPE: non si estende.
+    #[default]
+    Unavailable,
+    /// RoPE senza scalature: YaRN si può applicare al caricamento.
+    Available,
+    /// Il file ha già una scalatura (YaRN, lineare, quella di Llama 3): il
+    /// contesto dichiarato la comprende, e aggiungerne un'altra lo rovinerebbe.
+    BuiltIn,
+}
+
+impl ContextExtension {
+    /// Dai metadati: `scaling` è `{arch}.rope.scaling.type`, `has_rope` dice
+    /// se il file parla di RoPE, `rope_freqs` se c'è il tensore delle
+    /// frequenze (la scalatura di Llama 3.1 e successivi).
+    fn from_meta(
+        context: Option<u64>,
+        has_rope: bool,
+        scaling: Option<&str>,
+        rope_freqs: bool,
+    ) -> Self {
+        if rope_freqs || scaling.is_some_and(|s| !s.is_empty() && s != "none") {
+            Self::BuiltIn
+        } else if has_rope && context.is_some_and(|c| c > 0) {
+            Self::Available
+        } else {
+            Self::Unavailable
+        }
+    }
 }
 
 /// Limiti del template di chat di cui tenere conto nel mandare la
@@ -223,12 +260,24 @@ pub fn read_meta(path: &Path) -> Result<GgufMeta> {
     };
     layout.set_tensors(&tensors);
 
+    let context_length = arch_int("context_length");
+    let has_rope = values.contains_key(&format!("{arch}.rope.freq_base"))
+        || values.contains_key(&format!("{arch}.rope.dimension_count"));
+    let scaling = text(&format!("{arch}.rope.scaling.type"));
+    let context_extension = ContextExtension::from_meta(
+        context_length,
+        has_rope,
+        scaling.as_deref(),
+        tensors.iter().any(|(name, _)| name == "rope_freqs.weight"),
+    );
+
     Ok(GgufMeta {
         layout,
+        context_extension,
         name: text("general.name"),
         size_label: text("general.size_label"),
         quantization: int("general.file_type").and_then(file_type_name),
-        context_length: arch_int("context_length"),
+        context_length,
         block_count,
         embedding_length: arch_int("embedding_length"),
         head_count: arch_int("attention.head_count"),
@@ -577,6 +626,25 @@ pub(crate) mod tests {
         assert_eq!(meta.head_count_kv, Some(4));
         assert!(!meta.has_chat_template);
         assert_eq!(meta.thinking, ThinkingControl::None);
+        // Nel file di prova non c'è RoPE: niente estensione del contesto.
+        assert_eq!(meta.context_extension, ContextExtension::Unavailable);
+    }
+
+    #[test]
+    fn riconosce_se_il_contesto_si_puo_estendere() {
+        use ContextExtension::*;
+        let ext = ContextExtension::from_meta;
+        // Qwen2.5, Gemma 3 1B: RoPE senza scalature.
+        assert_eq!(ext(Some(32768), true, None, false), Available);
+        assert_eq!(ext(Some(32768), true, Some("none"), false), Available);
+        // Già esteso nel file: YaRN (gpt-oss, Qwen 1M), lineare (Gemma 3 4B),
+        // il tensore delle frequenze di Llama 3.1.
+        assert_eq!(ext(Some(131072), true, Some("yarn"), false), BuiltIn);
+        assert_eq!(ext(Some(131072), true, Some("linear"), false), BuiltIn);
+        assert_eq!(ext(Some(131072), true, None, true), BuiltIn);
+        // Senza RoPE o senza contesto nativo non si sa da dove partire.
+        assert_eq!(ext(Some(4096), false, None, false), Unavailable);
+        assert_eq!(ext(None, true, None, false), Unavailable);
     }
 
     #[test]

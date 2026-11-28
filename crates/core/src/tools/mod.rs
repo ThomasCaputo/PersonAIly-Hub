@@ -161,6 +161,9 @@ pub struct ToolSettings {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub fallback_models: Option<Vec<crate::ModelRef>>,
+    /// Solo in chat, con i modelli locali: che cosa fare quando la
+    /// conversazione non entra più nel contesto (ADR 0030).
+    pub context_policy: crate::context::ContextPolicy,
 }
 
 impl Default for ToolSettings {
@@ -175,6 +178,7 @@ impl Default for ToolSettings {
             allowed_tools: Vec::new(),
             mcp_servers: Vec::new(),
             fallback_models: None,
+            context_policy: Default::default(),
         }
     }
 }

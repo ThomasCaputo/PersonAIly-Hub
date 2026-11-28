@@ -539,6 +539,8 @@ impl Core {
             None => sampling,
         };
         let mut truncated_retries = 0;
+        // Se un giro ha dovuto togliere messaggi vecchi per stare nel contesto.
+        let mut context_notice: Option<String> = None;
         // Il modello di riserva che ha preso il posto di quello scelto: resta
         // fino alla fine di questa risposta. La coda si legge al primo errore.
         let mut switched: Option<Target> = None;
@@ -552,17 +554,28 @@ impl Core {
             }
             let (result, model_name) = match target {
                 Target::Local(loaded) => {
-                    let mut all = Vec::with_capacity(chat.len() + 1);
-                    if !system.is_empty() {
-                        all.push(ChatMessage::new("system", system));
-                    }
-                    all.extend(chat.iter().cloned());
-                    let all = chat::fit_template(all, loaded.template);
                     // Un template senza strumenti non li presenterebbe al
                     // modello: llama.cpp ne scarterebbe le definizioni.
                     let defs = if loaded.template.no_tools { &[] } else { defs };
+                    // La richiesta deve stare nel contesto caricato (ADR 0030).
+                    let (body, dropped) = context::fit_round(
+                        &self.http,
+                        loaded,
+                        &mut chat,
+                        system,
+                        defs,
+                        sampling,
+                        settings.context_policy,
+                    )
+                    .await?;
+                    if dropped > 0 {
+                        log::info(format!(
+                            "contesto pieno in {}: {dropped} messaggi tolti per questa risposta",
+                            run.source
+                        ));
+                        context_notice = Some(context::cut_notice(dropped, false));
+                    }
                     let url = format!("http://127.0.0.1:{}/v1/chat/completions", loaded.port);
-                    let body = chat::request_body(&all, defs, sampling, None, chat::Flavor::Llama);
                     let result = chat::stream_chat(
                         &self.http,
                         &url,
@@ -777,6 +790,9 @@ impl Core {
         let no_tools = matches!(target, Target::Local(loaded) if loaded.template.no_tools);
         if notice.is_none() && no_tools && !defs.is_empty() && !cancelled {
             notice = Some(chat::NOTICE_NO_TOOLS.to_string());
+        }
+        if notice.is_none() {
+            notice = context_notice;
         }
 
         Ok(SendOutcome {

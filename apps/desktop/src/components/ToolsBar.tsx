@@ -1,5 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { api, type Approval, type McpServer, type PermissionLevel, type ToolRequest, type ToolSettings } from "../api";
+import {
+  api,
+  type Approval,
+  type ContextPolicy,
+  type McpServer,
+  type PermissionLevel,
+  type ToolRequest,
+  type ToolSettings,
+} from "../api";
 import { msg, t, tc } from "../i18n";
 import { FallbackPicker } from "./FallbackSection";
 
@@ -17,6 +25,31 @@ const LEVELS: { value: PermissionLevel; label: string; hint: string }[] = [
   },
 ];
 
+/** Che cosa fare quando la conversazione non entra più nel contesto di un modello locale (ADR 0030). */
+const CONTEXT_POLICIES: { value: ContextPolicy; label: string; hint: string }[] = [
+  {
+    value: "dropOldest",
+    label: msg("Contesto pieno: dimentica i messaggi vecchi"),
+    hint: msg(
+      "Il modello smette di leggere i turni più vecchi e segue il filo recente. Adatto a chiacchierate e giochi di ruolo.",
+    ),
+  },
+  {
+    value: "summarize",
+    label: msg("Contesto pieno: riassumi i messaggi vecchi"),
+    hint: msg(
+      "Il modello riassume i turni più vecchi e da lì in poi legge il riassunto. Per conversazioni lunghe in cui il passato serve ancora; ogni riassunto richiede qualche secondo.",
+    ),
+  },
+  {
+    value: "stop",
+    label: msg("Contesto pieno: fermati e avvisa"),
+    hint: msg(
+      "Nulla si perde senza saperlo: quando la conversazione non entra più, l'app si ferma e lo dice. Per codice e documenti, dove ogni dettaglio conta.",
+    ),
+  },
+];
+
 type BarProps = {
   settings: ToolSettings;
   /** Cartelle concesse: senza, gli strumenti sui file non servono. */
@@ -31,6 +64,8 @@ type BarProps = {
 /** Strumenti e permessi della conversazione aperta. */
 export function ToolsBar({ settings, folderCount, disabled, onChange, onOpenSettings, fallback = false }: BarProps) {
   const hint = LEVELS.find((l) => l.value === settings.permission)?.hint;
+  const policy = settings.contextPolicy ?? "dropOldest";
+  const policyHint = CONTEXT_POLICIES.find((p) => p.value === policy)?.hint;
   return (
     <div className="tools-bar">
       <label title={folderCount === 0 ? t("Concedi prima una cartella nelle Impostazioni") : undefined}>
@@ -92,6 +127,19 @@ export function ToolsBar({ settings, folderCount, disabled, onChange, onOpenSett
         {LEVELS.map((l) => (
           <option key={l.value} value={l.value} title={t(l.hint)}>
             {t(l.label)}
+          </option>
+        ))}
+      </select>
+      <select
+        aria-label={t("A contesto pieno")}
+        value={policy}
+        disabled={disabled}
+        title={policyHint && `${t(policyHint)} ${t("Vale per i modelli locali.")}`}
+        onChange={(e) => onChange({ ...settings, contextPolicy: e.target.value as ContextPolicy })}
+      >
+        {CONTEXT_POLICIES.map((p) => (
+          <option key={p.value} value={p.value} title={t(p.hint)}>
+            {t(p.label)}
           </option>
         ))}
       </select>

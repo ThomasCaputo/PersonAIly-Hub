@@ -436,7 +436,7 @@ impl Core {
                 store.rename_conversation(conversation_id, &title_from(text))?;
             }
             (
-                chat_history(store.messages(conversation_id)?, reads_images),
+                store.messages(conversation_id)?,
                 store.conversation(conversation_id)?.title,
             )
         };
@@ -474,6 +474,37 @@ impl Core {
             &tools::system_preamble(&defs, &folders),
             &skill_prompt,
         ]);
+
+        // Con un modello locale la conversazione deve stare nel contesto
+        // caricato: se non ci sta più, si segue la scelta della conversazione.
+        let (chat, system, cut_notice) = match &target {
+            Target::Local(loaded) if settings.context_policy != ContextPolicy::Stop => {
+                let fitted = self
+                    .fit_conversation(
+                        conversation_id,
+                        loaded,
+                        chat,
+                        &system,
+                        &defs,
+                        sampling,
+                        settings.context_policy,
+                        reads_images,
+                        &control,
+                    )
+                    .await?;
+                let Some(fitted) = fitted else {
+                    return Ok(SendOutcome {
+                        conversation: self.store().conversation(conversation_id)?,
+                        assistant_message: None,
+                        stats: GenerationStats::default(),
+                        cancelled: true,
+                        notice: None,
+                    });
+                };
+                fitted
+            }
+            _ => (chat_history(chat, reads_images), system, None),
+        };
 
         let scope = RunScope {
             conversation_id,
@@ -513,7 +544,148 @@ impl Core {
         if mcp_set.is_some() {
             self.touch_chat_mcp(conversation_id);
         }
-        result
+        result.map(|mut outcome| {
+            if outcome.notice.is_none() {
+                outcome.notice = cut_notice;
+            }
+            outcome
+        })
+    }
+
+    /// Fa stare la conversazione nel contesto di un modello locale, togliendo
+    /// o riassumendo i turni più vecchi (ADR 0030). Il punto di taglio e il
+    /// riassunto restano salvati: il taglio successivo arriva solo quando il
+    /// contesto si riempie di nuovo, e nel frattempo llama.cpp riusa la cache
+    /// del prompt. Restituisce cronologia, prompt di sistema (col riassunto)
+    /// e l'avviso per l'utente; `None` se l'utente ha interrotto.
+    #[allow(clippy::too_many_arguments)]
+    async fn fit_conversation(
+        &self,
+        conversation_id: i64,
+        loaded: &LoadedModel,
+        messages: Vec<Message>,
+        system: &str,
+        defs: &[ToolDef],
+        sampling: &SamplingParams,
+        policy: ContextPolicy,
+        reads_images: bool,
+        control: &RunControl,
+    ) -> Result<Option<(Vec<ChatMessage>, String, Option<String>)>> {
+        let summarize = policy == ContextPolicy::Summarize;
+        let (cut, saved_summary) = self.store().context_state(conversation_id)?;
+        // Il taglio vale solo se quel messaggio è nel ramo che si vede.
+        let mut start = cut
+            .and_then(|id| messages.iter().position(|m| m.id == id))
+            .unwrap_or(0);
+        let mut summary = saved_summary.filter(|_| start > 0 && summarize);
+        // Passando a "Riassumi" da un taglio senza riassunto si riparte
+        // dall'inizio: così anche la parte già tolta finisce nel riassunto.
+        if summarize && summary.is_none() {
+            start = 0;
+        }
+        let defs = if loaded.template.no_tools { &[] } else { defs };
+        let budget = context::budget(u64::from(loaded.params.context_length), sampling);
+        let mut dropped = 0;
+        let mut summarized = false;
+        let mut lost = false;
+
+        let build = |start: usize, summary: Option<&str>| {
+            let chat = chat_history(messages[start..].to_vec(), reads_images);
+            let system = match summary {
+                Some(summary) => context::with_summary(system, summary),
+                None => system.to_string(),
+            };
+            (chat, system)
+        };
+        let notice = |dropped: usize, summarized: bool, lost: bool| {
+            (dropped > 0).then(|| context::cut_notice(dropped, summarized && !lost))
+        };
+
+        for _ in 0..3 {
+            let (chat, system) = build(start, summary.as_deref());
+            let body = context::local_request(&chat, &system, loaded.template, defs, sampling);
+            let total =
+                match context::count_tokens(&self.http, loaded.port, &loaded.api_key, &body).await {
+                    Ok(total) => total,
+                    Err(e) => {
+                        log::info(format!("misura del contesto non riuscita: {e}"));
+                        return Ok(Some((chat, system, notice(dropped, summarized, lost))));
+                    }
+                };
+            if total <= budget {
+                return Ok(Some((chat, system, notice(dropped, summarized, lost))));
+            }
+            let weights: Vec<context::Weight> = messages[start..]
+                .iter()
+                .map(|m| {
+                    let attached: usize = m
+                        .attachment_data
+                        .iter()
+                        .filter(|a| a.kind != AttachmentKind::Image)
+                        .map(|a| a.data.len())
+                        .sum();
+                    let images = m
+                        .attachment_data
+                        .iter()
+                        .filter(|a| reads_images && a.kind == AttachmentKind::Image)
+                        .count();
+                    let calls: usize = m
+                        .tool_calls
+                        .iter()
+                        .map(|c| c.name.len() + c.arguments.to_string().len())
+                        .sum();
+                    context::Weight::new(&m.role, &m.content, calls + attached, images)
+                })
+                .collect();
+            // Se non c'è nulla da togliere ci pensa il controllo del giro,
+            // che dirà che l'ultimo messaggio da solo non entra.
+            let Some(cut) =
+                context::cut_point(&weights, context::fixed_chars(&system, defs), total, budget)
+            else {
+                return Ok(Some((chat, system, notice(dropped, summarized, lost))));
+            };
+            let next = start + cut;
+            if summarize {
+                let old = chat_history(messages[start..next].to_vec(), false);
+                match context::summarize(
+                    &self.http,
+                    loaded.port,
+                    &loaded.api_key,
+                    u64::from(loaded.params.context_length),
+                    summary.as_deref(),
+                    &old,
+                    control.cancel.clone(),
+                )
+                .await
+                {
+                    Ok(text) => {
+                        summary = Some(text);
+                        summarized = true;
+                    }
+                    Err(_) if control.is_stopped() => return Ok(None),
+                    // Senza riassunto quei messaggi si perdono: lo si dice.
+                    Err(e) => {
+                        log::error(format!("riassunto della conversazione non riuscito: {e}"));
+                        lost = true;
+                    }
+                }
+            }
+            start = next;
+            dropped += cut;
+            self.store().set_context_state(
+                conversation_id,
+                Some(messages[start].id),
+                summary.as_deref(),
+            )?;
+            log::info(format!(
+                "contesto pieno: la conversazione {conversation_id} riparte dal messaggio {} \
+                 ({cut} tolti{})",
+                messages[start].id,
+                if summarize && !lost { ", riassunti" } else { "" }
+            ));
+        }
+        let (chat, system) = build(start, summary.as_deref());
+        Ok(Some((chat, system, notice(dropped, summarized, lost))))
     }
 
     /// Interrompe tutte le risposte in corso in chat. Il testo già arrivato viene salvato.
@@ -584,6 +756,14 @@ impl Core {
             ));
         }
         self.store().switch_branch(conversation_id, message_id)
+    }
+
+    /// Ramifica in una conversazione nuova: i messaggi fino a `message_id`
+    /// compreso, con le stesse impostazioni. L'originale resta com'è.
+    pub fn fork_conversation(&self, conversation_id: i64, message_id: i64, title: &str) -> Result<Conversation> {
+        let title = title.trim();
+        let title = if title.is_empty() { DEFAULT_TITLE } else { title };
+        self.store().fork_conversation(conversation_id, message_id, title)
     }
 
     /// Salva la conversazione in Markdown. `path` arriva dalla finestra

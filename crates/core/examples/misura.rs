@@ -128,6 +128,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &params,
             None,
             model.thinking,
+            model.yarn_native_context(),
         )
         .await?;
     println!("caricato in {:.1} s", start.elapsed().as_secs_f64());

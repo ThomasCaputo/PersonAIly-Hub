@@ -380,6 +380,20 @@ async fn export_conversation(
     .await
 }
 
+/// Ramifica in una conversazione nuova, fino a `message_id` compreso.
+#[tauri::command]
+async fn fork_conversation(
+    core: CoreState<'_>,
+    conversation_id: i64,
+    message_id: i64,
+    title: String,
+) -> CmdResult<Conversation> {
+    blocking(&core, move |core| {
+        core.fork_conversation(conversation_id, message_id, &title)
+    })
+    .await
+}
+
 /// Mostra il ramo della conversazione che passa per `message_id`.
 #[tauri::command]
 async fn switch_branch(
@@ -1533,6 +1547,7 @@ pub fn run() {
             resend_message,
             export_conversation,
             switch_branch,
+            fork_conversation,
             stop_generation,
             api_info,
             regenerate_api_token,

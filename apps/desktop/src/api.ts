@@ -28,6 +28,8 @@ export type LoadParams = {
   gpuLayers: number | null;
   /** Con `false` un modello che sa ragionare risponde subito (`--reasoning off`). */
   thinking: boolean;
+  /** Permette un contesto oltre il nativo, fino al doppio, con YaRN (ADR 0030). */
+  extendContext?: boolean;
 };
 
 export type SamplingParams = {
@@ -68,8 +70,17 @@ export type ModelInfo = {
    * e spegne, `effort` (gpt-oss) si può solo ridurre.
    */
   thinking: "none" | "switch" | "effort";
+  /**
+   * Se il contesto si può estendere con YaRN: `builtIn` se il file ha già
+   * un'estensione, compresa nel suo `contextLength` (ADR 0030).
+   */
+  contextExtension?: ContextExtension;
+  /** Il contesto massimo con YaRN acceso; null se non si può estendere. */
+  extendedContextLength?: number | null;
   error: string | null;
 };
+
+export type ContextExtension = "unavailable" | "available" | "builtIn";
 
 export type LoadCheck = {
   estimate: {
@@ -102,6 +113,8 @@ export type LoadedModel = {
   engine: string;
   /** Caricato con il componente visivo: legge le immagini. */
   vision: boolean;
+  /** Il fattore YaRN con cui il contesto è stato esteso, se lo è. */
+  yarnFactor?: number | null;
 };
 
 export type RuntimeStatus = {
@@ -186,7 +199,12 @@ export type ToolSettings = {
   mcpServers?: string[];
   /** Solo in chat: la coda di riserva propria (ADR 0027); assente o null segue le Impostazioni. */
   fallbackModels?: ModelRef[] | null;
+  /** Solo in chat, con i modelli locali: che cosa fare a contesto pieno (ADR 0030). */
+  contextPolicy?: ContextPolicy;
 };
+
+/** "dropOldest": il modello smette di leggere i turni più vecchi; "summarize": li riassume; "stop": si ferma. */
+export type ContextPolicy = "stop" | "dropOldest" | "summarize";
 
 /** Una skill installata (ADR 0023). `error` se il suo SKILL.md non si legge. */
 export type Skill = {
@@ -634,6 +652,9 @@ export const api = {
       onEvent: channel,
     });
   },
+  /** Una chat nuova con i messaggi fino a `messageId` compreso e le stesse impostazioni. */
+  forkConversation: (conversationId: number, messageId: number, title: string) =>
+    invoke<Conversation>("fork_conversation", { conversationId, messageId, title }),
   /** Mostra il ramo della conversazione che passa per `messageId`. */
   switchBranch: (conversationId: number, messageId: number) =>
     invoke<void>("switch_branch", { conversationId, messageId }),

@@ -128,6 +128,8 @@ export const CORE_EN: Record<string, string> = {
   "L'indirizzo deve iniziare con https:// (http:// è ammesso solo per questo computer): altrimenti la chiave API viaggerebbe in chiaro.":
     "The address must start with https:// (http:// is allowed only for this computer): otherwise the API key would travel unencrypted.",
   "Messaggio non trovato: forse è stato eliminato.": "Message not found: it may have been deleted.",
+  "Da questo messaggio non si può ramificare: aspetta il risultato di uno strumento.":
+    "You can't branch from this message: it is waiting for a tool's result.",
   "il PDF ha una struttura che non so interpretare": "the PDF has a structure that cannot be read",
   "Percorso senza nome di file.": "Path without a file name.",
   "old_text è vuoto: indica il testo da sostituire.": "old_text is empty: give the text to replace.",
@@ -433,5 +435,27 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
   [
     /^Limite di spesa per conversazione raggiunto: spesi circa (.*) \$ su (.*) \$\. Puoi alzarlo in Impostazioni → Spesa cloud, o continuare in una conversazione nuova\.$/s,
     "Per-conversation spending limit reached: about $$1 spent of $$2. You can raise it in Settings → Cloud spending, or continue in a new conversation.",
+  ],
+
+  // Contesto pieno e YaRN (ADR 0030)
+  [
+    /^Il contesto era pieno: (\d+) messaggi più vecchi sono stati riassunti, e il modello ora legge il riassunto al loro posto\.$/s,
+    "The context was full: the $1 oldest messages were summarized, and the model now reads the summary instead.",
+  ],
+  [
+    /^Il contesto era pieno: il modello non legge più i (\d+) messaggi più vecchi\.$/s,
+    "The context was full: the model no longer reads the $1 oldest messages.",
+  ],
+  [
+    /^La conversazione non entra più nel contesto del modello: servono (\d+) token, ne sono disponibili (\d+)\. Apri una nuova chat, ramifica da un messaggio precedente, scegli un altro comportamento a contesto pieno o ricarica il modello con più contesto\.$/s,
+    "The conversation no longer fits in the model's context: it needs $1 tokens, $2 are available. Open a new chat, branch from an earlier message, choose another full-context behavior or reload the model with more context.",
+  ],
+  [
+    /^L'ultimo messaggio, da solo, non entra nel contesto del modello: servono (\d+) token, ne sono disponibili (\d+)\. Accorcialo, togli qualche allegato o ricarica il modello con più contesto\.$/s,
+    "The last message alone does not fit in the model's context: it needs $1 tokens, $2 are available. Shorten it, remove some attachments or reload the model with more context.",
+  ],
+  [
+    /^Con YaRN il contesto arriva al massimo a (\d+) token per questo modello \((\d+)× il suo contesto nativo\): riducilo\.$/s,
+    "With YaRN the context goes up to $1 tokens for this model ($2× its native context): reduce it.",
   ],
 ];

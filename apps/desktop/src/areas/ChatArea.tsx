@@ -23,6 +23,7 @@ import {
   type ToolSettings,
 } from "../api";
 import { Markdown } from "../components/Markdown";
+import { MessageActions } from "../components/MessageActions";
 import { ParamsPanel } from "../components/ParamsPanel";
 import { ToolRequestCard, ToolsBar } from "../components/ToolsBar";
 import { PromptMenu, type PromptMenuHandle } from "../components/PromptMenu";
@@ -334,6 +335,51 @@ export function ChatArea({
     await api.setConversationModel(conversation.id, activeModel).catch(() => {});
     await refreshConversations();
     setActiveId(conversation.id);
+  };
+
+  /**
+   * Ramifica in una chat nuova con le stesse impostazioni (modello, prompt di
+   * sistema, strumenti). Da una risposta: la chat arriva fin lì. Da un messaggio
+   * tuo: arriva alla risposta prima, e il messaggio torna nella casella da
+   * rivedere e inviare.
+   */
+  const branchFrom = async (message: Message) => {
+    if (activeId === null) return;
+    setError(null);
+    try {
+      const upTo = message.role === "user" ? message.parentId : message.id;
+      const current = conversations.find((c) => c.id === activeId)?.title ?? "";
+      const title = t("{title} (ramo)", { title: current });
+      // Il nucleo copia il prompt salvato: quello appena scritto non deve
+      // aspettare il salvataggio ritardato.
+      window.clearTimeout(promptSaveTimer.current);
+      await api.setConversationSystemPrompt(activeId, systemPrompt);
+      let id: number;
+      if (upTo === null) {
+        // Dal primo messaggio non c'è niente da copiare: una chat vuota che
+        // riceve le impostazioni una per una, e sparisce se una non va.
+        const tools = await api.conversationTools(activeId);
+        id = (await api.createConversation()).id;
+        try {
+          await Promise.all([
+            api.setConversationModel(id, activeModel),
+            api.setConversationSystemPrompt(id, systemPrompt),
+            api.setConversationTools(id, tools),
+            api.renameConversation(id, title),
+          ]);
+        } catch (e) {
+          await api.deleteConversation(id).catch(() => {});
+          throw e;
+        }
+      } else {
+        id = (await api.forkConversation(activeId, upTo, title)).id;
+      }
+      await refreshConversations();
+      setActiveId(id);
+      if (message.role === "user") setDraft(message.content);
+    } catch (e) {
+      setError(String(e));
+    }
   };
 
   const removeConversation = async (id: number) => {
@@ -704,19 +750,19 @@ export function ChatArea({
                     onShow={showBranch}
                   />
                 )}
-                {m.saved && !generating && !editing && m.role === "user" && canSend && (
-                  <div className="message-actions">
-                    <button className="btn-link" onClick={() => setEditing({ id: m.saved!.id, text: m.saved!.content })}>
-                      {t("Modifica")}
-                    </button>
-                  </div>
-                )}
-                {m.saved && canRegenerate && !editing && m.saved.id === lastShownAssistant?.id && (
-                  <div className="message-actions">
-                    <button className="btn-link" onClick={() => resend(lastUser!, null)}>
-                      {t("Rigenera")}
-                    </button>
-                  </div>
+                {m.saved && !editing && m.key !== "streaming" && (
+                  <MessageActions
+                    text={m.saved.content}
+                    onEdit={
+                      m.role === "user" && !generating && canSend
+                        ? () => setEditing({ id: m.saved!.id, text: m.saved!.content })
+                        : undefined
+                    }
+                    onRetry={
+                      canRegenerate && m.saved.id === lastShownAssistant?.id ? () => resend(lastUser!, null) : undefined
+                    }
+                    onBranch={!generating && m.saved.toolCalls.length === 0 ? () => branchFrom(m.saved!) : undefined}
+                  />
                 )}
               </div>
             ),
