@@ -3,9 +3,11 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   AUDIO_EXTENSIONS,
+  MIC_DENIED_PREFIX,
   api,
   isAudioPath,
   mcpToolLabel,
+  onVoiceEvent,
   usd,
   type Approval,
   type Conversation,
@@ -23,6 +25,7 @@ import {
   type ToolCall,
   type ToolRequest,
   type ToolSettings,
+  type VoiceSettings,
 } from "../api";
 import { Markdown } from "../components/Markdown";
 import { MessageActions } from "../components/MessageActions";
@@ -30,6 +33,7 @@ import { ParamsPanel } from "../components/ParamsPanel";
 import { ToolRequestCard, ToolsBar } from "../components/ToolsBar";
 import { PromptMenu, type PromptMenuHandle } from "../components/PromptMenu";
 import { audioLabel, useAudioAttachments } from "../components/AudioAttachments";
+import { MicButton } from "../components/MicButton";
 import { currentLanguage, msg, num, t, tc } from "../i18n";
 import logoUrl from "../assets/logo.svg";
 
@@ -47,6 +51,8 @@ const attachmentFilters = () => [
  * risposte lunghe: il lavoro cresce con il quadrato della lunghezza.
  */
 const STREAM_FLUSH_MS = 60;
+/** Ogni quanto, al massimo, si manda al nucleo il testo da leggere mentre arriva. */
+const READ_FLUSH_MS = 250;
 /** Il prompt di sistema si salva quando l'utente smette di scrivere. */
 const PROMPT_SAVE_DELAY_MS = 500;
 
@@ -132,6 +138,15 @@ export function ChatArea({
   const [exported, setExported] = useState<string | null>(null);
   // File trascinati sopra la finestra, non ancora lasciati.
   const [dragging, setDragging] = useState(false);
+  // Voce (ADR 0032): le impostazioni, la lettura in corso e il messaggio detto a voce.
+  const [voice, setVoice] = useState<VoiceSettings | null>(null);
+  const [speakingKey, setSpeakingKey] = useState<string | null>(null);
+  const spoken = useRef(false);
+  const draftRef = useRef("");
+  draftRef.current = draft;
+  // La risposta che si legge mentre arriva: il testo ricevuto finora e le
+  // chiamate al nucleo, una dopo l'altra (una vecchia non deve superare quella finale).
+  const reading = useRef<{ key: string; text: string; timer: number | null; chain: Promise<void> } | null>(null);
   const bottomRef = useRef<HTMLDivElement>(null);
   // Si possono allegare file (letto dal gestore del trascinamento).
   const canSendRef = useRef(false);
@@ -203,6 +218,79 @@ export function ChatArea({
       : localPath
         ? t("{model} non è caricato: caricalo da Modelli o scegli un altro modello.", { model: modelFileName(localPath) })
         : t("Nessun modello locale caricato.");
+
+  /** Manda al nucleo il testo da leggere arrivato finora; `done` = la risposta è finita. */
+  const flushReading = (done: boolean) => {
+    const current = reading.current;
+    if (!current) return;
+    if (current.timer !== null) window.clearTimeout(current.timer);
+    current.timer = null;
+    if (done) reading.current = null;
+    if (!current.text.trim()) return;
+    const text = current.text;
+    current.chain = current.chain
+      .then(() => api.speak(current.key, text, done))
+      .catch((e) => {
+        if (reading.current === current) reading.current = null;
+        setError(String(e));
+      });
+  };
+
+  const pushReading = (piece: string) => {
+    const current = reading.current;
+    if (!current) return;
+    current.text += piece;
+    if (current.timer === null) current.timer = window.setTimeout(() => flushReading(false), READ_FLUSH_MS);
+  };
+
+  useEffect(() => {
+    api.voiceSettings().then(setVoice).catch(() => {});
+    let stop: (() => void) | null = null;
+    let gone = false;
+    onVoiceEvent((event) => {
+      if (event.type === "speaking") setSpeakingKey(event.key);
+      if (event.type === "speakError") setError(event.message);
+    }).then((unlisten) => {
+      if (gone) unlisten();
+      else stop = unlisten;
+    });
+    return () => {
+      gone = true;
+      stop?.();
+      const current = reading.current;
+      if (current?.timer != null) window.clearTimeout(current.timer);
+    };
+  }, []);
+
+  // Cambiando conversazione la lettura si ferma (non quando si apre la prima).
+  const shownConversation = useRef<number | null>(null);
+  useEffect(() => {
+    if (shownConversation.current !== null && shownConversation.current !== activeId) {
+      reading.current = null;
+      api.stopReading().catch(() => {});
+    }
+    shownConversation.current = activeId;
+  }, [activeId]);
+
+  /** Il testo detto al microfono va nella casella, o parte subito se l'utente l'ha scelto. */
+  const dictated = (text: string) => {
+    const current = draftRef.current.trim();
+    const next = current ? `${current} ${text}` : text;
+    spoken.current = true;
+    if (voice?.autoSend) {
+      send(next);
+      return;
+    }
+    setDraft(next);
+  };
+
+  const readMessage = (key: string, text: string) => {
+    if (speakingKey === key) {
+      api.stopReading().catch(() => {});
+      return;
+    }
+    api.speak(key, text, true).catch((e) => setError(String(e)));
+  };
 
   const refreshConversations = useCallback(async () => {
     const list = await api.listConversations(query);
@@ -411,8 +499,10 @@ export function ChatArea({
 
   /** Segue una risposta in arrivo per la conversazione `id`. */
   const eventsFor = (id: number) => (event: StreamEvent) => {
-    if (event.type === "text") queueStream("text", event.text);
-    else if (event.type === "reasoning") queueStream("reasoning", event.text);
+    if (event.type === "text") {
+      queueStream("text", event.text);
+      pushReading(event.text);
+    } else if (event.type === "reasoning") queueStream("reasoning", event.text);
     else if (event.type === "toolRequest") {
       // Prima di chiedere conferma si mostra tutto ciò che il modello ha scritto.
       flushStream();
@@ -422,6 +512,8 @@ export function ChatArea({
       setSwitches((list) => [...list, { from, to, reason }]);
     } else {
       discardStream();
+      // Tra un pezzo di risposta e l'altro (dopo uno strumento) la lettura fa una pausa.
+      pushReading("\n\n");
       // Il nucleo ha salvato un pezzo di risposta o il risultato di uno
       // strumento: si rilegge l'archivio e si ricomincia a raccogliere il testo.
       api
@@ -436,9 +528,16 @@ export function ChatArea({
     }
   };
 
-  const send = async () => {
-    const text = draft.trim();
-    if (!text || generating || !preset || !canSend || audio.pending || audio.failed) return;
+  /** Invia il messaggio della casella, o `spokenText` se è stato appena detto a voce. */
+  const send = async (spokenText?: string) => {
+    const text = (spokenText ?? draft).trim();
+    if (!text || generating || !preset || !canSend || audio.pending || audio.failed) {
+      if (spokenText) setDraft(spokenText);
+      return;
+    }
+    // Se il messaggio è stato detto a voce, la risposta si legge da sola.
+    const readAloud = spoken.current && (voice?.autoRead ?? true);
+    spoken.current = false;
     let conversationId = activeId;
     try {
       if (conversationId === null) {
@@ -455,8 +554,11 @@ export function ChatArea({
     setDraft("");
     setAttachments([]);
     const id = conversationId;
-    await reply(id, text, (onEvent) =>
-      api.sendMessage(id, text, files, preset.sampling, systemPrompt, activeModel, onEvent),
+    await reply(
+      id,
+      text,
+      (onEvent) => api.sendMessage(id, text, files, preset.sampling, systemPrompt, activeModel, onEvent),
+      readAloud,
     );
     // Il nucleo ha già letto le trascrizioni all'inizio dell'invio.
     audio.forget(transcripts);
@@ -482,8 +584,15 @@ export function ChatArea({
     conversationId: number,
     shownText: string,
     start: (onEvent: (event: StreamEvent) => void) => Promise<SendOutcome>,
+    readAloud = false,
   ) => {
     setError(null);
+    // Un messaggio nuovo ferma la lettura di prima; se è stato detto a voce,
+    // la sua risposta si legge mentre arriva.
+    reading.current = readAloud
+      ? { key: `risposta-${Date.now()}`, text: "", timer: null, chain: Promise.resolve() }
+      : null;
+    if (!readAloud) api.stopReading().catch(() => {});
     setStats(null);
     setNotice(null);
     setSwitches([]);
@@ -510,6 +619,7 @@ export function ChatArea({
       setPendingUser(null);
       discardStream();
       setStreaming(null);
+      flushReading(true);
       refreshConversations().catch(() => {});
     }
   };
@@ -787,6 +897,12 @@ export function ChatArea({
                       canRegenerate && m.saved.id === lastShownAssistant?.id ? () => resend(lastUser!, null) : undefined
                     }
                     onBranch={!generating && m.saved.toolCalls.length === 0 ? () => branchFrom(m.saved!) : undefined}
+                    onRead={
+                      m.role === "assistant" && m.saved.content.trim()
+                        ? () => readMessage(`m${m.saved!.id}`, m.saved!.content)
+                        : undefined
+                    }
+                    reading={speakingKey === `m${m.saved.id}`}
                   />
                 )}
               </div>
@@ -802,7 +918,16 @@ export function ChatArea({
           ))}
           {notice && !generating && <p className="notice">{tc(notice)}</p>}
           {exported && <p className="dim note">{t("Conversazione salvata in {path}", { path: exported })}</p>}
-          {error && <p className="error pre" role="alert">{tc(error)}</p>}
+          {error && (
+            <p className="error pre" role="alert">
+              {tc(error)}
+              {error.startsWith(MIC_DENIED_PREFIX) && (
+                <button className="btn-link block" onClick={() => api.openMicrophonePrivacy().catch(() => {})}>
+                  {t("Apri le impostazioni del microfono")}
+                </button>
+              )}
+            </p>
+          )}
           <div ref={bottomRef} />
         </div>
 
@@ -860,6 +985,13 @@ export function ChatArea({
           >
             <span aria-hidden="true">📎</span>
           </button>
+          <MicButton
+            disabled={!canSend}
+            shortcut={voice?.shortcut ?? ""}
+            onText={dictated}
+            onError={setError}
+            onNotice={setNotice}
+          />
           <textarea
             value={draft}
             aria-label={t("Messaggio")}
@@ -880,6 +1012,16 @@ export function ChatArea({
               }
             }}
           />
+          {speakingKey && (
+            <button
+              className="btn"
+              title={t("Ferma la lettura")}
+              aria-label={t("Ferma la lettura")}
+              onClick={() => api.stopReading().catch(() => {})}
+            >
+              <span aria-hidden="true">⏹</span>
+            </button>
+          )}
           {generating ? (
             <button className="btn" onClick={() => api.stopGeneration(activeId)}>
               {t("Interrompi")}
@@ -889,7 +1031,7 @@ export function ChatArea({
               className="btn primary"
               disabled={!canSend || !preset || !draft.trim() || audio.pending || audio.failed}
               title={audio.pending ? t("Aspetta che finisca la trascrizione dell'audio allegato") : undefined}
-              onClick={send}
+              onClick={() => send()}
             >
               {t("Invia")}
             </button>

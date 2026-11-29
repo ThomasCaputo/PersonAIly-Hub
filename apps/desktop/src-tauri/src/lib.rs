@@ -28,6 +28,7 @@ use app_core::skills::{ImportOutcome, Skill, SkillDraft};
 use app_core::store::{ActionRecord, Conversation, Message};
 use app_core::tools::ToolSettings;
 use app_core::transcription::{TranscriptionActivity, TranscriptionSettings, TranscriptionStatus};
+use app_core::voice::{VoiceRef, VoiceSettings, VoiceStatus};
 use app_core::whisper::WhisperVariant;
 use app_core::{
     Approval, ConversationSetup, Core, EngineStatus, LoadCheck, ModelRef, Preferences,
@@ -1152,6 +1153,108 @@ fn save_transcription(core: CoreState<'_>, id: u64, path: String) -> CmdResult<(
         .map_err(text)
 }
 
+// ── Voce in chat (ADR 0032) ─────────────────────────────────────────────
+
+#[tauri::command(async)]
+async fn voice_status(core: CoreState<'_>) -> CmdResult<VoiceStatus> {
+    Ok(core.voice_status().await)
+}
+
+#[tauri::command(async)]
+fn voice_settings(core: CoreState<'_>) -> VoiceSettings {
+    core.voice_settings()
+}
+
+#[tauri::command(async)]
+fn set_voice_settings(core: CoreState<'_>, settings: VoiceSettings) -> CmdResult<()> {
+    core.set_voice_settings(&settings).map_err(text)
+}
+
+/// Avvia il download e torna subito: l'avanzamento è in `voice_status`.
+#[tauri::command(async)]
+fn start_voice_download(core: CoreState<'_>, id: String) {
+    let core = Arc::clone(&core);
+    tauri::async_runtime::spawn(async move {
+        let _ = core.download_piper_voice(&id).await;
+    });
+}
+
+#[tauri::command(async)]
+fn dismiss_voice_download(core: CoreState<'_>, id: String) {
+    core.dismiss_voice_download(&id);
+}
+
+#[tauri::command(async)]
+async fn remove_piper_voice(core: CoreState<'_>, id: String) -> CmdResult<()> {
+    core.remove_piper_voice(&id).await.map_err(text)
+}
+
+#[tauri::command(async)]
+async fn start_dictation(core: CoreState<'_>) -> CmdResult<()> {
+    core.start_dictation().await.map_err(text)
+}
+
+#[tauri::command(async)]
+async fn stop_dictation(core: CoreState<'_>) -> CmdResult<String> {
+    core.stop_dictation().await.map_err(text)
+}
+
+#[tauri::command(async)]
+async fn cancel_dictation(core: CoreState<'_>) -> CmdResult<()> {
+    core.cancel_dictation().await;
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn speak(core: CoreState<'_>, key: String, markdown: String, done: bool) -> CmdResult<()> {
+    core.speak(&key, &markdown, done).map_err(text)
+}
+
+#[tauri::command(async)]
+fn stop_reading(core: CoreState<'_>) {
+    core.stop_reading();
+}
+
+#[tauri::command(async)]
+fn preview_voice(core: CoreState<'_>, voice: VoiceRef, sample: String) -> CmdResult<()> {
+    core.preview_voice(&voice, &sample).map_err(text)
+}
+
+/// Le impostazioni di Windows sul microfono, quando le nega all'app.
+#[tauri::command(async)]
+fn open_microphone_privacy() -> CmdResult<()> {
+    #[cfg(windows)]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg("ms-settings:privacy-microphone")
+            .spawn()
+            .map(|_| ())
+            .map_err(text)
+    }
+    #[cfg(not(windows))]
+    {
+        Err("Apri le impostazioni del microfono del sistema.".into())
+    }
+}
+
+/// Manda all'interfaccia gli eventi della voce: livello del microfono,
+/// inizio e fine delle letture.
+fn spawn_voice_events(app: AppHandle, core: Arc<Core>) {
+    use tauri::Emitter;
+    let mut events = core.voice_events();
+    tauri::async_runtime::spawn(async move {
+        loop {
+            match events.recv().await {
+                Ok(event) => {
+                    let _ = app.emit("voice", event);
+                }
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
+        }
+    });
+}
+
 // ── Documenti consultabili (RAG) ────────────────────────────────────────
 
 #[tauri::command(async)]
@@ -1612,6 +1715,7 @@ pub fn run() {
             let tray = create_tray(app.handle(), &core).is_ok();
             lifecycle.tray.store(tray, Ordering::Relaxed);
             spawn_schedule_notifications(app.handle().clone(), core.clone());
+            spawn_voice_events(app.handle().clone(), core.clone());
             // Avviata da Windows all'accesso: niente finestra, solo l'icona.
             // Senza icona, o se chiudere la finestra chiude tutto, la finestra resta.
             let hidden =
@@ -1742,6 +1846,19 @@ pub fn run() {
             dismiss_transcription,
             transcription_text,
             save_transcription,
+            voice_status,
+            voice_settings,
+            set_voice_settings,
+            start_voice_download,
+            dismiss_voice_download,
+            remove_piper_voice,
+            start_dictation,
+            stop_dictation,
+            cancel_dictation,
+            speak,
+            stop_reading,
+            preview_voice,
+            open_microphone_privacy,
             list_downloads,
             cancel_download,
             dismiss_download,

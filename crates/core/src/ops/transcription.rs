@@ -16,11 +16,11 @@ use crate::*;
 /// Le impostazioni della trascrizione nell'archivio.
 const SETTING_TRANSCRIPTION: &str = "transcription";
 /// Il registro di `whisper-server`.
-const WHISPER_LOG: &str = "whisper-server.log";
+pub(crate) const WHISPER_LOG: &str = "whisper-server.log";
 /// Quanti lavori conclusi si tengono, al massimo, se l'utente non li toglie.
 const MAX_FINISHED_JOBS: usize = 50;
 /// L'errore di un modello che non entra nella VRAM: l'interfaccia offre la CPU.
-const NOTICE_NO_VRAM: &str = "Il modello di trascrizione non entra nella VRAM libera";
+pub(crate) const NOTICE_NO_VRAM: &str = "Il modello di trascrizione non entra nella VRAM libera";
 
 impl Core {
     // ── Impostazioni ────────────────────────────────────────────────────
@@ -794,7 +794,7 @@ impl Core {
     /// ogni tanto, visto il 29-11-2026 con `parakeet-cli`: "CUDA error: device
     /// not ready"), poi, se lavorava sulla GPU, rifà il pezzo sul processore.
     /// Il pezzo dopo torna alla configurazione scelta.
-    async fn transcribe_chunk_retrying(
+    pub(crate) async fn transcribe_chunk_retrying(
         &self,
         id: u64,
         config: &ServerConfig,
@@ -951,7 +951,7 @@ impl Core {
 
     /// Con quale programma, modello e memoria trascrivere: il modello dipende
     /// dall'uso (file, allegato in chat, traduzione; ADR 0034).
-    async fn whisper_config(
+    pub(crate) async fn whisper_config(
         &self,
         settings: &TranscriptionSettings,
         force_cpu: bool,

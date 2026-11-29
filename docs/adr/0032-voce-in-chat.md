@@ -1,8 +1,8 @@
 # 0032 — Voce in chat: premi e parla, risposte lette ad alta voce
 
-**Stato:** accettata (28-11-2026), non ancora realizzata. Dipende dalla trascrizione
-dell'[ADR 0031](0031-trascrizione-audio.md). Le cose da verificare sono il primo passo
-della realizzazione (vedi in fondo).
+**Stato:** accettata (28-11-2026), realizzata il 29-11-2026. Dipende dalla trascrizione
+dell'[ADR 0031](0031-trascrizione-audio.md). Gli esiti delle verifiche e i dettagli decisi
+durante la realizzazione sono in "Esito delle verifiche".
 
 ## Contesto
 
@@ -104,7 +104,56 @@ Sui motori di sintesi (verificato il 28-11-2026 sulle pagine delle release):
 - Dipendenze nuove nel nucleo: cpal per l'audio e le API vocali di Windows.
 - La voce funziona solo dopo la trascrizione (ADR 0031): la si realizza dopo.
 
-## Da verificare per primo, quando si realizza
+## Esito delle verifiche (29-11-2026)
+
+1. **sherpa-onnx come libreria.** Si usa l'API in C (`sherpa-onnx-c-api.dll`), caricata con
+   `libloading` alla prima voce Piper: la voce resta caricata tra una frase e l'altra e si
+   chiude dopo 5 minuti senza letture. Si scarica la build **v2.0.3
+   `win-x64-shared-MT-Release-lib`** (8,2 MB, impronta SHA-256 nel codice): solo le librerie,
+   senza eseguibili, con il runtime di Visual C++ collegato dentro (MT), così non servono le
+   librerie di Visual C++ sul PC. Le strutture in Rust ricalcano `c-api.h` di quella versione.
+   L'archivio è un `.tar.bz2`: l'estrazione accetta solo file e cartelle (niente collegamenti)
+   e rifiuta i percorsi che escono dalla cartella.
+2. **Voci di Windows.** Le API WinRT (`Windows.Media.SpeechSynthesis`) vedono le voci
+   "OneCore": su questo PC solo **Cosimo** ed **Elsa** (italiano). Zira (inglese) c'è solo
+   per le vecchie API SAPI, e le voci "naturali" dell'Assistente vocale non ci sono. Quindi,
+   senza una voce inglese, una risposta in inglese **non** si legge con una voce italiana:
+   l'app dice di scaricarne una (o di aggiungerla in Windows).
+3. **Voci Piper dell'elenco**, dalla release `tts-models` di sherpa-onnx (dimensioni e
+   impronte nel codice):
+
+   | Voce | Lingua | Dimensione | Licenza |
+   |---|---|---|---|
+   | Paola (medium), consigliata | italiano, femminile | 64 MB | CC0 1.0 |
+   | Miro (high) | italiano, maschile | 64 MB | CC BY-NC-SA 4.0, non commerciale |
+   | Riccardo (x_low) | italiano, maschile | 25 MB | M-AILABS Speech Dataset |
+   | Amy (medium) | inglese, femminile | 64 MB | CC BY-SA 4.0 |
+   | Ryan (medium) | inglese, maschile | 64 MB | CC BY-NC-SA 4.0, non commerciale |
+   | Lessac (medium) | inglese, femminile | 64 MB | Blizzard Challenge 2013, non commerciale |
+
+   Dii (italiano) è rimasta fuori: CC BY-NC-ND. Prima del download l'app mostra la licenza,
+   con il collegamento, e dice se vieta l'uso commerciale.
+4. **Latenza della prima parola con sherpa-onnx**: non misurata. La prova con la DLL appena
+   scaricata, lanciata dalla sessione di sviluppo, è stata bloccata dal controllo di
+   sicurezza; si misura nell'app vera.
+
+Dettagli decisi durante la realizzazione:
+
+- La dettatura usa il modello degli **audio allegati in chat** (ADR 0034), nella lingua
+  della trascrizione e **senza tradurre**, anche se nella pagina Trascrizione la traduzione
+  è accesa. Se il modello non entra nella VRAM libera, la dettatura va sul processore invece
+  di fermarsi.
+- Mentre si tiene premuto il pulsante l'app **prepara già Whisper** (avvia `whisper-server`
+  se è spento), così la trascrizione parte appena si lascia.
+- Se si sta trascrivendo un file, la dettatura non aspetta l'intero file: lo dice e rinuncia.
+- La scorciatoia di base è **F9**, da tenere premuta con la finestra dell'app in primo piano;
+  in Impostazioni → Voce se ne sceglie un'altra (anche con Ctrl, Alt, Maiusc) o nessuna.
+- Un microfono negato da Windows si riconosce dall'errore di accesso o da una registrazione
+  fatta solo di zeri; l'errore offre il pulsante per le impostazioni di privacy.
+- La lettura riparte da capo con "Leggi" sotto ogni risposta, e in chat c'è il pulsante
+  "Ferma la lettura" finché qualcosa si legge.
+
+## Da verificare per primo, quando si realizza (come era scritto)
 
 1. Come chiamare sherpa-onnx dal nucleo: la libreria condivisa caricata all'avvio della
    voce (preferibile, il modello resta caricato tra una frase e l'altra) o il suo

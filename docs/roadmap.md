@@ -304,6 +304,10 @@ Ciò che resta (certificato Authenticode, prove dal vivo, tag) è in
 - [ ] Trascrizione provata con la build CUDA, large-v3-turbo e gli m4a dell'utente.
 - [x] Più modelli di trascrizione con un modello per uso, Parakeet v3 e VAD
       ([ADR 0034](adr/0034-modelli-e-usi-della-trascrizione.md)).
+- [x] Voce in chat (CH-11): premi e parla con Whisper, risposte lette ad alta voce con le
+      voci di Windows o con sherpa-onnx e le voci Piper ([ADR 0032](adr/0032-voce-in-chat.md)).
+- [ ] Voce provata nell'app: microfono, voci di Windows, una voce Piper e il tempo della
+      prima parola.
 
 ## Dopo
 

@@ -32,6 +32,7 @@ pub mod snapshots;
 pub mod store;
 pub mod tools;
 pub mod transcription;
+pub mod voice;
 pub mod whisper;
 
 /// I metodi di [`Core`], divisi per argomento.
@@ -467,6 +468,8 @@ pub struct Core {
     schedule_events: tokio::sync::broadcast::Sender<schedules::ScheduleEvent>,
     /// whisper.cpp e i lavori di trascrizione (ADR 0031).
     transcription: transcription::TranscriptionState,
+    /// Microfono e lettura ad alta voce (ADR 0032).
+    voice: voice::VoiceState,
 }
 
 /// I server MCP di una conversazione, accesi tra un messaggio e l'altro.
@@ -716,6 +719,7 @@ impl Core {
             loading_alongside: tokio::sync::Mutex::new(()),
             schedule_events: tokio::sync::broadcast::channel(32).0,
             transcription: Default::default(),
+            voice: Default::default(),
         })
     }
 

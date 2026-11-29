@@ -178,6 +178,10 @@ pub(crate) async fn install_archives(
     tokio::task::spawn_blocking(move || -> Result<()> {
         std::fs::create_dir_all(&staging)?;
         for archive in &archives {
+            if archive.to_string_lossy().ends_with(".tar.bz2") {
+                extract_tar_bz2(archive, &staging)?;
+                continue;
+            }
             let mut zip = zip::ZipArchive::new(File::open(archive)?)
                 .map_err(|e| Error::msg(format!("archivio non valido: {e}")))?;
             // `extract` rifiuta i percorsi che uscirebbero dalla cartella di destinazione.
@@ -194,6 +198,32 @@ pub(crate) async fn install_archives(
     std::fs::rename(&staging_dir, &final_dir)?;
     let _ = std::fs::remove_dir_all(&download_dir);
     Ok(final_dir)
+}
+
+/// Estrae un `.tar.bz2` (sherpa-onnx e le voci Piper, ADR 0032). Solo file
+/// e cartelle: collegamenti e altri tipi di voce si rifiutano, e
+/// `unpack_in` rifiuta i percorsi che uscirebbero dalla destinazione.
+fn extract_tar_bz2(archive: &Path, destination: &Path) -> Result<()> {
+    let invalid = |e: std::io::Error| Error::msg(format!("estrazione non riuscita: {e}"));
+    // `unpack_in` controlla i percorsi rispetto alla cartella, che deve esistere.
+    std::fs::create_dir_all(destination)?;
+    let decoder = bzip2::read::BzDecoder::new(std::io::BufReader::new(File::open(archive)?));
+    let mut tar = tar::Archive::new(decoder);
+    for entry in tar.entries().map_err(invalid)? {
+        let mut entry = entry.map_err(invalid)?;
+        let kind = entry.header().entry_type();
+        if !(kind.is_file() || kind.is_dir()) {
+            return Err(Error::msg(
+                "estrazione non riuscita: l'archivio contiene collegamenti o file speciali",
+            ));
+        }
+        if !entry.unpack_in(destination).map_err(invalid)? {
+            return Err(Error::msg(
+                "estrazione non riuscita: l'archivio contiene percorsi non validi",
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Scarica un file controllandone dimensione e impronta.
@@ -241,6 +271,48 @@ fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tar_bz2_estratto_senza_collegamenti() {
+        let dir = std::env::temp_dir().join(format!("tar-bz2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let archive = |name: &str, link: bool| {
+            let path = dir.join(name);
+            let encoder = bzip2::write::BzEncoder::new(
+                File::create(&path).unwrap(),
+                bzip2::Compression::fast(),
+            );
+            let mut builder = tar::Builder::new(encoder);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(5);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "voce/tokens.txt", &b"a b c"[..])
+                .unwrap();
+            if link {
+                let mut header = tar::Header::new_gnu();
+                header.set_entry_type(tar::EntryType::Symlink);
+                header.set_size(0);
+                header.set_cksum();
+                builder
+                    .append_link(&mut header, "voce/fuori", "../../fuori")
+                    .unwrap();
+            }
+            builder.into_inner().unwrap().finish().unwrap();
+            path
+        };
+        let good = archive("buono.tar.bz2", false);
+        extract_tar_bz2(&good, &dir.join("a")).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("a/voce/tokens.txt")).unwrap(),
+            b"a b c"
+        );
+        let bad = archive("cattivo.tar.bz2", true);
+        assert!(extract_tar_bz2(&bad, &dir.join("b")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn le_varianti_dichiarano_file_coerenti() {

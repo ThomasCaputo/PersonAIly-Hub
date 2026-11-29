@@ -307,6 +307,45 @@ l'avanzamento sull'allegato, e **Invia** aspetta che finisca. Al modello arriva 
 quindi funziona con qualsiasi modello, locale o cloud; nella conversazione resta il testo,
 non l'audio.
 
+## Voce
+
+In chat puoi **parlare** invece di scrivere e **sentire** le risposte. Tutto resta sul tuo
+computer: la voce la trascrive Whisper (serve la pagina **Trascrizione** pronta, con
+whisper.cpp e un modello) e l'audio non si salva.
+
+- **Premi e parla**: tieni premuto il pulsante del **microfono** accanto alla casella (o il
+  tasto **F9**) e parla; quando lo lasci, il testo arriva nella casella, da rivedere e
+  inviare. Il microfono è acceso solo mentre tieni premuto: il pulsante diventa rosso e
+  l'anello intorno segue la tua voce. Una registrazione dura al massimo 5 minuti.
+- **Risposte lette ad alta voce**: se il messaggio l'hai detto a voce, la risposta si legge
+  da sola, frase per frase mentre arriva. Sotto ogni risposta c'è il pulsante **Leggi ad
+  alta voce**; **Ferma la lettura** la interrompe, e la lettura si ferma anche quando premi
+  il microfono, invii un altro messaggio o cambi conversazione. Blocchi di codice, tabelle e
+  formule non si leggono: si annunciano.
+- Se Windows nega il microfono all'app, l'errore offre **Apri le impostazioni del
+  microfono**: in **Privacy e sicurezza → Microfono** consenti l'accesso alle app desktop.
+
+In **Impostazioni → Voce** scegli:
+
+- la **voce per l'italiano** e quella **per l'inglese** (la lingua di ogni risposta si
+  capisce dal testo), con **Prova** per sentirla. Di base si usano le voci di Windows, già
+  installate; su un Windows in italiano di solito sono solo italiane, quindi per le risposte
+  in inglese serve una voce inglese;
+- le **voci Piper**, più naturali, da scaricare (25–64 MB l'una): Paola, Miro e Riccardo in
+  italiano, Amy, Ryan e Lessac in inglese. Lavorano sul processore, quindi non tolgono
+  memoria della scheda video ai modelli. Con la prima voce si scarica anche il motore,
+  sherpa-onnx (8 MB). Prima del download l'app mostra la **licenza** della voce: alcune
+  vietano l'uso commerciale;
+- la **velocità** della lettura, il **microfono** e l'**altoparlante**;
+- la **scorciatoia** da tenere premuta per parlare (clicca il campo e premi il tasto o la
+  combinazione; **Nessuna** la toglie);
+- **Invia subito dopo aver parlato** (spenta di base) e **Leggi da sola le risposte ai
+  messaggi detti a voce** (accesa di base).
+
+La dettatura usa il modello scelto per gli audio allegati in chat, nella lingua della
+trascrizione, senza tradurre. Mentre si trascrive un file nella pagina Trascrizione la
+dettatura non è disponibile: torna quando il file è finito.
+
 ## VS Code
 
 Installa `personaily-hub-vscode_<versione>.vsix` (in VS Code: **Estensioni → ⋯ → Installa da

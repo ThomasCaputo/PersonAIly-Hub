@@ -2509,3 +2509,68 @@ details > summary {
   margin: 0 0 4px;
   white-space: pre-wrap;
 }
+
+/* Voce in chat (ADR 0032): il microfono è rosso mentre ascolta, con un
+   anello che cresce con il volume della voce. */
+.composer .btn.mic-button {
+  position: relative;
+}
+
+.composer .btn.mic-button.recording,
+.composer .btn.mic-button.recording:hover:not(:disabled) {
+  color: var(--md-on-primary);
+  background: var(--md-error);
+}
+
+.mic-level {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow: 0 0 0 calc(2px + var(--mic-level, 0) * 6px) color-mix(in srgb, var(--md-error) 35%, transparent);
+  transition: box-shadow 60ms linear;
+  pointer-events: none;
+}
+
+.composer .btn.mic-button.busy {
+  cursor: progress;
+}
+
+.spinner {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 50%;
+  animation: spin 0.8s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .spinner {
+    animation-duration: 2.4s;
+  }
+  .mic-level {
+    transition: none;
+  }
+}
+
+.voice-list {
+  margin: 0 0 14px;
+  padding: 0;
+  list-style: none;
+}
+
+.voice-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--md-outline-variant);
+}

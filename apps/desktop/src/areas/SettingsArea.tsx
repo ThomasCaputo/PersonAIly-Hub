@@ -10,6 +10,7 @@ import { FallbackSection } from "../components/FallbackSection";
 import { DocumentsSection } from "../components/DocumentsSection";
 import { DataSection } from "../components/DataSection";
 import { UpdateSection } from "../components/UpdateSection";
+import { VoiceSection } from "../components/VoiceSection";
 import { ToolsBar } from "../components/ToolsBar";
 import { LANGUAGES, msg, t, tc, type Lang } from "../i18n";
 import { useLanguage } from "../LanguageProvider";
@@ -217,6 +218,8 @@ export function SettingsArea() {
           </>
         )}
       </section>
+
+      <VoiceSection />
 
       <DocumentsSection grantedFolders={folders} />
 

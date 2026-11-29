@@ -55,6 +55,19 @@ const EDIT = (
   </Icon>
 );
 
+const SPEAK = (
+  <Icon>
+    <path d="M11 5 6 9H3v6h3l5 4z" />
+    <path d="M15.5 8.5a5 5 0 0 1 0 7" />
+    <path d="M18.5 5.5a9 9 0 0 1 0 13" />
+  </Icon>
+);
+const STOP = (
+  <Icon>
+    <rect x="6" y="6" width="12" height="12" rx="1" />
+  </Icon>
+);
+
 /** Quanto resta la spunta dopo aver copiato. */
 const COPIED_MS = 1500;
 
@@ -65,13 +78,17 @@ type Props = {
   onBranch?: () => void;
   onRetry?: () => void;
   onEdit?: () => void;
+  /** Legge il messaggio ad alta voce (ADR 0032). */
+  onRead?: () => void;
+  /** Lo si sta leggendo: il pulsante diventa "Ferma". */
+  reading?: boolean;
 };
 
 /**
  * Sotto un messaggio, visibili al passaggio del mouse: copia, ramifica in una
  * chat nuova e, a seconda del messaggio, riprova o modifica.
  */
-export function MessageActions({ text, onBranch, onRetry, onEdit }: Props) {
+export function MessageActions({ text, onBranch, onRetry, onEdit, onRead, reading = false }: Props) {
   const [copied, setCopied] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => () => {
@@ -94,6 +111,17 @@ export function MessageActions({ text, onBranch, onRetry, onEdit }: Props) {
       <button className="icon-btn" title={copied ? t("Copiato") : t("Copia")} aria-label={t("Copia")} onClick={copy}>
         {copied ? DONE : COPY}
       </button>
+      {onRead && (
+        <button
+          className="icon-btn"
+          title={reading ? t("Ferma la lettura") : t("Leggi ad alta voce")}
+          aria-label={reading ? t("Ferma la lettura") : t("Leggi ad alta voce")}
+          aria-pressed={reading}
+          onClick={onRead}
+        >
+          {reading ? STOP : SPEAK}
+        </button>
+      )}
       {onEdit && (
         <button className="icon-btn" title={t("Modifica")} aria-label={t("Modifica")} onClick={onEdit}>
           {EDIT}

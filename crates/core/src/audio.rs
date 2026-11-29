@@ -325,7 +325,7 @@ const PHASES: usize = 256;
 /// semplice interpolazione lascerebbe passare scendendo da 44,1 kHz a 16 kHz.
 /// Il filtro è calcolato una volta sola in una tabella: niente seni e coseni
 /// per ogni campione.
-struct Resampler {
+pub(crate) struct Resampler {
     /// Campioni d'ingresso per campione d'uscita.
     step: f64,
     /// Metà larghezza del filtro, in campioni d'ingresso.
@@ -343,7 +343,7 @@ struct Resampler {
 }
 
 impl Resampler {
-    fn new(from: u32, to: u32) -> Self {
+    pub(crate) fn new(from: u32, to: u32) -> Self {
         let step = f64::from(from) / f64::from(to);
         // Frequenza di taglio, in cicli per campione d'ingresso: un po' sotto
         // la metà della frequenza più bassa tra le due.
@@ -375,7 +375,7 @@ impl Resampler {
         }
     }
 
-    fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
+    pub(crate) fn push(&mut self, input: &[f32], out: &mut Vec<f32>) {
         if self.passthrough {
             out.extend_from_slice(input);
             return;
@@ -387,7 +387,7 @@ impl Resampler {
 
     /// Consegna gli ultimi campioni, come se dopo il file ci fosse silenzio:
     /// in tutto, tanti quanti ne servono a coprire la durata dell'ingresso.
-    fn finish(&mut self, out: &mut Vec<f32>) {
+    pub(crate) fn finish(&mut self, out: &mut Vec<f32>) {
         if self.passthrough {
             return;
         }

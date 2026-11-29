@@ -1,6 +1,7 @@
 // Tipi e chiamate verso il nucleo. I tipi rispecchiano quelli Rust di `app-core`.
 
 import { Channel, invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { locale } from "./i18n";
 
 /** "hybrid": i primi `gpuLayers` layer in VRAM, gli altri in RAM (scelta avanzata, LO-10). */
@@ -669,12 +670,109 @@ export function isAudioPath(path: string): boolean {
 /** Come il nucleo indica tra gli allegati la trascrizione finita di un file audio. */
 export const transcriptionRef = (id: number) => `trascrizione:${id}`;
 
+// ── Voce in chat (ADR 0032) ──
+
+export type VoiceEngine = "windows" | "piper";
+export type VoiceRef = { engine: VoiceEngine; id: string };
+
+export type VoiceSettings = {
+  /** La voce per l'italiano; `null` = la prima voce di Windows in italiano. */
+  voiceIt: VoiceRef | null;
+  voiceEn: VoiceRef | null;
+  /** Velocità della lettura: 1 = normale (da 0,5 a 2). */
+  rate: number;
+  /** Microfono e altoparlante; `null` = quelli predefiniti del sistema. */
+  inputDevice: string | null;
+  outputDevice: string | null;
+  autoSend: boolean;
+  autoRead: boolean;
+  /** Il tasto da tenere premuto per parlare (`F9`, `Ctrl+Space`); vuoto = nessuno. */
+  shortcut: string;
+};
+
+export type SystemVoice = { id: string; name: string; language: string; female: boolean };
+
+export type PiperVoiceInfo = {
+  id: string;
+  name: string;
+  language: "it" | "en";
+  female: boolean;
+  sizeBytes: number;
+  license: string;
+  licenseUrl: string;
+  /** La licenza permette l'uso commerciale. */
+  commercial: boolean;
+  installed: boolean;
+};
+
+export type VoiceDownload = {
+  /** `sherpa-onnx` o l'identificatore di una voce. */
+  id: string;
+  doneBytes: number;
+  totalBytes: number;
+  running: boolean;
+  error: string | null;
+};
+
+export type AudioDevice = { id: string; name: string };
+
+export type VoiceStatus = {
+  settings: VoiceSettings;
+  systemVoices: SystemVoice[];
+  piperVoices: PiperVoiceInfo[];
+  sherpaVersion: string;
+  sherpaAvailable: boolean;
+  sherpaInstalled: boolean;
+  sherpaBytes: number;
+  inputs: AudioDevice[];
+  outputs: AudioDevice[];
+  downloads: VoiceDownload[];
+  recording: boolean;
+  speaking: string | null;
+};
+
+export type VoiceEvent =
+  | { type: "level"; level: number }
+  | { type: "recordingLimit" }
+  | { type: "speaking"; key: string | null }
+  | { type: "speakError"; message: string };
+
+/** L'errore del microfono negato da Windows: l'interfaccia offre le impostazioni di privacy. */
+export const MIC_DENIED_PREFIX = "Windows non lascia usare il microfono";
+
+/**
+ * Segue gli eventi della voce. Restituisce la funzione che smette di seguirli;
+ * fuori dall'app (nelle prove) non succede niente.
+ */
+export async function onVoiceEvent(handler: (event: VoiceEvent) => void): Promise<() => void> {
+  try {
+    return await listen<VoiceEvent>("voice", (event) => handler(event.payload));
+  } catch {
+    return () => {};
+  }
+}
+
 export const api = {
   coreInfo: () => invoke<CoreInfo>("core_info"),
 
   engineStatus: () => invoke<EngineStatus>("engine_status"),
 
   transcriptionStatus: () => invoke<TranscriptionStatus>("transcription_status"),
+  voiceStatus: () => invoke<VoiceStatus>("voice_status"),
+  voiceSettings: () => invoke<VoiceSettings>("voice_settings"),
+  setVoiceSettings: (settings: VoiceSettings) => invoke<void>("set_voice_settings", { settings }),
+  startVoiceDownload: (id: string) => invoke<void>("start_voice_download", { id }),
+  dismissVoiceDownload: (id: string) => invoke<void>("dismiss_voice_download", { id }),
+  removePiperVoice: (id: string) => invoke<void>("remove_piper_voice", { id }),
+  startDictation: () => invoke<void>("start_dictation"),
+  /** Spegne il microfono e restituisce il testo detto (vuoto se non si è sentito parlare). */
+  stopDictation: () => invoke<string>("stop_dictation"),
+  cancelDictation: () => invoke<void>("cancel_dictation"),
+  /** Legge `markdown` (tutto il testo arrivato finora) con la chiave `key`; `done` = finito. */
+  speak: (key: string, markdown: string, done: boolean) => invoke<void>("speak", { key, markdown, done }),
+  stopReading: () => invoke<void>("stop_reading"),
+  previewVoice: (voice: VoiceRef, sample: string) => invoke<void>("preview_voice", { voice, sample }),
+  openMicrophonePrivacy: () => invoke<void>("open_microphone_privacy"),
   transcriptionActivity: () => invoke<TranscriptionActivity>("transcription_activity"),
   setTranscriptionSettings: (settings: TranscriptionSettings) =>
     invoke<void>("set_transcription_settings", { settings }),

@@ -208,6 +208,35 @@ export const CORE_EN: Record<string, string> = {
   // Modelli di riserva
   "La coda di riserva accetta solo modelli cloud.": "The fallback queue accepts only cloud models.",
 
+  // Voce in chat (ADR 0032)
+  "Windows non lascia usare il microfono a questa app. Apri Impostazioni → Privacy e sicurezza → Microfono e consenti l'accesso alle app desktop.":
+    "Windows does not let this app use the microphone. Open Settings → Privacy & security → Microphone and allow access for desktop apps.",
+  "Non trovo un microfono: collegane uno o sceglilo in Impostazioni → Voce.":
+    "No microphone found: connect one or choose it in Settings → Voice.",
+  "Non trovo un altoparlante o delle cuffie: collegali o sceglili in Impostazioni → Voce.":
+    "No speaker or headphones found: connect them or choose them in Settings → Voice.",
+  "Il microfono non risponde.": "The microphone does not respond.",
+  "Il microfono è già acceso.": "The microphone is already on.",
+  "Il microfono non è acceso.": "The microphone is not on.",
+  "Troppo breve: tieni premuto il pulsante mentre parli.": "Too short: hold the button down while you speak.",
+  "Si sta trascrivendo un file: la dettatura riprende quando finisce (pagina Trascrizione).":
+    "A file is being transcribed: dictation is available again when it finishes (Transcription page).",
+  "Non c'è una voce italiana per leggere: scaricane una in Impostazioni → Voce, o aggiungi una voce italiana in Windows (Impostazioni → Ora e lingua → Voce).":
+    "There is no Italian voice to read with: download one in Settings → Voice, or add an Italian voice in Windows (Settings → Time & language → Speech).",
+  "Non c'è una voce inglese per leggere: scaricane una in Impostazioni → Voce, o aggiungi una voce inglese in Windows (Impostazioni → Ora e lingua → Voce).":
+    "There is no English voice to read with: download one in Settings → Voice, or add an English voice in Windows (Settings → Time & language → Speech).",
+  "sherpa-onnx non è installato: installalo da Impostazioni → Voce.":
+    "sherpa-onnx is not installed: install it from Settings → Voice.",
+  "Questa voce di Windows non c'è più: scegline un'altra in Impostazioni → Voce.":
+    "This Windows voice is no longer there: choose another one in Settings → Voice.",
+  "La voce Piper non si carica: prova a scaricarla di nuovo.": "The Piper voice does not load: try downloading it again.",
+  "La voce Piper non ha prodotto audio.": "The Piper voice produced no audio.",
+  "Voce Piper sconosciuta.": "Unknown Piper voice.",
+  "Un download della voce è già in corso.": "A voice download is already in progress.",
+  "Un download della voce è in corso: riprova quando finisce.": "A voice download is in progress: try again when it finishes.",
+  "Le voci Piper non sono ancora disponibili su questo sistema.": "Piper voices are not available on this system yet.",
+  "La velocità della voce va da 0,5 a 2.": "The voice speed goes from 0.5 to 2.",
+
   // Trascrizione (ADR 0031)
   "Questa versione di whisper.cpp non è installata.": "This version of whisper.cpp is not installed.",
   "Una trascrizione è in corso: fermala o aspetta che finisca.": "A transcription is in progress: stop it or wait for it to finish.",
@@ -485,6 +514,11 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
   [/^(.*): formato audio non leggibile \((.*)\)\. Formati letti: MP3, M4A\/AAC, FLAC, OGG Vorbis, WAV\.$/s, "$1: unreadable audio format ($2). Formats read: MP3, M4A/AAC, FLAC, OGG Vorbis, WAV."],
   [/^(.*): nessuna traccia audio\.$/s, "$1: no audio track."],
   [/^(.*) è già scaricato\.$/s, "$1 is already downloaded."],
+  // Voce in chat (ADR 0032)
+  [/^La voce (.*) non è scaricata: scaricala da Impostazioni → Voce\.$/s, "The voice $1 is not downloaded: download it from Settings → Voice."],
+  [/^Non riesco ad aprire il microfono: (.*)$/s, "Cannot open the microphone: $1"],
+  [/^Non riesco ad aprire l'altoparlante: (.*)$/s, "Cannot open the speaker: $1"],
+  [/^sherpa-onnx non si carica: (.*)$/s, "sherpa-onnx does not load: $1"],
   [/^(.*): nel file non c'è parlato\.$/s, "$1: there is no speech in the file."],
   [/^parakeet-cli si è chiuso con un errore \((.*?)\)\.\n?(.*)$/s, "parakeet-cli closed with an error ($1).\n$2"],
 ];

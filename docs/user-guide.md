@@ -299,6 +299,44 @@ closes by itself after 5 minutes without transcriptions.
 its progress on the attachment, and **Send** waits for it. The model receives the text, so it
 works with any local or cloud model; the conversation keeps the text, not the audio.
 
+## Voice
+
+In the chat you can **speak** instead of typing and **hear** the replies. Everything stays on
+your computer: Whisper transcribes your voice (the **Transcription** page must be ready, with
+whisper.cpp and a model) and the audio is not saved.
+
+- **Hold to talk**: hold the **microphone** button next to the message box (or the **F9**
+  key) and speak; when you let go, the text lands in the box, to review and send. The
+  microphone is on only while you hold it: the button turns red and the ring around it
+  follows your voice. A recording lasts at most 5 minutes.
+- **Replies read aloud**: if you spoke the message, the reply is read by itself, sentence by
+  sentence as it arrives. Every reply has a **Read aloud** button; **Stop reading** stops it,
+  and reading also stops when you press the microphone, send another message or switch
+  conversation. Code blocks, tables and formulas are not read: they are announced.
+- If Windows denies the microphone to the app, the error offers **Open the microphone
+  settings**: in **Privacy & security → Microphone** allow access for desktop apps.
+
+In **Settings → Voice** you choose:
+
+- the **voice for Italian** and the one **for English** (the language of each reply is
+  worked out from its text), with **Try** to hear it. By default the Windows voices are used,
+  already installed; on an Italian Windows they are usually Italian only, so English replies
+  need an English voice;
+- the **Piper voices**, more natural, to download (25–64 MB each): Paola, Miro and Riccardo
+  in Italian, Amy, Ryan and Lessac in English. They run on the processor, so they take no
+  graphics memory from the models. The engine, sherpa-onnx (8 MB), is downloaded with the
+  first voice. Before the download the app shows the voice's **license**: some forbid
+  commercial use;
+- the reading **speed**, the **microphone** and the **speaker**;
+- the **shortcut** to hold down to talk (click the field and press the key or combination;
+  **None** removes it);
+- **Send right after speaking** (off by default) and **Read replies to spoken messages aloud
+  automatically** (on by default).
+
+Dictation uses the model chosen for audio attached in the chat, in the transcription
+language, without translating. While a file is being transcribed on the Transcription page,
+dictation is not available until the file is done.
+
 ## VS Code
 
 Install `personaily-hub-vscode_<version>.vsix` (in VS Code: **Extensions → ⋯ → Install from

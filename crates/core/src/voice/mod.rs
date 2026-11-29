@@ -1,0 +1,567 @@
+//! Voce in chat (ADR 0032): premi e parla, risposte lette ad alta voce.
+//! Microfono, altoparlante e sintesi stanno nel nucleo, non nella finestra:
+//! il companion (ADR 0033) li riuserà così come sono. I metodi di
+//! [`Core`](crate::Core) sono in `ops/voice.rs`.
+
+pub mod devices;
+pub mod sherpa;
+pub mod speech_text;
+pub mod windows_tts;
+
+use std::collections::VecDeque;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+
+use crate::local::install::EngineFile;
+use devices::{AudioDevice, Player, Recorder};
+use windows_tts::SystemVoice;
+
+/// La voce Piper e il sintetizzatore di Windows si chiudono dopo questo
+/// tempo senza leggere, e liberano la memoria.
+const SYNTH_IDLE: Duration = Duration::from_secs(5 * 60);
+/// Dopo l'ultima frase l'altoparlante resta aperto ancora un momento: il
+/// sistema ha in pancia qualche millisecondo di audio da suonare.
+const PLAYER_TAIL: Duration = Duration::from_millis(400);
+
+/// Quale motore dice il testo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VoiceEngine {
+    /// Le voci installate in Windows: nessun download.
+    Windows,
+    /// sherpa-onnx con una voce Piper scaricata.
+    Piper,
+}
+
+/// Una voce scelta: il motore e il suo identificatore (l'Id di Windows o
+/// quello del catalogo Piper).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceRef {
+    pub engine: VoiceEngine,
+    pub id: String,
+}
+
+/// Le scelte dell'utente, salvate nell'archivio (e quindi nei backup).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct VoiceSettings {
+    /// La voce per l'italiano; `None` = la prima voce di Windows in italiano.
+    pub voice_it: Option<VoiceRef>,
+    pub voice_en: Option<VoiceRef>,
+    /// Velocità della lettura: 1 = normale.
+    pub rate: f32,
+    /// Il microfono e l'altoparlante; `None` = quelli predefiniti del sistema.
+    pub input_device: Option<String>,
+    pub output_device: Option<String>,
+    /// Invia subito il messaggio detto, senza rivederlo.
+    pub auto_send: bool,
+    /// Leggi da sola la risposta a un messaggio detto a voce.
+    pub auto_read: bool,
+    /// Il tasto da tenere premuto per parlare (come lo scrive il browser,
+    /// con i modificatori: `F9`, `Ctrl+Space`); vuoto = nessuno.
+    pub shortcut: String,
+}
+
+impl Default for VoiceSettings {
+    fn default() -> Self {
+        Self {
+            voice_it: None,
+            voice_en: None,
+            rate: 1.0,
+            input_device: None,
+            output_device: None,
+            auto_send: false,
+            auto_read: true,
+            shortcut: "F9".into(),
+        }
+    }
+}
+
+/// Una voce Piper dell'elenco: archivio della release `tts-models` di
+/// sherpa-onnx, con dimensione e impronta pubblicate (controllate il 29-11-2026).
+#[derive(Debug, Clone, Copy)]
+pub struct PiperVoice {
+    pub id: &'static str,
+    pub name: &'static str,
+    /// `it` o `en`.
+    pub language: &'static str,
+    pub female: bool,
+    pub file: &'static str,
+    pub size: u64,
+    pub sha256: &'static str,
+    pub license: &'static str,
+    pub license_url: &'static str,
+    /// La licenza permette l'uso commerciale.
+    pub commercial: bool,
+    /// I valori consigliati dal modello (`noise_scale`, `noise_w`).
+    pub noise: (f32, f32),
+}
+
+/// Le voci proposte, per lingua, la consigliata per prima.
+pub const PIPER_VOICES: &[PiperVoice] = &[
+    PiperVoice {
+        id: "it_IT-paola-medium",
+        name: "Paola",
+        language: "it",
+        female: true,
+        file: "vits-piper-it_IT-paola-medium.tar.bz2",
+        size: 67_221_173,
+        sha256: "7541f75778afa164e44e34baaef63befad7698595df26a95ca944b63ef1a16b4",
+        license: "CC0 1.0",
+        license_url: "https://huggingface.co/rhasspy/piper-voices/blob/main/it/it_IT/paola/medium/MODEL_CARD",
+        commercial: true,
+        noise: (0.5, 0.333),
+    },
+    PiperVoice {
+        id: "it_IT-miro-high",
+        name: "Miro",
+        language: "it",
+        female: false,
+        file: "vits-piper-it_IT-miro-high.tar.bz2",
+        size: 67_162_890,
+        sha256: "4612a986f49680b571b8fe0b03f0b292b34c843178fd6e07826bf52de10157c4",
+        license: "CC BY-NC-SA 4.0",
+        license_url: "https://huggingface.co/csukuangfj/vits-piper-it_IT-miro-high",
+        commercial: false,
+        noise: (0.667, 0.8),
+    },
+    PiperVoice {
+        id: "it_IT-riccardo-x_low",
+        name: "Riccardo",
+        language: "it",
+        female: false,
+        file: "vits-piper-it_IT-riccardo-x_low.tar.bz2",
+        size: 26_496_614,
+        sha256: "8ad0791558ae2b3e96054fc5756ae3ae2f6457fb1765bc01f43bbab85e0a7021",
+        license: "M-AILABS Speech Dataset",
+        license_url: "https://www.caito.de/2019/01/03/the-m-ailabs-speech-dataset/",
+        commercial: true,
+        noise: (0.667, 0.8),
+    },
+    PiperVoice {
+        id: "en_US-amy-medium",
+        name: "Amy",
+        language: "en",
+        female: true,
+        file: "vits-piper-en_US-amy-medium.tar.bz2",
+        size: 67_223_746,
+        sha256: "9a5d1fc497f85e8022b785bff5f8105203b1e33099ee6265203efc70b0cb0264",
+        license: "CC BY-SA 4.0",
+        license_url: "https://github.com/MycroftAI/mimic3-voices",
+        commercial: true,
+        noise: (0.5, 0.333),
+    },
+    PiperVoice {
+        id: "en_US-ryan-medium",
+        name: "Ryan",
+        language: "en",
+        female: false,
+        file: "vits-piper-en_US-ryan-medium.tar.bz2",
+        size: 67_213_100,
+        sha256: "c546af78b6395b4e7c4ce1ed899438b64426a362f5d4ec5fecd090ded9ad7505",
+        license: "CC BY-NC-SA 4.0",
+        license_url: "https://www.kaggle.com/datasets/roholazandie/ryanspeech",
+        commercial: false,
+        noise: (0.667, 0.8),
+    },
+    PiperVoice {
+        id: "en_US-lessac-medium",
+        name: "Lessac",
+        language: "en",
+        female: true,
+        file: "vits-piper-en_US-lessac-medium.tar.bz2",
+        size: 67_230_653,
+        sha256: "9e3febfacf0abf4270172d2958bcec246032b7e88efc2720840cc80c93de334e",
+        license: "Blizzard Challenge 2013",
+        license_url: "https://www.cstr.ed.ac.uk/projects/blizzard/2013/lessac_blizzard2013/license.html",
+        commercial: false,
+        noise: (0.667, 0.8),
+    },
+];
+
+pub const PIPER_RELEASE_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
+
+pub fn piper_voice(id: &str) -> Option<&'static PiperVoice> {
+    PIPER_VOICES.iter().find(|v| v.id == id)
+}
+
+/// La libreria di sherpa-onnx per Windows x64: con il runtime C collegato
+/// dentro (MT), così non servono le librerie di Visual C++.
+#[cfg(windows)]
+pub const SHERPA_FILES: &[EngineFile] = &[EngineFile {
+    name: "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-lib.tar.bz2",
+    size: 8_551_938,
+    sha256: "61a0b0371b54554c65068f994c83de482e78928fa9d0b7dfb7c35a451595e7fb",
+}];
+#[cfg(not(windows))]
+pub const SHERPA_FILES: &[EngineFile] = &[];
+
+pub fn sherpa_release_url() -> String {
+    format!(
+        "https://github.com/k2-fsa/sherpa-onnx/releases/download/v{}",
+        sherpa::SHERPA_ONNX_VERSION
+    )
+}
+
+/// Cartella delle installazioni di sherpa-onnx.
+pub fn sherpa_bin_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("bin").join("sherpa-onnx")
+}
+
+/// Dove sta la libreria della versione in uso.
+pub fn sherpa_lib_dir(data_dir: &Path) -> PathBuf {
+    sherpa_bin_dir(data_dir)
+        .join(sherpa::SHERPA_ONNX_VERSION)
+        .join("sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-lib")
+        .join("lib")
+}
+
+pub fn sherpa_installed(data_dir: &Path) -> bool {
+    !SHERPA_FILES.is_empty()
+        && sherpa_lib_dir(data_dir)
+            .join("sherpa-onnx-c-api.dll")
+            .is_file()
+}
+
+/// Cartella delle voci Piper scaricate.
+pub fn voices_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("models").join("voices")
+}
+
+pub fn piper_files(data_dir: &Path, id: &str) -> Option<sherpa::PiperFiles> {
+    sherpa::PiperFiles::find(&voices_dir(data_dir).join(id))
+}
+
+/// Ciò che succede alla voce, per l'interfaccia.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum VoiceEvent {
+    /// Il volume del microfono (0–1), mentre registra.
+    Level { level: f32 },
+    /// La registrazione è arrivata a 5 minuti: il resto non si sente.
+    RecordingLimit,
+    /// Si sta leggendo la risposta `key`; `None` = la lettura è finita.
+    Speaking { key: Option<String> },
+    /// La lettura si è fermata per un errore.
+    SpeakError { message: String },
+}
+
+/// Una voce Piper dell'elenco, come la mostra l'interfaccia.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PiperVoiceInfo {
+    pub id: &'static str,
+    pub name: &'static str,
+    pub language: &'static str,
+    pub female: bool,
+    pub size_bytes: u64,
+    pub license: &'static str,
+    pub license_url: &'static str,
+    pub commercial: bool,
+    pub installed: bool,
+}
+
+/// Un download della voce (il motore o una voce), in corso o finito.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceDownload {
+    /// `sherpa-onnx` o l'identificatore di una voce.
+    pub id: String,
+    pub done_bytes: u64,
+    pub total_bytes: u64,
+    pub running: bool,
+    pub error: Option<String>,
+}
+
+/// Tutto ciò che mostra Impostazioni → Voce.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceStatus {
+    pub settings: VoiceSettings,
+    pub system_voices: Vec<SystemVoice>,
+    pub piper_voices: Vec<PiperVoiceInfo>,
+    pub sherpa_version: &'static str,
+    /// sherpa-onnx si può scaricare su questo sistema.
+    pub sherpa_available: bool,
+    pub sherpa_installed: bool,
+    pub sherpa_bytes: u64,
+    pub inputs: Vec<AudioDevice>,
+    pub outputs: Vec<AudioDevice>,
+    pub downloads: Vec<VoiceDownload>,
+    /// Il microfono è acceso.
+    pub recording: bool,
+    /// La risposta che si sta leggendo.
+    pub speaking: Option<String>,
+}
+
+/// La voce con cui dire una frase, già risolta.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum SynthVoice {
+    Windows(String),
+    Piper {
+        lib_dir: PathBuf,
+        files: sherpa::PiperFiles,
+        noise: (f32, f32),
+    },
+}
+
+/// Un lavoro per il thread che parla.
+pub(crate) enum SynthJob {
+    Say {
+        generation: u64,
+        text: String,
+        voice: SynthVoice,
+        rate: f32,
+        output: Option<String>,
+    },
+    /// Dopo l'ultima frase: quando l'audio finisce, la lettura è conclusa.
+    End { generation: u64 },
+    /// Chiude la voce caricata (prima di cancellarne i file).
+    Unload(Sender<()>),
+}
+
+/// La lettura in corso.
+pub(crate) struct Session {
+    pub key: String,
+    /// La lettura a cui appartiene: quando finisce, la sessione si toglie.
+    pub generation: u64,
+    /// Fin dove il testo è già stato mandato a dire (in byte).
+    pub consumed: usize,
+    pub language: Option<speech_text::SpeechLanguage>,
+    pub voice: Option<SynthVoice>,
+    pub finished: bool,
+}
+
+/// Lo stato della voce dentro il nucleo.
+pub(crate) struct VoiceState {
+    pub recorder: Mutex<Option<Recorder>>,
+    /// Si sta preparando Whisper mentre si parla: la trascrizione lo aspetta.
+    pub warming: AtomicBool,
+    pub events: tokio::sync::broadcast::Sender<VoiceEvent>,
+    pub worker: Mutex<Option<Sender<SynthJob>>>,
+    /// Cresce a ogni lettura nuova o fermata: le frasi vecchie si saltano.
+    pub generation: Arc<AtomicU64>,
+    /// L'audio da suonare, condiviso con l'altoparlante: fermare lo svuota subito.
+    pub queue: Arc<Mutex<VecDeque<f32>>>,
+    /// Condivisa con il thread che parla, che la toglie a lettura finita.
+    pub session: Arc<Mutex<Option<Session>>>,
+    pub downloads: Mutex<Vec<VoiceDownload>>,
+    pub installing: tokio::sync::Mutex<()>,
+}
+
+impl Default for VoiceState {
+    fn default() -> Self {
+        Self {
+            recorder: Mutex::new(None),
+            warming: AtomicBool::new(false),
+            events: tokio::sync::broadcast::channel(64).0,
+            worker: Mutex::new(None),
+            generation: Arc::new(AtomicU64::new(0)),
+            queue: Arc::new(Mutex::new(VecDeque::new())),
+            session: Arc::new(Mutex::new(None)),
+            downloads: Mutex::new(Vec::new()),
+            installing: tokio::sync::Mutex::new(()),
+        }
+    }
+}
+
+pub(crate) fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl VoiceState {
+    /// Il thread che parla, avviato la prima volta che serve.
+    pub fn worker(&self) -> crate::error::Result<Sender<SynthJob>> {
+        let mut worker = lock(&self.worker);
+        if let Some(sender) = worker.as_ref() {
+            return Ok(sender.clone());
+        }
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let generation = self.generation.clone();
+        let queue = self.queue.clone();
+        let events = self.events.clone();
+        let session = self.session.clone();
+        std::thread::Builder::new()
+            .name("voce".into())
+            .spawn(move || synth_loop(receiver, generation, queue, events, session))
+            .map_err(|e| crate::error::Error::msg(e.to_string()))?;
+        *worker = Some(sender.clone());
+        Ok(sender)
+    }
+
+    /// Ferma la lettura: le frasi in coda si saltano e l'audio si zittisce.
+    pub fn stop(&self) -> bool {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        lock(&self.queue).clear();
+        lock(&self.session).take().is_some()
+    }
+}
+
+/// Il thread che parla: dice le frasi una alla volta e le mette in coda
+/// all'altoparlante, che suona mentre si prepara la frase dopo.
+fn synth_loop(
+    jobs: Receiver<SynthJob>,
+    generation: Arc<AtomicU64>,
+    queue: Arc<Mutex<VecDeque<f32>>>,
+    events: tokio::sync::broadcast::Sender<VoiceEvent>,
+    session: Arc<Mutex<Option<Session>>>,
+) {
+    windows_tts::init_thread();
+    // Toglie la lettura `g`, se è ancora quella in corso.
+    let forget = |g: u64| {
+        let mut session = lock(&session);
+        if session.as_ref().is_some_and(|s| s.generation == g) {
+            *session = None;
+        }
+    };
+    let mut windows: Option<windows_tts::Synth> = None;
+    let mut library: Option<Arc<sherpa::Library>> = None;
+    let mut piper: Option<sherpa::Voice> = None;
+    let mut player: Option<(Player, Option<String>)> = None;
+    // La lettura che aspetta la fine dell'audio, e da quando la coda è vuota.
+    let mut ending: Option<(u64, Option<Instant>)> = None;
+    // La lettura dell'ultima frase messa in coda.
+    let mut last: Option<u64> = None;
+    let current = |g: u64| generation.load(Ordering::SeqCst) == g;
+    loop {
+        let timeout = if player.is_some() {
+            Duration::from_millis(50)
+        } else {
+            SYNTH_IDLE
+        };
+        match jobs.recv_timeout(timeout) {
+            Ok(SynthJob::Say {
+                generation: g,
+                text,
+                voice,
+                rate,
+                output,
+            }) => {
+                if !current(g) {
+                    continue;
+                }
+                let said = say(&mut windows, &mut library, &mut piper, &voice, &text, rate);
+                let result = said.and_then(|(samples, sample_rate)| {
+                    if player.as_ref().is_none_or(|(_, o)| *o != output) {
+                        player = None;
+                        player = Some((Player::open(output.as_deref(), queue.clone())?, output));
+                    }
+                    let (open, _) = player.as_ref().expect("appena aperto");
+                    open.play_if(&samples, sample_rate, || current(g));
+                    last = Some(g);
+                    Ok(())
+                });
+                if let Err(e) = result
+                    && current(g)
+                {
+                    crate::log::error(format!("lettura ad alta voce: {e}"));
+                    forget(g);
+                    generation.fetch_add(1, Ordering::SeqCst);
+                    lock(&queue).clear();
+                    let _ = events.send(VoiceEvent::SpeakError {
+                        message: e.to_string(),
+                    });
+                    let _ = events.send(VoiceEvent::Speaking { key: None });
+                }
+            }
+            Ok(SynthJob::End { generation: g }) => {
+                if current(g) {
+                    ending = Some((g, None));
+                }
+            }
+            Ok(SynthJob::Unload(done)) => {
+                piper = None;
+                let _ = done.send(());
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                if player.is_none() {
+                    // Niente da leggere da un po': si libera la memoria.
+                    piper = None;
+                    windows = None;
+                }
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+        }
+        // Una lettura finita senza audio (niente da dire) non aspetta l'altoparlante.
+        if player.is_none()
+            && let Some((g, _)) = ending.take()
+            && current(g)
+        {
+            forget(g);
+            let _ = events.send(VoiceEvent::Speaking { key: None });
+        }
+        // L'altoparlante si chiude quando la coda è vuota da un momento e la
+        // lettura è finita, o subito se la lettura è stata fermata.
+        if player.is_some() {
+            if ending.is_some_and(|(g, _)| !current(g)) {
+                ending = None;
+            }
+            let empty = lock(&queue).is_empty();
+            match ending {
+                Some((g, since)) if empty => {
+                    let since = since.unwrap_or_else(Instant::now);
+                    ending = Some((g, Some(since)));
+                    if since.elapsed() >= PLAYER_TAIL {
+                        player = None;
+                        ending = None;
+                        forget(g);
+                        let _ = events.send(VoiceEvent::Speaking { key: None });
+                    }
+                }
+                Some((g, _)) => ending = Some((g, None)),
+                None if empty && last.is_none_or(|g| !current(g)) => player = None,
+                None => {}
+            }
+        }
+    }
+}
+
+fn say(
+    windows: &mut Option<windows_tts::Synth>,
+    library: &mut Option<Arc<sherpa::Library>>,
+    piper: &mut Option<sherpa::Voice>,
+    voice: &SynthVoice,
+    text: &str,
+    rate: f32,
+) -> crate::error::Result<(Vec<f32>, u32)> {
+    match voice {
+        SynthVoice::Windows(id) => {
+            if windows.is_none() {
+                *windows = Some(windows_tts::Synth::new()?);
+            }
+            windows
+                .as_mut()
+                .expect("appena creato")
+                .speak(id, text, rate)
+        }
+        SynthVoice::Piper {
+            lib_dir,
+            files,
+            noise,
+        } => {
+            if library.is_none() {
+                *library = Some(Arc::new(sherpa::Library::load(lib_dir)?));
+            }
+            if piper.as_ref().is_none_or(|p| p.files != *files) {
+                *piper = None;
+                let threads = std::thread::available_parallelism()
+                    .map(|n| (n.get() / 2).clamp(1, 4))
+                    .unwrap_or(2) as i32;
+                *piper = Some(sherpa::Voice::load(
+                    library.clone().expect("appena caricata"),
+                    files.clone(),
+                    threads,
+                    *noise,
+                )?);
+            }
+            piper.as_ref().expect("appena caricata").speak(text, rate)
+        }
+    }
+}
