@@ -27,6 +27,8 @@ use app_core::schedules::{Schedule, ScheduleEvent, ScheduleOutcome};
 use app_core::skills::{ImportOutcome, Skill, SkillDraft};
 use app_core::store::{ActionRecord, Conversation, Message};
 use app_core::tools::ToolSettings;
+use app_core::transcription::{TranscriptionActivity, TranscriptionSettings, TranscriptionStatus};
+use app_core::whisper::WhisperVariant;
 use app_core::{
     Approval, ConversationSetup, Core, EngineStatus, LoadCheck, ModelRef, Preferences,
     ProviderInfo, RuntimeStatus, SecuritySettings, SendOutcome, SpendLimits, Spending,
@@ -1047,6 +1049,109 @@ fn start_model_download(core: CoreState<'_>, repo: String, file: HubFile, folder
     });
 }
 
+// ── Trascrizione (ADR 0031) ─────────────────────────────────────────────
+
+#[tauri::command]
+async fn transcription_status(core: CoreState<'_>) -> CmdResult<TranscriptionStatus> {
+    Ok(core.transcription_status().await)
+}
+
+#[tauri::command(async)]
+fn transcription_activity(core: CoreState<'_>) -> TranscriptionActivity {
+    core.transcription_activity()
+}
+
+#[tauri::command(async)]
+fn set_transcription_settings(
+    core: CoreState<'_>,
+    settings: TranscriptionSettings,
+) -> CmdResult<()> {
+    core.set_transcription_settings(&settings).map_err(text)
+}
+
+/// Avvia l'installazione e torna subito: avanzamento ed esito sono in
+/// `transcription_activity`, così si ritrovano anche lasciando la pagina.
+#[tauri::command]
+fn start_whisper_install(core: CoreState<'_>, variant: WhisperVariant) {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = core.install_whisper(variant, |_| {}).await;
+    });
+}
+
+#[tauri::command]
+fn dismiss_whisper_install(core: CoreState<'_>) {
+    core.dismiss_whisper_install();
+}
+
+#[tauri::command]
+async fn remove_whisper(core: CoreState<'_>, dir_name: String) -> CmdResult<()> {
+    core.remove_whisper(&dir_name).await.map_err(text)
+}
+
+/// Avvia il download e torna subito: l'avanzamento è in `transcription_activity`.
+#[tauri::command]
+fn start_whisper_model_download(core: CoreState<'_>, id: String) {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        // L'esito, errori compresi, finisce nello stato del download.
+        let _ = core.download_whisper_model(&id).await;
+    });
+}
+
+#[tauri::command]
+fn cancel_whisper_download(core: CoreState<'_>, id: String) {
+    core.cancel_whisper_download(&id);
+}
+
+#[tauri::command]
+fn dismiss_whisper_download(core: CoreState<'_>, id: String) {
+    core.dismiss_whisper_download(&id);
+}
+
+#[tauri::command(async)]
+fn add_whisper_model(core: CoreState<'_>, path: String) -> CmdResult<()> {
+    core.add_whisper_model(&path).map_err(text)
+}
+
+#[tauri::command]
+async fn remove_whisper_model(core: CoreState<'_>, path: String) -> CmdResult<()> {
+    core.remove_whisper_model(&path).await.map_err(text)
+}
+
+/// Mette in coda la trascrizione di un file e ne restituisce il numero.
+#[tauri::command]
+async fn start_transcription(
+    core: CoreState<'_>,
+    path: String,
+    force_cpu: bool,
+    attachment: bool,
+) -> CmdResult<u64> {
+    core.start_transcription(&path, force_cpu, attachment)
+        .map_err(text)
+}
+
+#[tauri::command]
+fn cancel_transcription(core: CoreState<'_>, id: u64) {
+    core.cancel_transcription(id);
+}
+
+#[tauri::command]
+fn dismiss_transcription(core: CoreState<'_>, id: u64) {
+    core.dismiss_transcription(id);
+}
+
+#[tauri::command(async)]
+fn transcription_text(core: CoreState<'_>, id: u64, srt: bool) -> CmdResult<String> {
+    core.transcription_text(id, srt).map_err(text)
+}
+
+#[tauri::command(async)]
+fn save_transcription(core: CoreState<'_>, id: u64, path: String) -> CmdResult<()> {
+    core.save_transcription(id, std::path::Path::new(&path))
+        .map_err(text)
+}
+
 // ── Documenti consultabili (RAG) ────────────────────────────────────────
 
 #[tauri::command(async)]
@@ -1621,6 +1726,22 @@ pub fn run() {
             search_hub,
             hub_files,
             start_model_download,
+            transcription_status,
+            transcription_activity,
+            set_transcription_settings,
+            start_whisper_install,
+            dismiss_whisper_install,
+            remove_whisper,
+            start_whisper_model_download,
+            cancel_whisper_download,
+            dismiss_whisper_download,
+            add_whisper_model,
+            remove_whisper_model,
+            start_transcription,
+            cancel_transcription,
+            dismiss_transcription,
+            transcription_text,
+            save_transcription,
             list_downloads,
             cancel_download,
             dismiss_download,

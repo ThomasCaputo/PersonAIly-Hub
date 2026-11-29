@@ -87,6 +87,26 @@ impl Core {
                 local::LLAMA_CPP_BUILD
             ),
         );
+        let whisper: Vec<String> = whisper::installed(&self.data_dir)
+            .into_iter()
+            .map(|e| e.dir_name)
+            .collect();
+        let transcription = self.transcription_settings();
+        line(
+            "whisper.cpp",
+            format!(
+                "installate [{}], scelta {:?}, prevista {}, modello {}, {:?}",
+                whisper.join(", "),
+                transcription.variant,
+                whisper::WHISPER_CPP_BUILD,
+                transcription
+                    .model
+                    .as_deref()
+                    .map(whisper::model_name)
+                    .unwrap_or_else(|| "nessuno".into()),
+                transcription.device
+            ),
+        );
         let models: Vec<String> = self
             .loaded_models()
             .iter()
@@ -150,13 +170,15 @@ impl Core {
         );
         let _ = writeln!(out, "\n--- core.log (ultime righe) ---");
         let _ = writeln!(out, "{}", log::tail(&self.data_dir, 150));
-        let server_log = log::dir(&self.data_dir).join("llama-server.log");
-        if let Ok(bytes) = std::fs::read(&server_log) {
-            let text = String::from_utf8_lossy(&bytes);
-            let lines: Vec<&str> = text.lines().collect();
-            let start = lines.len().saturating_sub(40);
-            let _ = writeln!(out, "\n--- llama-server.log (ultime righe) ---");
-            let _ = writeln!(out, "{}", lines[start..].join("\n"));
+        for name in ["llama-server.log", "whisper-server.log"] {
+            let server_log = log::dir(&self.data_dir).join(name);
+            if let Ok(bytes) = std::fs::read(&server_log) {
+                let text = String::from_utf8_lossy(&bytes);
+                let lines: Vec<&str> = text.lines().collect();
+                let start = lines.len().saturating_sub(40);
+                let _ = writeln!(out, "\n--- {name} (ultime righe) ---");
+                let _ = writeln!(out, "{}", lines[start..].join("\n"));
+            }
         }
         log::redact(&out)
     }

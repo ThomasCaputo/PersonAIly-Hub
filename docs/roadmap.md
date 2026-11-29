@@ -298,6 +298,12 @@ Ciò che resta (certificato Authenticode, prove dal vivo, tag) è in
       margine proporzionale, e agenti che cooperano con deleghe in parallelo (AG-10)
       ([ADR 0029](adr/0029-piu-modelli-locali.md)).
 - [ ] Più modelli locali provati nell'interfaccia dell'app installata.
+- [x] Trascrizione di file audio in locale con whisper.cpp (CH-10): pagina Trascrizione con
+      motore, modelli, opzioni e coda dei file, e audio allegato in chat che diventa la sua
+      trascrizione ([ADR 0031](adr/0031-trascrizione-audio.md)).
+- [ ] Trascrizione provata con la build CUDA, large-v3-turbo e gli m4a dell'utente.
+- [x] Più modelli di trascrizione con un modello per uso, Parakeet v3 e VAD
+      ([ADR 0034](adr/0034-modelli-e-usi-della-trascrizione.md)).
 
 ## Dopo
 

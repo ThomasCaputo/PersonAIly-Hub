@@ -207,6 +207,28 @@ export const CORE_EN: Record<string, string> = {
   "Salva il server e fai l'accesso prima di provarlo.": "Save the server and sign in before testing it.",
   // Modelli di riserva
   "La coda di riserva accetta solo modelli cloud.": "The fallback queue accepts only cloud models.",
+
+  // Trascrizione (ADR 0031)
+  "Questa versione di whisper.cpp non è installata.": "This version of whisper.cpp is not installed.",
+  "Una trascrizione è in corso: fermala o aspetta che finisca.": "A transcription is in progress: stop it or wait for it to finish.",
+  "Modello di trascrizione sconosciuto.": "Unknown transcription model.",
+  "Questo file non è un modello di whisper.cpp (ggml-….bin).": "This file is not a whisper.cpp model (ggml-….bin).",
+  "Questo modello non è tra quelli della trascrizione.": "This model is not one of the transcription models.",
+  "Il file da trascrivere non esiste.": "The file to transcribe does not exist.",
+  "Questo file non è in un formato audio che so leggere (MP3, M4A/AAC, FLAC, OGG Vorbis, WAV).": "This file is not in an audio format I can read (MP3, M4A/AAC, FLAC, OGG Vorbis, WAV).",
+  "Questa trascrizione non è disponibile.": "This transcript is not available.",
+  "whisper.cpp non è installato: installalo dalla pagina Trascrizione.": "whisper.cpp is not installed: install it from the Transcription page.",
+  "Scegli o scarica un modello di trascrizione dalla pagina Trascrizione.": "Choose or download a transcription model from the Transcription page.",
+  "Codice di lingua non valido.": "Invalid language code.",
+  "Il file del modello di trascrizione non esiste.": "The transcription model file does not exist.",
+  "Trascrizione allegata non valida.": "Invalid attached transcript.",
+  "whisper-server non è partito entro il tempo massimo.": "whisper-server did not start within the time limit.",
+  "Questo modello non sa tradurre: per la traduzione scegline uno che traduce (large-v3, medium o small).":
+    "This model cannot translate: for translation choose one that translates (large-v3, medium or small).",
+  "Per tradurre serve un modello che sa tradurre (large-v3, medium o small): scaricalo dalla pagina Trascrizione. I modelli turbo e Parakeet non traducono.":
+    "Translating needs a model that can translate (large-v3, medium or small): download it from the Transcription page. The turbo and Parakeet models do not translate.",
+  "Questa versione di whisper.cpp non contiene parakeet-cli: reinstallala dalla pagina Trascrizione.":
+    "This version of whisper.cpp does not contain parakeet-cli: reinstall it from the Transcription page.",
 };
 
 /** Testi con parti variabili: espressione → sostituzione, provate in ordine. */
@@ -458,4 +480,11 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
     /^Con YaRN il contesto arriva al massimo a (\d+) token per questo modello \((\d+)× il suo contesto nativo\): riducilo\.$/s,
     "With YaRN the context goes up to $1 tokens for this model ($2× its native context): reduce it.",
   ],
+  // Trascrizione (ADR 0031)
+  [/^Il modello di trascrizione non entra nella VRAM libera \(servono circa (.+) GB, liberi (.+) GB\)\. Trascrivi sul processore \(più lento\) oppure scarica un modello di chat\.$/s, "The transcription model does not fit in the free VRAM (it needs about $1 GB, $2 GB free). Transcribe on the processor (slower) or unload a chat model."],
+  [/^(.*): formato audio non leggibile \((.*)\)\. Formati letti: MP3, M4A\/AAC, FLAC, OGG Vorbis, WAV\.$/s, "$1: unreadable audio format ($2). Formats read: MP3, M4A/AAC, FLAC, OGG Vorbis, WAV."],
+  [/^(.*): nessuna traccia audio\.$/s, "$1: no audio track."],
+  [/^(.*) è già scaricato\.$/s, "$1 is already downloaded."],
+  [/^(.*): nel file non c'è parlato\.$/s, "$1: there is no speech in the file."],
+  [/^parakeet-cli si è chiuso con un errore \((.*?)\)\.\n?(.*)$/s, "parakeet-cli closed with an error ($1).\n$2"],
 ];

@@ -162,9 +162,7 @@ pub(crate) fn cut_notice(dropped: usize, summarized: bool) -> String {
              modello ora legge il riassunto al loro posto."
         )
     } else {
-        format!(
-            "Il contesto era pieno: il modello non legge più i {dropped} messaggi più vecchi."
-        )
+        format!("Il contesto era pieno: il modello non legge più i {dropped} messaggi più vecchi.")
     }
 }
 
@@ -309,7 +307,11 @@ pub(crate) fn with_summary(system: &str, summary: &str) -> String {
 
 /// I messaggi da riassumere come testo, con il riassunto precedente in cima.
 /// `max_chars` lo accorcia, dai messaggi più vecchi, se servisse.
-pub(crate) fn transcript(previous: Option<&str>, messages: &[ChatMessage], max_chars: usize) -> String {
+pub(crate) fn transcript(
+    previous: Option<&str>,
+    messages: &[ChatMessage],
+    max_chars: usize,
+) -> String {
     let mut parts: Vec<String> = Vec::new();
     for m in messages {
         let label = match m.role.as_str() {
@@ -324,7 +326,10 @@ pub(crate) fn transcript(previous: Option<&str>, messages: &[ChatMessage], max_c
             text = format!("{cut}…");
         }
         for call in &m.tool_calls {
-            text.push_str(&format!("\n[usa lo strumento {} con {}]", call.name, call.arguments));
+            text.push_str(&format!(
+                "\n[usa lo strumento {} con {}]",
+                call.name, call.arguments
+            ));
         }
         if !m.images.is_empty() {
             text.push_str(&format!("\n[{} immagini allegate]", m.images.len()));
@@ -344,7 +349,9 @@ pub(crate) fn transcript(previous: Option<&str>, messages: &[ChatMessage], max_c
         body = format!("[…]{}", &body[start..]);
     }
     match previous {
-        Some(summary) => format!("Riassunto precedente:\n{summary}\n\nConversazione da aggiungere:\n{body}"),
+        Some(summary) => {
+            format!("Riassunto precedente:\n{summary}\n\nConversazione da aggiungere:\n{body}")
+        }
         None => format!("Conversazione:\n{body}"),
     }
 }

@@ -268,7 +268,7 @@ pub async fn download(
 }
 
 /// Scarica un singolo file in `dest_dir/name`, passando da `name.part`.
-async fn download_piece(
+pub(crate) async fn download_piece(
     http: &reqwest::Client,
     repo: &str,
     file: &HubPart,

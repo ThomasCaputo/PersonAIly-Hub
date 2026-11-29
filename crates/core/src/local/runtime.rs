@@ -279,23 +279,12 @@ impl LocalRuntime {
     /// Su Windows si usa un "job": quando l'ultimo riferimento al job si chiude
     /// (cioè quando il nostro processo finisce, in qualunque modo), il sistema
     /// termina i processi che ne fanno parte.
-    #[cfg(windows)]
     fn bind_to_app_lifetime(&mut self, child: &Child) {
-        if self.job.is_none() {
-            self.job = win32job::Job::create().ok().and_then(|job| {
-                let mut info = job.query_extended_limit_info().ok()?;
-                info.limit_kill_on_job_close();
-                job.set_extended_limit_info(&info).ok()?;
-                Some(job)
-            });
-        }
-        if let (Some(job), Some(handle)) = (&self.job, child.raw_handle()) {
-            let _ = job.assign_process(handle as _);
-        }
+        #[cfg(windows)]
+        bind_to_job(&mut self.job, child);
+        #[cfg(not(windows))]
+        let _ = child;
     }
-
-    #[cfg(not(windows))]
-    fn bind_to_app_lifetime(&mut self, _child: &Child) {}
 
     async fn wait_until_ready(&self, child: &mut Child, port: u16) -> Result<()> {
         let url = format!("http://127.0.0.1:{port}/health");
@@ -329,6 +318,23 @@ impl LocalRuntime {
             .unwrap_or_default();
         let all: Vec<&str> = text.lines().filter(|l| !l.trim().is_empty()).collect();
         all[all.len().saturating_sub(lines)..].join("\n")
+    }
+}
+
+/// Mette un processo nel "job" di Windows che lo termina quando l'app finisce,
+/// in qualunque modo (vedi [`LocalRuntime`]); il job si crea al primo uso.
+#[cfg(windows)]
+pub(crate) fn bind_to_job(job: &mut Option<win32job::Job>, child: &Child) {
+    if job.is_none() {
+        *job = win32job::Job::create().ok().and_then(|job| {
+            let mut info = job.query_extended_limit_info().ok()?;
+            info.limit_kill_on_job_close();
+            job.set_extended_limit_info(&info).ok()?;
+            Some(job)
+        });
+    }
+    if let (Some(job), Some(handle)) = (job.as_ref(), child.raw_handle()) {
+        let _ = job.assign_process(handle as _);
     }
 }
 

@@ -6,6 +6,7 @@
 
 pub mod agents;
 pub mod attachments;
+pub mod audio;
 pub mod backup;
 pub mod bundle;
 pub mod chat;
@@ -30,6 +31,8 @@ pub mod skills;
 pub mod snapshots;
 pub mod store;
 pub mod tools;
+pub mod transcription;
+pub mod whisper;
 
 /// I metodi di [`Core`], divisi per argomento.
 mod ops;
@@ -462,6 +465,8 @@ pub struct Core {
     loading_alongside: tokio::sync::Mutex<()>,
     /// Esiti delle esecuzioni pianificate, per le notifiche dell'app.
     schedule_events: tokio::sync::broadcast::Sender<schedules::ScheduleEvent>,
+    /// whisper.cpp e i lavori di trascrizione (ADR 0031).
+    transcription: transcription::TranscriptionState,
 }
 
 /// I server MCP di una conversazione, accesi tra un messaggio e l'altro.
@@ -710,6 +715,7 @@ impl Core {
             schedule_turns: Mutex::new(HashMap::new()),
             loading_alongside: tokio::sync::Mutex::new(()),
             schedule_events: tokio::sync::broadcast::channel(32).0,
+            transcription: Default::default(),
         })
     }
 

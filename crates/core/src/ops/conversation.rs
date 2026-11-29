@@ -382,14 +382,33 @@ impl Core {
         let attachments = match attachments {
             Attachments::Loaded(loaded) => loaded,
             // Fino a 20 MB per file, e i PDF vanno interpretati: fuori dal ciclo asincrono.
-            Attachments::Paths(paths) => tokio::task::spawn_blocking(move || {
-                paths
+            Attachments::Paths(paths) => {
+                // Le trascrizioni dei file audio sono già pronte (ADR 0031):
+                // l'interfaccia le indica con il loro numero.
+                let (transcripts, paths): (Vec<String>, Vec<String>) = paths
+                    .into_iter()
+                    .partition(|p| p.starts_with(attachments::TRANSCRIPTION_PREFIX));
+                let mut loaded = transcripts
                     .iter()
-                    .map(|path| attachments::load(Path::new(path)))
-                    .collect::<Result<Vec<Attachment>>>()
-            })
-            .await
-            .map_err(|e| Error::msg(e.to_string()))??,
+                    .map(|p| {
+                        let id = p[attachments::TRANSCRIPTION_PREFIX.len()..]
+                            .parse()
+                            .map_err(|_| Error::msg("Trascrizione allegata non valida."))?;
+                        self.transcription_attachment(id)
+                    })
+                    .collect::<Result<Vec<Attachment>>>()?;
+                loaded.extend(
+                    tokio::task::spawn_blocking(move || {
+                        paths
+                            .iter()
+                            .map(|path| attachments::load(Path::new(path)))
+                            .collect::<Result<Vec<Attachment>>>()
+                    })
+                    .await
+                    .map_err(|e| Error::msg(e.to_string()))??,
+                );
+                loaded
+            }
         };
         let reads_images = target.reads_images();
         if !reads_images && attachments.iter().any(|a| a.kind == AttachmentKind::Image) {
@@ -604,14 +623,15 @@ impl Core {
         for _ in 0..3 {
             let (chat, system) = build(start, summary.as_deref());
             let body = context::local_request(&chat, &system, loaded.template, defs, sampling);
-            let total =
-                match context::count_tokens(&self.http, loaded.port, &loaded.api_key, &body).await {
-                    Ok(total) => total,
-                    Err(e) => {
-                        log::info(format!("misura del contesto non riuscita: {e}"));
-                        return Ok(Some((chat, system, notice(dropped, summarized, lost))));
-                    }
-                };
+            let total = match context::count_tokens(&self.http, loaded.port, &loaded.api_key, &body)
+                .await
+            {
+                Ok(total) => total,
+                Err(e) => {
+                    log::info(format!("misura del contesto non riuscita: {e}"));
+                    return Ok(Some((chat, system, notice(dropped, summarized, lost))));
+                }
+            };
             if total <= budget {
                 return Ok(Some((chat, system, notice(dropped, summarized, lost))));
             }
@@ -681,7 +701,11 @@ impl Core {
                 "contesto pieno: la conversazione {conversation_id} riparte dal messaggio {} \
                  ({cut} tolti{})",
                 messages[start].id,
-                if summarize && !lost { ", riassunti" } else { "" }
+                if summarize && !lost {
+                    ", riassunti"
+                } else {
+                    ""
+                }
             ));
         }
         let (chat, system) = build(start, summary.as_deref());
@@ -760,10 +784,20 @@ impl Core {
 
     /// Ramifica in una conversazione nuova: i messaggi fino a `message_id`
     /// compreso, con le stesse impostazioni. L'originale resta com'è.
-    pub fn fork_conversation(&self, conversation_id: i64, message_id: i64, title: &str) -> Result<Conversation> {
+    pub fn fork_conversation(
+        &self,
+        conversation_id: i64,
+        message_id: i64,
+        title: &str,
+    ) -> Result<Conversation> {
         let title = title.trim();
-        let title = if title.is_empty() { DEFAULT_TITLE } else { title };
-        self.store().fork_conversation(conversation_id, message_id, title)
+        let title = if title.is_empty() {
+            DEFAULT_TITLE
+        } else {
+            title
+        };
+        self.store()
+            .fork_conversation(conversation_id, message_id, title)
     }
 
     /// Salva la conversazione in Markdown. `path` arriva dalla finestra

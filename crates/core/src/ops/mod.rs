@@ -15,3 +15,4 @@ pub(crate) mod schedules;
 pub(crate) mod sessions;
 pub(crate) mod settings;
 pub(crate) mod skills;
+pub(crate) mod transcription;

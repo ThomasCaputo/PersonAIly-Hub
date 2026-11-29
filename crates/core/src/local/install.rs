@@ -115,24 +115,47 @@ pub async fn install(
     http: &reqwest::Client,
     bin_dir: &Path,
     variant: Variant,
+    on_progress: impl FnMut(Progress),
+) -> Result<PathBuf> {
+    let base = format!("{RELEASE_URL}/{LLAMA_CPP_BUILD}");
+    install_archives(
+        http,
+        bin_dir,
+        &variant.dir_name(),
+        &base,
+        variant.files(),
+        on_progress,
+    )
+    .await
+}
+
+/// Scarica da `base_url` gli archivi `files`, ne controlla dimensione e
+/// impronta e li estrae in `bin_dir/dir_name`, che sostituisce solo a
+/// estrazione completata. Serve sia a llama.cpp sia a whisper.cpp (ADR 0031).
+pub(crate) async fn install_archives(
+    http: &reqwest::Client,
+    bin_dir: &Path,
+    dir_name: &str,
+    base_url: &str,
+    files: &[EngineFile],
     mut on_progress: impl FnMut(Progress),
 ) -> Result<PathBuf> {
     let download_dir = bin_dir.join("_download");
-    let staging_dir = bin_dir.join(format!("{}.tmp", variant.dir_name()));
-    let final_dir = bin_dir.join(variant.dir_name());
+    let staging_dir = bin_dir.join(format!("{dir_name}.tmp"));
+    let final_dir = bin_dir.join(dir_name);
 
     // Resti di un'installazione interrotta.
     let _ = std::fs::remove_dir_all(&download_dir);
     let _ = std::fs::remove_dir_all(&staging_dir);
     std::fs::create_dir_all(&download_dir)?;
 
-    let total_bytes = variant.download_bytes();
+    let total_bytes = files.iter().map(|f| f.size).sum();
     let mut done_bytes = 0;
     let mut archives = Vec::new();
 
-    for file in variant.files() {
+    for file in files {
         let path = download_dir.join(file.name);
-        let url = format!("{RELEASE_URL}/{LLAMA_CPP_BUILD}/{}", file.name);
+        let url = format!("{base_url}/{}", file.name);
         download(http, &url, &path, file, |chunk| {
             done_bytes += chunk;
             on_progress(Progress {

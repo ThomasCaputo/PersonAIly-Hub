@@ -97,7 +97,8 @@ pub fn extended_context(
     native: Option<u64>,
     extension: crate::gguf::ContextExtension,
 ) -> Option<u64> {
-    native.filter(|_| extension == crate::gguf::ContextExtension::Available)
+    native
+        .filter(|_| extension == crate::gguf::ContextExtension::Available)
         .map(|n| n.saturating_mul(YARN_MAX_FACTOR))
 }
 
@@ -612,8 +613,14 @@ mod tests {
             build_args("m.gguf", p, 4000, None, ThinkingControl::None, native)
         };
         // Spenta, o entro il nativo: niente YaRN.
-        assert!(!has(&args(&params(65536, false), Some(32768)), "--rope-scaling"));
-        assert!(!has(&args(&params(32768, true), Some(32768)), "--rope-scaling"));
+        assert!(!has(
+            &args(&params(65536, false), Some(32768)),
+            "--rope-scaling"
+        ));
+        assert!(!has(
+            &args(&params(32768, true), Some(32768)),
+            "--rope-scaling"
+        ));
         // Un modello che non si può estendere non riceve nulla.
         assert!(!has(&args(&params(65536, true), None), "--rope-scaling"));
         // Oltre il nativo: fattore = contesto / nativo.

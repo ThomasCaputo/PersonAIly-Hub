@@ -258,6 +258,47 @@ or multilingual-e5, in GGUF format) and the folders to index (among the granted 
 chat or in agents, turn on the **Documents** tool: the model searches for the passages closest
 to the question. Everything stays on your computer.
 
+## Transcription
+
+The **Transcription** page (in the sidebar) transcribes audio files on your computer with
+whisper.cpp: recordings are not sent to any service.
+
+1. At the bottom of the page, under **Engine**, install whisper.cpp: the NVIDIA GPU version
+   (about 700 MB, also works on the processor) or the processor-only one (about 20 MB).
+   whisper.cpp publishes no Windows version for AMD and Intel GPUs: the processor is used.
+2. Under **Models** download a model. The one **recommended for this PC** is marked:
+   **Parakeet**, the fastest both on the GPU and on the processor. Each model says how
+   many languages it knows, whether it translates and how much memory it uses:
+   - **Parakeet TDT 0.6B v3** (NVIDIA): the fastest, 25 European languages (Italian
+     included), detects the language by itself, does not translate;
+   - **large-v3-turbo** (also compressed, q8_0 and q5_0): fast and accurate in 99 languages,
+     does not translate;
+   - **large-v3**, **medium** and **small** (also compressed): they translate into English;
+     large-v3 is the most accurate but slow, small the lightest.
+
+   **Add a file…** uses a `ggml-….bin` model you already have.
+3. Press **Choose audio files…** and pick one or more MP3, M4A/AAC, FLAC, OGG Vorbis or WAV
+   files. They are transcribed one at a time; when done, **Save .txt**, **Save .srt**
+   (subtitles with timings) or **Copy the text**.
+
+Under **What they are for** choose a model for each use: the files on this page, the audio
+attached in chat (by default the same as for files) and translation into English (by default
+the best downloaded one that can translate: turbo and Parakeet do not translate).
+
+Under **Options** you can set the language (more reliable with short or noisy files; Parakeet
+always detects it by itself), translate into English, keep the **VAD filter** on, which skips
+the parts without speech (it avoids made-up sentences on music and long silences and speeds
+up files with many pauses; it downloads by itself, 885 KB, with the first Whisper model) and,
+with the NVIDIA version, choose the GPU or always the processor.
+On the GPU the model sits next to the loaded chat models: if there is no room, the
+transcription says so and offers **Transcribe on the processor**. Long recordings are split
+into parts of about 10 minutes, cut at pauses. The model stays in memory while it works and
+closes by itself after 5 minutes without transcriptions.
+
+**In chat** you can also attach (or drop) an audio file: it is transcribed straight away, with
+its progress on the attachment, and **Send** waits for it. The model receives the text, so it
+works with any local or cloud model; the conversation keeps the text, not the audio.
+
 ## VS Code
 
 Install `personaily-hub-vscode_<version>.vsix` (in VS Code: **Extensions → ⋯ → Install from

@@ -1171,6 +1171,37 @@ textarea {
   margin-top: 8px;
 }
 
+/* Trascrizione (ADR 0031): avanzamento senza durata nota e righe dei modelli. */
+.meter-fill.indeterminate {
+  width: 30% !important;
+  animation: indeterminate 1.4s ease-in-out infinite;
+}
+
+@keyframes indeterminate {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(340%);
+  }
+}
+
+.whisper-model {
+  align-items: flex-start;
+}
+
+.whisper-model .row {
+  flex-shrink: 0;
+}
+
+.whisper-download {
+  margin-top: 6px;
+}
+
+.composer-attachments .attachment.audio-pending {
+  opacity: 0.85;
+}
+
 .markdown .katex-display {
   overflow-x: auto;
   overflow-y: hidden;

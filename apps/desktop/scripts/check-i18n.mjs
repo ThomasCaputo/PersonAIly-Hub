@@ -41,8 +41,11 @@ for (const file of files(root)) {
 }
 
 const dictionary = readFileSync(join(root, "locales", "en.ts"), "utf8");
-const KEY = /^\s*("(?:[^"\\\n]|\\.)*")\s*:/gm;
-const known = new Set([...dictionary.matchAll(KEY)].map((m) => JSON.parse(m[1])));
+// Anche le chiavi senza virgolette (`Pensiero: "Thought"`), come le lascia Prettier.
+const KEY = /^\s*("(?:[^"\\\n]|\\.)*"|[\p{L}_$][\p{L}\p{N}_$]*)\s*:/gmu;
+const known = new Set(
+  [...dictionary.matchAll(KEY)].map((m) => (m[1].startsWith('"') ? JSON.parse(m[1]) : m[1])),
+);
 
 const missing = [...used.keys()].filter((key) => !known.has(key));
 const unused = [...known].filter((key) => !used.has(key));

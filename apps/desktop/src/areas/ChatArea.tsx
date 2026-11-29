@@ -2,7 +2,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
+  AUDIO_EXTENSIONS,
   api,
+  isAudioPath,
   mcpToolLabel,
   usd,
   type Approval,
@@ -27,13 +29,14 @@ import { MessageActions } from "../components/MessageActions";
 import { ParamsPanel } from "../components/ParamsPanel";
 import { ToolRequestCard, ToolsBar } from "../components/ToolsBar";
 import { PromptMenu, type PromptMenuHandle } from "../components/PromptMenu";
+import { audioLabel, useAudioAttachments } from "../components/AudioAttachments";
 import { currentLanguage, msg, num, t, tc } from "../i18n";
 import logoUrl from "../assets/logo.svg";
 
 const attachmentFilters = () => [
   {
-    name: t("Testo, PDF e immagini"),
-    extensions: ["txt", "md", "csv", "json", "pdf", "png", "jpg", "jpeg", "gif", "webp"],
+    name: t("Testo, PDF, immagini e audio"),
+    extensions: ["txt", "md", "csv", "json", "pdf", "png", "jpg", "jpeg", "gif", "webp", ...AUDIO_EXTENSIONS],
   },
   { name: t("Tutti i file"), extensions: ["*"] },
 ];
@@ -87,6 +90,24 @@ export function ChatArea({
   const [toolSettings, setToolSettings] = useState<ToolSettings | null>(null);
   const [folderCount, setFolderCount] = useState(0);
   const [attachments, setAttachments] = useState<string[]>([]);
+  const attachmentsRef = useRef<string[]>([]);
+  attachmentsRef.current = attachments;
+  // I file audio si trascrivono appena allegati (ADR 0031).
+  const audio = useAudioAttachments((e) => setError(e));
+  const addAttachments = useCallback(
+    async (paths: string[]) => {
+      const fresh = paths.filter((p) => !attachmentsRef.current.includes(p));
+      const kept = await audio.add(fresh);
+      setAttachments((current) => [...current, ...kept.filter((p) => !current.includes(p))]);
+    },
+    [audio.add],
+  );
+  const addAttachmentsRef = useRef(addAttachments);
+  addAttachmentsRef.current = addAttachments;
+  const removeAttachment = (path: string) => {
+    audio.remove(path);
+    setAttachments((current) => current.filter((p) => p !== path));
+  };
   const [toolRequest, setToolRequest] = useState<ToolRequest | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
@@ -289,7 +310,7 @@ export function ChatArea({
   const pickAttachments = async () => {
     const picked = await open({ multiple: true, title: t("Allega file"), filters: attachmentFilters() });
     const paths = Array.isArray(picked) ? picked : typeof picked === "string" ? [picked] : [];
-    setAttachments((current) => [...current, ...paths.filter((p) => !current.includes(p))]);
+    await addAttachments(paths);
   };
 
   // File trascinati nella finestra: diventano allegati. La finestra di Tauri
@@ -305,7 +326,7 @@ export function ChatArea({
         else if (p.type === "drop") {
           setDragging(false);
           if (!canSendRef.current) return;
-          setAttachments((current) => [...current, ...p.paths.filter((path) => !current.includes(path))]);
+          addAttachmentsRef.current(p.paths);
         }
       })
       .then((fn) => {
@@ -417,7 +438,7 @@ export function ChatArea({
 
   const send = async () => {
     const text = draft.trim();
-    if (!text || generating || !preset || !canSend) return;
+    if (!text || generating || !preset || !canSend || audio.pending || audio.failed) return;
     let conversationId = activeId;
     try {
       if (conversationId === null) {
@@ -428,13 +449,17 @@ export function ChatArea({
       setError(String(e));
       return;
     }
-    const files = attachments;
+    const sent = attachments;
+    const files = audio.toSend(sent);
+    const transcripts = audio.idsOf(sent);
     setDraft("");
     setAttachments([]);
     const id = conversationId;
     await reply(id, text, (onEvent) =>
       api.sendMessage(id, text, files, preset.sampling, systemPrompt, activeModel, onEvent),
     );
+    // Il nucleo ha già letto le trascrizioni all'inizio dell'invio.
+    audio.forget(transcripts);
   };
 
   /**
@@ -788,18 +813,33 @@ export function ChatArea({
         />
         {attachments.length > 0 && (
           <div className="attachment-list composer-attachments">
-            {attachments.map((path) => (
-              <span key={path} className="attachment" title={path}>
-                {baseName(path)}
-                <button
-                  className="conversation-delete"
-                  aria-label={t("Togli {name}", { name: baseName(path) })}
-                  onClick={() => setAttachments(attachments.filter((p) => p !== path))}
+            {attachments.map((path) => {
+              const job = isAudioPath(path) ? audio.job(path) : null;
+              const audioFile = isAudioPath(path);
+              const failed = job?.phase === "failed" || job?.phase === "cancelled";
+              return (
+                <span
+                  key={path}
+                  className={audioFile && job?.phase !== "done" ? "attachment audio-pending" : "attachment"}
+                  title={job?.error ? tc(job.error) : path}
                 >
-                  ×
-                </button>
-              </span>
-            ))}
+                  {baseName(path)}
+                  {audioFile && <span className={failed ? "error" : "dim"}> · {audioLabel(job)}</span>}
+                  {job?.retryOnCpu && (
+                    <button className="btn-link" onClick={() => audio.retryOnCpu(path)}>
+                      {t("Trascrivi sul processore")}
+                    </button>
+                  )}
+                  <button
+                    className="conversation-delete"
+                    aria-label={t("Togli {name}", { name: baseName(path) })}
+                    onClick={() => removeAttachment(path)}
+                  >
+                    ×
+                  </button>
+                </span>
+              );
+            })}
           </div>
         )}
         <PromptMenu
@@ -813,7 +853,7 @@ export function ChatArea({
         <div className="composer">
           <button
             className="btn"
-            title={t("Allega file di testo, PDF o immagini")}
+            title={t("Allega file di testo, PDF, immagini o audio")}
             aria-label={t("Allega file")}
             disabled={!canSend || generating}
             onClick={pickAttachments}
@@ -845,7 +885,12 @@ export function ChatArea({
               {t("Interrompi")}
             </button>
           ) : (
-            <button className="btn primary" disabled={!canSend || !preset || !draft.trim()} onClick={send}>
+            <button
+              className="btn primary"
+              disabled={!canSend || !preset || !draft.trim() || audio.pending || audio.failed}
+              title={audio.pending ? t("Aspetta che finisca la trascrizione dell'audio allegato") : undefined}
+              onClick={send}
+            >
               {t("Invia")}
             </button>
           )}

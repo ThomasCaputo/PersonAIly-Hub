@@ -1,8 +1,11 @@
 # 0031 — Trascrizione di file audio con whisper.cpp
 
-**Stato:** accettata (28-11-2026), non ancora realizzata. Le verifiche su
-`whisper-server` della release `b5907` (avvio su Windows, velocità e qualità in italiano,
-formati) sono il primo passo della realizzazione (vedi "Da verificare per primo").
+**Stato:** accettata (28-11-2026), realizzata il 29-11-2026. Durante la realizzazione
+l'interfaccia è diventata una **pagina a parte, Trascrizione**, come Modelli (vedi
+"Nell'interfaccia"), e sono cambiati due dettagli tecnici: i pezzi WAV restano in memoria
+invece che su disco, e il server è protetto da un segreto nell'indirizzo (vedi "Esito delle
+verifiche"). Catalogo, un modello per uso, Parakeet e VAD sono estesi
+dall'[ADR 0034](0034-modelli-e-usi-della-trascrizione.md).
 
 ## Contesto
 
@@ -34,7 +37,8 @@ server):
 
 ### Il motore
 
-- Nuovo modulo `local::whisper`, costruito come la gestione di llama.cpp
+- Nuovo modulo `whisper` (realizzato accanto ad `audio` per la decodifica e a
+  `transcription` per impostazioni e coda), costruito come la gestione di llama.cpp
   ([ADR 0002](0002-motore-locale-llama-server.md), [ADR 0014](0014-modelli-locali-varianti-visione-download.md)):
   build fissata nel codice (`WHISPER_CPP_BUILD = "b5907"`), archivi con dimensione e
   impronta scritte nel codice e controllate prima dell'estrazione, installazione in
@@ -56,7 +60,7 @@ server):
 ### I modelli
 
 - I modelli Whisper **non sono GGUF** (sono file `ggml-*.bin`): non entrano nella
-  libreria dei modelli di chat. Hanno una sezione a parte, Modelli → Trascrizione, con un
+  libreria dei modelli di chat. Hanno una sezione a parte nella pagina Trascrizione, con un
   elenco breve scritto nel codice (nome, dimensione, impronta, indirizzo su Hugging
   Face), scaricati con il meccanismo dell'[ADR 0006](0006-download-modelli.md) (file
   `.part`, ripresa, impronta) in `models/whisper/`.
@@ -88,19 +92,28 @@ server):
   ferma. Il risultato diventa un **allegato di testo** ("intervista.m4a (trascrizione)"),
   quindi va con qualsiasi modello, locale o cloud. Nel messaggio salvato resta il testo,
   non l'audio.
-- **Trascrivi senza chattare:** in Strumenti → Trascrizione si scelgono uno o più file e
-  si salva il risultato in `.txt`, oppure in `.srt` con i tempi. È la strada per chi deve
-  solo trascrivere, senza passare da una conversazione.
+- **Trascrivi senza chattare:** nella pagina **Trascrizione** (nella barra laterale, dopo
+  Modelli) si scelgono uno o più file, che vanno in coda e si trascrivono uno alla volta;
+  il risultato si salva in `.txt`, oppure in `.srt` con i tempi, o si copia. È la strada
+  per chi deve solo trascrivere, senza passare da una conversazione.
+- **Una pagina sola per tutto** (deciso il 29-11-2026, al posto di Modelli → Trascrizione
+  e Strumenti → Trascrizione): la stessa pagina tiene i lavori, i modelli Whisper (catalogo,
+  download, file aggiunti a mano), le opzioni (lingua, traduzione, GPU o processore) e il
+  motore whisper.cpp (varianti installate, installazione). Così chi trascrive trova tutto
+  in un posto, e la pagina Modelli resta dei modelli di chat.
 - **Lingua:** di base "riconosci da sola", con la possibilità di fissarla (più
-  affidabile su file corti o con rumore) e di tradurre in inglese.
+  affidabile su file corti o con rumore) e di tradurre in inglese. I modelli **turbo non
+  traducono** (il README di OpenAI: "not trained for translation tasks", restituiscono la
+  lingua originale). Con l'[ADR 0034](0034-modelli-e-usi-della-trascrizione.md) la
+  traduzione usa un suo modello, scelto tra quelli che traducono (aggiunto il 29-11-2026).
 - Il limite di 150.000 caratteri per allegato vale anche qui (circa 2-3 ore di parlato).
   Oltre, l'allegato si taglia come oggi e l'interfaccia lo dice; il file salvato da
   "Trascrivi" invece è sempre intero.
 
 ### Dati e permessi
 
-- L'audio non lascia il PC (GE-3). I pezzi WAV temporanei stanno nella cartella dati e si
-  cancellano a fine trascrizione, anche se interrotta.
+- L'audio non lascia il PC (GE-3). I pezzi WAV vanno al server dalla memoria: nessun file
+  temporaneo sul disco, nemmeno se la trascrizione si interrompe.
 - Allegare un file non richiede cartelle concesse, come per gli altri allegati: è
   l'utente a sceglierlo.
 - Per ora **nessuno strumento per gli agenti** e nessun endpoint nell'API locale:
@@ -131,7 +144,37 @@ server):
 - La diagnostica e il backup includono le impostazioni della trascrizione, non i modelli
   (si riscaricano).
 
-## Da verificare per primo, quando si realizza
+## Esito delle verifiche (29-11-2026)
+
+Provate con la build CPU (`whisper-blas-bin-x64.zip`) e il modello `base-q5_1`, su un
+WAV sintetizzato in italiano, uno stereo a 44,1 kHz, un MP3 di 5 min 16 s e un WAV di
+25 minuti; la build CUDA e i modelli grandi restano da provare sui file dell'utente.
+
+1. `whisper-server` di `b5907` parte su Windows in circa un secondo e trascrive. Gli
+   archivi ufficiali mettono tutto in `Release/` (anche quello CUDA, di cui si è letto
+   l'elenco dei file senza scaricarlo).
+2. Velocità sulla CPU (i5-14400F, 8 thread, `base-q5_1`): l'MP3 da 5 min 16 s in 36 s, il
+   WAV da 25 minuti (3 pezzi) in 73 s. La qualità dei modelli grandi e la GPU sono da
+   provare sui file veri.
+3. `response_format` accetta `json`, `verbose_json` (con i segmenti e i loro tempi),
+   `text`, `srt` e `vtt`. L'app chiede `verbose_json` e scrive da sé `.txt` e `.srt`,
+   sommando i tempi dei pezzi. Il testo è UTF-8 corretto. Ciò che non è WAV dà `400`.
+4. symphonia 0.6.1 legge l'MP3 (anche con i tag ID3) e i WAV; gli m4a dell'utente sono
+   da provare.
+
+Scoperto durante la verifica: `whisper-server` **non ha una chiave d'accesso** e risponde
+con `Access-Control-Allow-Origin: *`, quindi qualunque programma o pagina web del PC
+potrebbe usarlo. L'app lo avvia con `--request-path /<segreto casuale>`: tutti gli
+indirizzi (anche `/load` e `/health`) rispondono `404` senza il segreto (provato).
+
+Altri dettagli della realizzazione: il file si legge a pezzi in un thread a parte mentre
+il server lavora sul precedente (in memoria ci sono al più il pezzo che si legge, quello
+pronto e il WAV che si trascrive, circa 100 MB, anche per file di ore); i pezzi WAV vanno al server dalla memoria, senza file temporanei; un pezzo
+di solo silenzio non si manda (Whisper sul silenzio inventa frasi); fermare un lavoro
+spegne il server, che altrimenti finirebbe il pezzo occupando GPU o processore; le
+trascrizioni vanno una alla volta, in ordine.
+
+## Da verificare per primo, quando si realizza (come era scritto)
 
 1. Che `whisper-server` di `b5907` (CUDA e CPU) parta su Windows e trascriva un WAV.
 2. Velocità e qualità in italiano di large-v3-turbo e di large-v3 sui file dell'utente,

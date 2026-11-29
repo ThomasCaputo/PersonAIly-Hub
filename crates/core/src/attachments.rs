@@ -99,6 +99,21 @@ pub fn load(path: &Path) -> Result<Attachment> {
     })
 }
 
+/// Un allegato di testo già pronto (per esempio la trascrizione di un file
+/// audio), accorciato come quelli letti dal disco.
+pub fn from_text(name: String, text: String) -> Attachment {
+    Attachment {
+        name,
+        kind: AttachmentKind::Text,
+        data: files::truncate(text, MAX_TEXT_CHARS),
+        media_type: None,
+    }
+}
+
+/// Il prefisso con cui l'interfaccia indica, tra gli allegati, la
+/// trascrizione finita di un file audio (`trascrizione:12`) invece di un percorso.
+pub const TRANSCRIPTION_PREFIX: &str = "trascrizione:";
+
 /// Il messaggio come lo legge il modello: gli allegati di testo prima, poi
 /// ciò che ha scritto l'utente.
 pub fn with_text_attachments(text: &str, attachments: &[Attachment]) -> String {

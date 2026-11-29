@@ -768,6 +768,7 @@ impl Core {
             tick.tick().await;
             self.unload_if_idle().await;
             self.stop_embedder_if_idle().await;
+            self.stop_whisper_if_idle().await;
             self.close_idle_chat_mcp();
             self.check_schedules();
         }

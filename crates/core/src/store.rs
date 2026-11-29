@@ -619,7 +619,12 @@ impl Store {
             .unwrap_or((None, None)))
     }
 
-    pub fn set_context_state(&self, id: i64, cut: Option<i64>, summary: Option<&str>) -> Result<()> {
+    pub fn set_context_state(
+        &self,
+        id: i64,
+        cut: Option<i64>,
+        summary: Option<&str>,
+    ) -> Result<()> {
         self.conn.execute(
             "UPDATE conversations SET context_cut = ?2, context_summary = ?3 WHERE id = ?1",
             params![id, cut, summary],
@@ -726,7 +731,12 @@ impl Store {
     /// Una conversazione nuova con i messaggi da inizio a `message_id`
     /// compreso (solo il suo ramo) e le stesse impostazioni: modello, prompt
     /// di sistema, strumenti. L'originale non cambia.
-    pub fn fork_conversation(&self, conversation_id: i64, message_id: i64, title: &str) -> Result<Conversation> {
+    pub fn fork_conversation(
+        &self,
+        conversation_id: i64,
+        message_id: i64,
+        title: &str,
+    ) -> Result<Conversation> {
         let tree = self.tree(conversation_id)?;
         let mut path = Vec::new();
         let mut next = Some(message_id);
@@ -2037,7 +2047,9 @@ mod tests {
         store.branch_from(c, x.id).unwrap();
         store.add_message(c, "user", "y", None).unwrap();
 
-        let fork = store.fork_conversation(c, b.id, "Originale (ramo)").unwrap();
+        let fork = store
+            .fork_conversation(c, b.id, "Originale (ramo)")
+            .unwrap();
         assert_eq!(fork.title, "Originale (ramo)");
         assert_eq!(contents(&store, fork.id), ["a", "b"]);
         let copied = store.messages(fork.id).unwrap();
@@ -2045,7 +2057,11 @@ mod tests {
         assert_eq!(copied[1].parent_id, Some(copied[0].id));
         let prompt: Option<String> = store
             .conn
-            .query_row("SELECT system_prompt FROM conversations WHERE id = ?1", [fork.id], |r| r.get(0))
+            .query_row(
+                "SELECT system_prompt FROM conversations WHERE id = ?1",
+                [fork.id],
+                |r| r.get(0),
+            )
             .unwrap();
         assert_eq!(prompt.as_deref(), Some("sii breve"));
 

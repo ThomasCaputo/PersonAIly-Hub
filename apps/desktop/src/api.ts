@@ -571,10 +571,127 @@ export type InstallProgress = {
   totalBytes: number;
 };
 
+// ── Trascrizione (ADR 0031) ──
+
+export type WhisperVariant = "cuda" | "cpu";
+export type InstalledWhisper = { dirName: string; variant: WhisperVariant | null };
+
+export type TranscriptionSettings = {
+  /** Il modello per i file della pagina Trascrizione. */
+  model: string | null;
+  /** Il modello per gli audio allegati in chat; null = come per i file. */
+  chatModel: string | null;
+  /** Il modello per la traduzione; null = il migliore scaricato che traduce. */
+  translateModel: string | null;
+  /** Codice della lingua; null = riconosci da sola. */
+  language: string | null;
+  translate: boolean;
+  device: "auto" | "cpu";
+  /** Filtro VAD: le parti senza voce non vanno a Whisper. */
+  vad: boolean;
+  variant: WhisperVariant | null;
+  extraModels: string[];
+};
+
+export type WhisperModelInfo = {
+  name: string;
+  catalogId: string | null;
+  /** Il file, se c'è sul disco. */
+  path: string | null;
+  sizeBytes: number;
+  engine: "whisper" | "parakeet";
+  /** Sa tradurre in inglese. */
+  translates: boolean;
+  /** Sta nella cartella dell'app: "Elimina" cancella il file. */
+  owned: boolean;
+  memoryBytes: number;
+};
+
+export type TranscriptionStatus = {
+  build: string;
+  recommended: WhisperVariant;
+  variants: { variant: WhisperVariant; downloadBytes: number }[];
+  engines: InstalledWhisper[];
+  /** La versione che userà la prossima trascrizione. */
+  active: string | null;
+  settings: TranscriptionSettings;
+  models: WhisperModelInfo[];
+  hasNvidia: boolean;
+  /** Il modello del filtro VAD è scaricato. */
+  vadReady: boolean;
+  /** L'identificatore del modello del catalogo proposto per questo PC. */
+  recommendedModel: string;
+};
+
+export type TranscriptionJob = {
+  id: number;
+  path: string;
+  fileName: string;
+  phase: "queued" | "running" | "done" | "failed" | "cancelled";
+  doneSecs: number;
+  totalSecs: number | null;
+  chunk: number;
+  chunks: number | null;
+  gpu: boolean | null;
+  language: string | null;
+  /** Il modello con cui lavora. */
+  modelName: string | null;
+  chars: number;
+  error: string | null;
+  /** Il modello non entrava nella VRAM: si può riprovare sul processore. */
+  retryOnCpu: boolean;
+  /** Partito da un allegato in chat. */
+  attachment: boolean;
+};
+
+export type TranscriptionActivity = {
+  jobs: TranscriptionJob[];
+  downloads: DownloadState[];
+  server: { modelName: string; gpu: boolean } | null;
+  installing: boolean;
+  /** L'ultima installazione di whisper.cpp, in corso o finita (finché non la si toglie). */
+  install: {
+    variant: WhisperVariant;
+    progress: InstallProgress | null;
+    running: boolean;
+    error: string | null;
+  } | null;
+};
+
+/** Estensioni dei file audio che il nucleo sa leggere. */
+export const AUDIO_EXTENSIONS = ["mp3", "m4a", "mp4", "aac", "m4b", "flac", "ogg", "oga", "wav"];
+
+export function isAudioPath(path: string): boolean {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  return !path.startsWith("trascrizione:") && AUDIO_EXTENSIONS.includes(ext);
+}
+
+/** Come il nucleo indica tra gli allegati la trascrizione finita di un file audio. */
+export const transcriptionRef = (id: number) => `trascrizione:${id}`;
+
 export const api = {
   coreInfo: () => invoke<CoreInfo>("core_info"),
 
   engineStatus: () => invoke<EngineStatus>("engine_status"),
+
+  transcriptionStatus: () => invoke<TranscriptionStatus>("transcription_status"),
+  transcriptionActivity: () => invoke<TranscriptionActivity>("transcription_activity"),
+  setTranscriptionSettings: (settings: TranscriptionSettings) =>
+    invoke<void>("set_transcription_settings", { settings }),
+  startWhisperInstall: (variant: WhisperVariant) => invoke<void>("start_whisper_install", { variant }),
+  dismissWhisperInstall: () => invoke<void>("dismiss_whisper_install"),
+  removeWhisper: (dirName: string) => invoke<void>("remove_whisper", { dirName }),
+  startWhisperModelDownload: (id: string) => invoke<void>("start_whisper_model_download", { id }),
+  cancelWhisperDownload: (id: string) => invoke<void>("cancel_whisper_download", { id }),
+  dismissWhisperDownload: (id: string) => invoke<void>("dismiss_whisper_download", { id }),
+  addWhisperModel: (path: string) => invoke<void>("add_whisper_model", { path }),
+  removeWhisperModel: (path: string) => invoke<void>("remove_whisper_model", { path }),
+  startTranscription: (path: string, forceCpu: boolean, attachment: boolean) =>
+    invoke<number>("start_transcription", { path, forceCpu, attachment }),
+  cancelTranscription: (id: number) => invoke<void>("cancel_transcription", { id }),
+  dismissTranscription: (id: number) => invoke<void>("dismiss_transcription", { id }),
+  transcriptionText: (id: number, srt: boolean) => invoke<string>("transcription_text", { id, srt }),
+  saveTranscription: (id: number, path: string) => invoke<void>("save_transcription", { id, path }),
   setEngineVariant: (variant: EngineVariant) => invoke<void>("set_engine_variant", { variant }),
   removeEngine: (dirName: string) => invoke<InstalledEngine[]>("remove_engine", { dirName }),
   installEngine: (variant: EngineVariant, onProgress: (progress: InstallProgress) => void) => {
