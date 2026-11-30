@@ -1,6 +1,7 @@
 # 0033 — Companion sul desktop
 
-**Stato:** accettata (28-11-2026), non ancora realizzata. Dipende dalla voce
+**Stato:** accettata (28-11-2026), aggiornata il 30-11-2026 (personaggi importabili,
+scorciatoia, fasi: vedi in fondo), non ancora realizzata. Dipende dalla voce
 ([ADR 0032](0032-voce-in-chat.md)) e, per vedere lo schermo, da un modello con visione
 ([ADR 0014](0014-modelli-locali-varianti-visione-download.md)). Le cose da verificare sono
 il primo passo della realizzazione (vedi in fondo).
@@ -157,8 +158,67 @@ conversazione e voce, CO-3 vista dello schermo con pausa ed esclusioni, CO-4 ini
 4. Riconoscere l'app a schermo intero e le finestre visibili per le esclusioni.
 5. Licenza dell'SDK Cubism, se si vuole riconsiderare Live2D.
 
+## Aggiornamento del 30-11-2026: personaggi importabili e piano di realizzazione
+
+Ripreso dopo le ADR 0032 e 0035 (voce e corsia della voce). Decisioni dell'utente:
+
+### Il companion è personalizzabile al 100%
+
+- Chiunque usi l'app deve poter farsi il **suo** personaggio, anche uno preso da fuori (un
+  VRM di un personaggio famoso, per esempio). L'app importa file e non controlla di chi sia
+  il personaggio: le condizioni d'uso scritte nel VRM si mostrano, il resto è dell'utente.
+- Un personaggio è un **pacchetto**: una cartella (o un `.zip` da importare) con
+  `companion.json` e i suoi file. Dentro: nome, carattere (prompt di sistema), avatar 2D a
+  immagini **oppure** VRM, emozioni che il modello può usare, e la **voce**.
+- **La voce del personaggio:** una delle voci dell'app (WinRT o Piper, ADR 0032) con la sua
+  velocità, **oppure un modello Piper incluso nel pacchetto** (`.onnx` con il suo
+  `.onnx.json`), letto dalla stessa sherpa-onnx delle voci Piper. Così chi trova o addestra
+  una voce Piper per il suo personaggio la mette nel pacchetto. Le voci clonate da un
+  campione restano rimandate (ADR 0032): servono altri modelli e un'ADR loro.
+- Ogni campo si cambia anche dall'app, nella sezione Companion, senza toccare il JSON; il
+  pacchetto si può esportare per condividerlo.
+- **Personaggio di base:** una creaturina "pino ghiacciato" nei colori della grafica
+  dell'app, disegnata in SVG per tutti gli stati. È un pacchetto come gli altri, solo
+  incluso nell'app.
+- **Sicurezza dell'importazione:** un pacchetto è solo dati. Niente script, niente HTML; lo
+  `.zip` si estrae controllando ogni percorso (niente `..` né percorsi assoluti) e con un
+  limite di dimensione; il JSON si valida; le immagini si mostrano come immagini. Il
+  carattere importato si mostra prima di usarlo, perché è un prompt scritto da altri.
+
+### Scorciatoia per parlargli
+
+- Impostabile. Con il companion acceso si sceglie se usa **una scorciatoia sua** (di base
+  F10) **oppure F9** come la chat. Con F9 condiviso, F9 parla al companion **solo quando la
+  finestra principale non è in primo piano**; con la finestra principale davanti resta alla
+  chat. La dettatura passa dalla corsia della voce (ADR 0035), quindi non aspetta i file.
+
+### Fasi
+
+1. **Finestra e avatar 2D:** finestra trasparente con passaggio dei clic, trascinamento,
+   posizione ricordata, menu dell'area di notifica, esclusione dalle catture, camminata sul
+   bordo basso, sonno a PC inattivo; formato del pacchetto, importazione ed esportazione,
+   personaggio di base. Qui i punti 1, 2 e 3 (2D) di "Da verificare".
+2. **Cervello e voce:** profilo agente del companion, conversazione continua con
+   "riassumi", fumetto, premi e parla con la scorciatoia, lettura con la voce del
+   personaggio (anche Piper del pacchetto) e bocca che segue la voce, emozioni tolte dal
+   testo, sezione Companion nell'app.
+   **Qui ci si ferma** perché l'utente lo provi dal vivo (anche la voce dell'ADR 0032/0035,
+   che nell'app non è ancora provata).
+3. **Vista dello schermo:** cattura nel nucleo, `look_at_screen`, `pause_screen`,
+   `resume_screen` con conferma, esclusioni per app e titolo, ultime 2 catture nel
+   contesto, modello "occhi", avviso per il cloud.
+4. **Iniziativa e promemoria:** intervalli, frequenza, orari di silenzio, non disturbare a
+   schermo intero, saluto al ritorno, `remind_me` sull'orologio delle pianificazioni.
+5. **Avatar VRM:** three.js e three-vrm in un pezzo caricato solo con un VRM (incluso
+   nell'app, niente download), espressioni, sguardo, respiro, bocca; misura della RAM.
+
+### Versione
+
+Prima esce la **1.5.0** con trascrizione e voce (ADR 0031, 0032, 0034, 0035), quando
+l'utente le ha provate; il companion arriva nella **1.6.0**.
+
 ## Rimandato
 
-Mouse e tastiera, il personaggio che si siede sulle finestre o interagisce con loro,
+Voci clonate da un campione, mouse e tastiera, il personaggio che si siede sulle finestre o interagisce con loro,
 memoria a lungo termine oltre il riassunto, più companion insieme, conversazione a mani
 libere (ADR 0032), Live2D.

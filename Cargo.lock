@@ -102,7 +102,7 @@ checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
 
 [[package]]
 name = "app-core"
-version = "1.4.2"
+version = "1.5.0"
 dependencies = [
  "base64 0.23.1",
  "bzip2",
@@ -132,7 +132,7 @@ dependencies = [
 
 [[package]]
 name = "app-server"
-version = "1.4.2"
+version = "1.5.0"
 dependencies = [
  "app-core",
  "axum",
@@ -1101,7 +1101,7 @@ dependencies = [
 
 [[package]]
 name = "desktop"
-version = "1.4.2"
+version = "1.5.0"
 dependencies = [
  "app-core",
  "app-server",

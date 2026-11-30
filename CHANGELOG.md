@@ -5,6 +5,8 @@ The section of each version is also used as the release notes shown by the in-ap
 
 ## [Unreleased]
 
+## [1.5.0] — 2026-11-30
+
 ### Added
 
 - **Longer context with YaRN**: models whose file allows it can be loaded with up to twice their native context (Models → "Extend the context with YaRN"). The new maximum is shown, and the loaded model's panel shows the YaRN factor.
@@ -283,6 +285,7 @@ First public version: local GGUF models through llama.cpp, Anthropic and OpenAI-
 providers, chat with tools and permissions, agents with terminal and MCP, local OpenAI-compatible
 API and VS Code extension, Italian and English interface.
 
+[1.5.0]: https://github.com/ThomasCaputo/personaily-hub/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/ThomasCaputo/personaily-hub/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/ThomasCaputo/personaily-hub/compare/v1.3.2...v1.4.1
 [1.4.0]: https://github.com/ThomasCaputo/personaily-hub/compare/v1.3.2...v1.4.0
