@@ -388,6 +388,10 @@ impl Core {
                 let (transcripts, paths): (Vec<String>, Vec<String>) = paths
                     .into_iter()
                     .partition(|p| p.starts_with(attachments::TRANSCRIPTION_PREFIX));
+                // Gli allegati ripresi da un messaggio salvato (ramo da un tuo messaggio).
+                let (stored, paths): (Vec<String>, Vec<String>) = paths
+                    .into_iter()
+                    .partition(|p| p.starts_with(attachments::STORED_PREFIX));
                 let mut loaded = transcripts
                     .iter()
                     .map(|p| {
@@ -397,6 +401,11 @@ impl Core {
                         self.transcription_attachment(id)
                     })
                     .collect::<Result<Vec<Attachment>>>()?;
+                for reference in &stored {
+                    let (message, index) = attachments::parse_stored(reference)
+                        .ok_or_else(|| Error::msg("Allegato ripreso non valido."))?;
+                    loaded.push(self.store().message_attachment(message, index)?);
+                }
                 loaded.extend(
                     tokio::task::spawn_blocking(move || {
                         paths

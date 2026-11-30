@@ -87,10 +87,11 @@ export function useAudioAttachments(onError: (error: string) => void) {
   );
 
   const ids = Object.values(jobIds);
-  const pending = ids.some((id) => {
+  const working = (id: number) => {
     const job = jobs[id];
     return !job || job.phase === "queued" || job.phase === "running";
-  });
+  };
+  const pending = ids.some(working);
 
   // Si legge l'avanzamento solo finché qualcosa lavora.
   useEffect(() => {
@@ -119,17 +120,23 @@ export function useAudioAttachments(onError: (error: string) => void) {
     return id === undefined ? null : (jobs[id] ?? null);
   };
 
+  // Ogni conversazione ha i suoi allegati (la bozza resta con lei): l'invio
+  // aspetta solo quelli tra `paths`.
+  const idsIn = (paths: string[]) => paths.flatMap((path) => (jobIds[path] !== undefined ? [jobIds[path]] : []));
+  /** Una trascrizione tra `paths` è ancora al lavoro. */
+  const pendingFor = (paths: string[]) => idsIn(paths).some(working);
   /** Una trascrizione non riuscita blocca l'invio finché non la si toglie o riprova. */
-  const failed = ids.some((id) => jobs[id] && jobs[id].phase !== "done" && !["queued", "running"].includes(jobs[id].phase));
+  const failedFor = (paths: string[]) =>
+    idsIn(paths).some((id) => jobs[id] && jobs[id].phase !== "done" && !["queued", "running"].includes(jobs[id].phase));
 
   /** I percorsi da mandare al nucleo: per l'audio, la sua trascrizione. */
   const toSend = (paths: string[]) =>
     paths.map((path) => (jobIds[path] !== undefined ? transcriptionRef(jobIds[path]) : path));
 
   /** I numeri dei lavori degli allegati tra `paths`, da passare a `forget`. */
-  const idsOf = (paths: string[]) => paths.flatMap((path) => (jobIds[path] !== undefined ? [jobIds[path]] : []));
+  const idsOf = idsIn;
 
-  return { add, remove, forget, retryOnCpu, pending, failed, job, toSend, idsOf };
+  return { add, remove, forget, retryOnCpu, pendingFor, failedFor, job, toSend, idsOf };
 }
 
 /** Come si presenta l'allegato di un file audio, accanto al nome. */

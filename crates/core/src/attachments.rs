@@ -114,6 +114,20 @@ pub fn from_text(name: String, text: String) -> Attachment {
 /// trascrizione finita di un file audio (`trascrizione:12`) invece di un percorso.
 pub const TRANSCRIPTION_PREFIX: &str = "trascrizione:";
 
+/// Il prefisso di un allegato già salvato con un messaggio
+/// (`allegato:<messaggio>:<posizione>:<nome>`): un ramo da un tuo messaggio
+/// lo rimette nella casella senza il file originale, che può non esserci più.
+/// Il nome serve solo all'interfaccia.
+pub const STORED_PREFIX: &str = "allegato:";
+
+/// Messaggio e posizione di un riferimento [`STORED_PREFIX`].
+pub fn parse_stored(reference: &str) -> Option<(i64, usize)> {
+    let mut parts = reference.strip_prefix(STORED_PREFIX)?.splitn(3, ':');
+    let message = parts.next()?.parse().ok()?;
+    let index = parts.next()?.parse().ok()?;
+    Some((message, index))
+}
+
 /// Il messaggio come lo legge il modello: gli allegati di testo prima, poi
 /// ciò che ha scritto l'utente.
 pub fn with_text_attachments(text: &str, attachments: &[Attachment]) -> String {
@@ -135,6 +149,14 @@ pub fn with_text_attachments(text: &str, attachments: &[Attachment]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn riferimento_a_un_allegato_salvato() {
+        assert_eq!(parse_stored("allegato:12:0:foto: mare.png"), Some((12, 0)));
+        assert_eq!(parse_stored("allegato:12:3"), Some((12, 3)));
+        assert_eq!(parse_stored("allegato:x:0:a.png"), None);
+        assert_eq!(parse_stored("C:\\foto.png"), None);
+    }
 
     #[test]
     fn carica_testo_e_immagini() {

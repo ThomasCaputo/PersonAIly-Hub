@@ -23,6 +23,7 @@ The section of each version is also used as the release notes shown by the in-ap
 - **Piper voices produced no audio**: sherpa-onnx 2.x no longer reads the espeak-ng data the voices need, so the app goes back to sherpa-onnx 1.13.8. If you had already downloaded a Piper voice, press "Download" again in Settings → Voice: only the library is downloaded, and the old version is removed.
 - **Confirmation dialogs never appeared and the action ran at once** (deleting servers, providers, skills, plugins, agents, schedules, presets and models, restoring a backup or an agent's folders, a new API token, clearing the action log, opening links in replies). They now show a real window and "Cancel" stops the action.
 - Attachments and the text being written in the chat are kept when you switch to another page and back, and an attached audio file keeps transcribing meanwhile.
+- Attachments and the text being written belong to their conversation: switching chat (or starting a new one) no longer carries them along, and they are back when you return. A branch from one of your messages puts its attachments, images included, back in the message box.
 - Single line breaks in replies are kept: a poem or a list written line by line no longer ends up on one line.
 - "Redo the changes" in an agent session switches the button back to "Undo the changes".
 - With the English interface, tool results are translated too (written files, terminal output, MCP resources and their descriptions), and so is the MCP 401/403 error with the OAuth hint.

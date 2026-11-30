@@ -666,11 +666,22 @@ export const AUDIO_EXTENSIONS = ["mp3", "m4a", "mp4", "aac", "m4b", "flac", "ogg
 
 export function isAudioPath(path: string): boolean {
   const ext = path.split(".").pop()?.toLowerCase() ?? "";
-  return !path.startsWith("trascrizione:") && AUDIO_EXTENSIONS.includes(ext);
+  return !path.startsWith("trascrizione:") && !path.startsWith(STORED_PREFIX) && AUDIO_EXTENSIONS.includes(ext);
 }
 
 /** Come il nucleo indica tra gli allegati la trascrizione finita di un file audio. */
 export const transcriptionRef = (id: number) => `trascrizione:${id}`;
+
+/** Un allegato già salvato con un messaggio, ripreso in un ramo (nel nucleo `STORED_PREFIX`). */
+const STORED_PREFIX = "allegato:";
+export const storedAttachmentRef = (messageId: number, index: number, name: string) =>
+  `${STORED_PREFIX}${messageId}:${index}:${name}`;
+
+/** Il nome da mostrare di un allegato: il file, o il nome di quello ripreso da un messaggio. */
+export function attachmentName(path: string): string {
+  if (path.startsWith(STORED_PREFIX)) return path.split(":").slice(3).join(":");
+  return path.split(/[\\/]/).pop() ?? path;
+}
 
 // ── Voce in chat (ADR 0032) ──
 

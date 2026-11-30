@@ -5,7 +5,9 @@ import {
   AUDIO_EXTENSIONS,
   MIC_DENIED_PREFIX,
   api,
+  attachmentName,
   isAudioPath,
+  storedAttachmentRef,
   mcpToolLabel,
   onVoiceEvent,
   usd,
@@ -57,7 +59,6 @@ const READ_FLUSH_MS = 250;
 const PROMPT_SAVE_DELAY_MS = 500;
 
 /** Nome del file da un percorso di Windows o di altri sistemi. */
-const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 /** Un titolo trasformato in un nome di file accettato da Windows. */
 const safeFileName = (title: string) =>
@@ -82,6 +83,9 @@ type Props = {
 };
 
 /** Messaggio mostrato a schermo: salvato, oppure in arrivo dal modello. */
+/** Testo e allegati non ancora inviati di una conversazione. */
+type Draft = { text: string; attachments: string[] };
+
 type Shown = { key: string; role: string; content: string; model?: string | null; saved?: Message };
 
 export function ChatArea({
@@ -113,13 +117,26 @@ export function ChatArea({
   );
   const addAttachmentsRef = useRef(addAttachments);
   addAttachmentsRef.current = addAttachments;
-  const removeAttachment = (path: string) => {
-    audio.remove(path);
-    setAttachments((current) => current.filter((p) => p !== path));
-  };
   const [toolRequest, setToolRequest] = useState<ToolRequest | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
+
+  // La bozza (testo e allegati) è di ogni conversazione: cambiando chat si
+  // mette da parte e si ritrova tornando. `null` è la conversazione nuova.
+  const drafts = useRef(new Map<number | null, Draft>());
+  const draftOwner = useRef<number | null>(null);
+  // La bozza con cui si apre la prossima conversazione (un ramo da un tuo messaggio).
+  const incomingDraft = useRef<{ id: number; draft: Draft } | null>(null);
+  /** Ferma la trascrizione degli audio che nessuna bozza tiene più. */
+  const releaseAudio = (paths: string[]) => {
+    const held = new Set([...attachmentsRef.current, ...[...drafts.current.values()].flatMap((d) => d.attachments)]);
+    for (const path of paths) if (!held.has(path)) audio.remove(path);
+  };
+  const removeAttachment = (path: string) => {
+    attachmentsRef.current = attachmentsRef.current.filter((p) => p !== path);
+    releaseAudio([path]);
+    setAttachments((current) => current.filter((p) => p !== path));
+  };
   const [messages, setMessages] = useState<Message[]>([]);
   const [pendingUser, setPendingUser] = useState<string | null>(null);
   const [streaming, setStreaming] = useState<string | null>(null);
@@ -147,6 +164,20 @@ export function ChatArea({
   const spoken = useRef(false);
   const draftRef = useRef("");
   draftRef.current = draft;
+
+  useEffect(() => {
+    if (draftOwner.current === activeId) return;
+    const leaving = { text: draftRef.current, attachments: attachmentsRef.current };
+    if (leaving.text.trim() || leaving.attachments.length > 0) drafts.current.set(draftOwner.current, leaving);
+    else drafts.current.delete(draftOwner.current);
+    const incoming = incomingDraft.current;
+    incomingDraft.current = null;
+    const next = incoming && incoming.id === activeId ? incoming.draft : drafts.current.get(activeId);
+    drafts.current.delete(activeId);
+    draftOwner.current = activeId;
+    setDraft(next?.text ?? "");
+    setAttachments(next?.attachments ?? []);
+  }, [activeId]);
   // La risposta che si legge mentre arriva: il testo ricevuto finora e le
   // chiamate al nucleo, una dopo l'altra (una vecchia non deve superare quella finale).
   const reading = useRef<{ key: string; text: string; timer: number | null; chain: Promise<void> } | null>(null);
@@ -508,8 +539,18 @@ export function ChatArea({
         id = (await api.forkConversation(activeId, upTo, title)).id;
       }
       await refreshConversations();
+      // Da un tuo messaggio: testo e allegati (immagini comprese) tornano
+      // nella casella della chat nuova, da rivedere e inviare.
+      if (message.role === "user") {
+        incomingDraft.current = {
+          id,
+          draft: {
+            text: message.content,
+            attachments: message.attachments.map((a, index) => storedAttachmentRef(message.id, index, a.name)),
+          },
+        };
+      }
       setActiveId(id);
-      if (message.role === "user") setDraft(message.content);
     } catch (e) {
       setError(String(e));
     }
@@ -517,6 +558,16 @@ export function ChatArea({
 
   const removeConversation = async (id: number) => {
     await api.deleteConversation(id);
+    // La sua bozza se ne va con lei.
+    const dropped = id === activeId ? attachmentsRef.current : (drafts.current.get(id)?.attachments ?? []);
+    drafts.current.delete(id);
+    if (id === activeId) {
+      attachmentsRef.current = [];
+      draftRef.current = "";
+      setDraft("");
+      setAttachments([]);
+    }
+    releaseAudio(dropped);
     const list = await refreshConversations();
     if (id === activeId) setActiveId(list[0]?.id ?? null);
   };
@@ -555,7 +606,7 @@ export function ChatArea({
   /** Invia il messaggio della casella, o `spokenText` se è stato appena detto a voce. */
   const send = async (spokenText?: string) => {
     const text = (spokenText ?? draft).trim();
-    if (!text || generating || !preset || !canSend || audio.pending || audio.failed) {
+    if (!text || generating || !preset || !canSend || audio.pendingFor(attachments) || audio.failedFor(attachments)) {
       if (spokenText) setDraft(spokenText);
       return;
     }
@@ -815,7 +866,7 @@ export function ChatArea({
         </div>
         {toolSettings && (
           <ToolsBar
-            key={visit}
+            key={`tools-${visit}`}
             settings={toolSettings}
             folderCount={folderCount}
             disabled={generating}
@@ -974,9 +1025,9 @@ export function ChatArea({
                 <span
                   key={path}
                   className={audioFile && job?.phase !== "done" ? "attachment audio-pending" : "attachment"}
-                  title={job?.error ? tc(job.error) : path}
+                  title={job?.error ? tc(job.error) : path.startsWith("allegato:") ? attachmentName(path) : path}
                 >
-                  {baseName(path)}
+                  {attachmentName(path)}
                   {audioFile && <span className={failed ? "error" : "dim"}> · {audioLabel(job)}</span>}
                   {job?.retryOnCpu && (
                     <button className="btn-link" onClick={() => audio.retryOnCpu(path)}>
@@ -985,7 +1036,7 @@ export function ChatArea({
                   )}
                   <button
                     className="conversation-delete"
-                    aria-label={t("Togli {name}", { name: baseName(path) })}
+                    aria-label={t("Togli {name}", { name: attachmentName(path) })}
                     onClick={() => removeAttachment(path)}
                   >
                     ×
@@ -996,7 +1047,7 @@ export function ChatArea({
           </div>
         )}
         <PromptMenu
-          key={visit}
+          key={`prompts-${visit}`}
           ref={promptMenu}
           conversationId={activeId}
           servers={toolSettings?.mcpServers ?? []}
@@ -1058,8 +1109,8 @@ export function ChatArea({
           ) : (
             <button
               className="btn primary"
-              disabled={!canSend || !preset || !draft.trim() || audio.pending || audio.failed}
-              title={audio.pending ? t("Aspetta che finisca la trascrizione dell'audio allegato") : undefined}
+              disabled={!canSend || !preset || !draft.trim() || audio.pendingFor(attachments) || audio.failedFor(attachments)}
+              title={audio.pendingFor(attachments) ? t("Aspetta che finisca la trascrizione dell'audio allegato") : undefined}
               onClick={() => send()}
             >
               {t("Invia")}

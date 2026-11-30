@@ -453,6 +453,13 @@ describe("audio allegato in chat", () => {
     expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Messaggio"]')!.value).toBe("Riassumi");
     expect(calls("dismiss_transcription")).toHaveLength(0);
     expect(calls("start_transcription")).toHaveLength(1);
+    // La barra degli strumenti resta una sola anche dopo più ritorni.
+    for (let i = 0; i < 3; i++) {
+      await act(async () => root.render(chat(false)));
+      await act(async () => root.render(chat(true)));
+      await settle();
+    }
+    expect(container.querySelectorAll(".tools-bar")).toHaveLength(1);
   });
 
   it("chiudendo la chat la trascrizione dell'allegato si ferma", async () => {

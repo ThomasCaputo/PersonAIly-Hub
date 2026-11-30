@@ -908,6 +908,20 @@ impl Store {
             .ok_or_else(|| Error::msg("Messaggio non trovato: forse è stato eliminato."))
     }
 
+    /// Un allegato salvato con un messaggio, con il suo contenuto.
+    pub fn message_attachment(&self, id: i64, index: usize) -> Result<Attachment> {
+        let message = self.message(id).map_err(|_| {
+            Error::msg("L'allegato non c'è più: forse il messaggio è stato eliminato.")
+        })?;
+        message
+            .attachment_data
+            .into_iter()
+            .nth(index)
+            .ok_or_else(|| {
+                Error::msg("L'allegato non c'è più: forse il messaggio è stato eliminato.")
+            })
+    }
+
     /// Mette da parte un messaggio e tutti quelli che lo seguono nel ramo che
     /// si vede: restano un ramo da riaprire. Il prossimo messaggio diventa
     /// un'altra versione di `id`.
@@ -1849,6 +1863,13 @@ mod tests {
         assert!(shown[1].attachments.is_empty());
         let full = store.messages(conv.id).unwrap();
         assert_eq!(full[0].attachment_data[0].data.len(), 4000);
+
+        // Un ramo dal messaggio riprende l'allegato salvato, con il contenuto.
+        let again = store.message_attachment(full[0].id, 0).unwrap();
+        assert_eq!(again.name, "foto.png");
+        assert_eq!(again.data.len(), 4000);
+        assert!(store.message_attachment(full[0].id, 1).is_err());
+        assert!(store.message_attachment(full[1].id + 100, 0).is_err());
     }
 
     #[test]

@@ -35,6 +35,7 @@ vi.mock("@tauri-apps/api/webview", () => ({
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn(), save: vi.fn() }));
 
 const { ChatArea } = await import("./areas/ChatArea");
+const dialog = await import("@tauri-apps/plugin-dialog");
 const { ModelsArea } = await import("./areas/ModelsArea");
 const { AgentsArea } = await import("./areas/AgentsArea");
 const { FallbackSection } = await import("./components/FallbackSection");
@@ -285,6 +286,87 @@ describe("chat", () => {
     await click(button("Nuova conversazione"));
     expect(prompt().value).toBe("");
     expect(calls("set_conversation_model").at(-1)?.args).toEqual({ conversationId: 3, model: { kind: "local" } });
+  });
+
+  it("testo e allegati non inviati restano nella loro conversazione", async () => {
+    Object.assign(backend.handlers, {
+      list_conversations: () => [
+        { id: 1, title: "Gatto", createdAt: "", updatedAt: "" },
+        { id: 2, title: "Seria", createdAt: "", updatedAt: "" },
+      ],
+      get_messages: () => [],
+      conversation_tools: () => TOOLS,
+      tool_defaults: () => TOOLS,
+      conversation_setup: () => ({ model: null, systemPrompt: "" }),
+    });
+    vi.mocked(dialog.open).mockResolvedValue(["C:\\doc\\appunti.txt"] as never);
+    await render(
+      <ChatArea
+        status={STATUS as never}
+        providers={[]}
+        activeModel={{ kind: "local" }}
+        onModelChange={() => {}}
+        preset={PRESET as never}
+        onPresetChange={() => {}}
+        onOpenModels={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    const box = () => container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Messaggio"]')!;
+    await type(box(), "Bozza del gatto");
+    await click(container.querySelector<HTMLButtonElement>('button[aria-label="Allega file"]')!);
+    expect(text()).toContain("appunti.txt");
+
+    await click(button("Seria"));
+    expect(box().value).toBe("");
+    expect(text()).not.toContain("appunti.txt");
+
+    await click(button("Gatto"));
+    expect(box().value).toBe("Bozza del gatto");
+    expect(text()).toContain("appunti.txt");
+  });
+
+  it("un ramo da un tuo messaggio riporta nella casella anche le sue immagini", async () => {
+    const photo = message(1, "user", "Cosa c'è in questa foto?", {
+      id: 500,
+      attachments: [{ name: "foto.png", kind: "image" }],
+    });
+    Object.assign(backend.handlers, {
+      list_conversations: () => [{ id: 1, title: "Foto", createdAt: "", updatedAt: "" }],
+      get_messages: ({ conversationId }: Record<string, unknown>) =>
+        Number(conversationId) === 1 ? [photo, message(1, "assistant", "Un gatto.", { parentId: 500 })] : [],
+      conversation_tools: () => TOOLS,
+      tool_defaults: () => TOOLS,
+      conversation_setup: () => ({ model: null, systemPrompt: "" }),
+      create_conversation: () => ({ id: 7, title: "Foto (ramo)", createdAt: "", updatedAt: "" }),
+      send_message: () => ({
+        conversation: { id: 7, title: "Foto (ramo)", createdAt: "", updatedAt: "" },
+        assistantMessage: null,
+        stats: { promptTokens: 1, completionTokens: 1, tokensPerSecond: 1, cacheReadTokens: null, cacheWriteTokens: null },
+        cancelled: false,
+        notice: null,
+      }),
+    });
+    await render(
+      <ChatArea
+        status={STATUS as never}
+        providers={[]}
+        activeModel={{ kind: "local" }}
+        onModelChange={() => {}}
+        preset={PRESET as never}
+        onPresetChange={() => {}}
+        onOpenModels={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    const branch = container.querySelector<HTMLButtonElement>('button[aria-label="Ramifica in una nuova chat"]')!;
+    await click(branch);
+    const box = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Messaggio"]')!;
+    expect(box.value).toBe("Cosa c'è in questa foto?");
+    expect(container.querySelector(".composer-attachments")?.textContent).toContain("foto.png");
+
+    await click(button("Invia"));
+    expect(calls("send_message")[0].args).toMatchObject({ attachments: ["allegato:500:0:foto.png"] });
   });
 });
 
