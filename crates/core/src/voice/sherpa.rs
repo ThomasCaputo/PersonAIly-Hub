@@ -3,6 +3,9 @@
 //! la voce resta caricata tra una frase e l'altra: con l'eseguibile, ogni
 //! frase ricaricherebbe il modello.
 //!
+//! La stessa libreria riconosce anche il parlato: la dettatura della corsia
+//! della voce (ADR 0035) tiene Parakeet caricato con il riconoscitore offline.
+//!
 //! Le strutture qui sotto ricalcano `sherpa-onnx/c-api/c-api.h` della
 //! versione [`SHERPA_ONNX_VERSION`]: cambiando versione vanno ricontrollate.
 
@@ -133,11 +136,193 @@ struct GeneratedAudio {
     sample_rate: i32,
 }
 
+// ── Riconoscimento del parlato (riconoscitore offline) ──────────────────
+
+#[repr(C)]
+struct FeatureConfig {
+    sample_rate: i32,
+    feature_dim: i32,
+}
+
+#[repr(C)]
+struct TwoPaths {
+    encoder: *const c_char,
+    decoder: *const c_char,
+}
+
+#[repr(C)]
+struct OnePath {
+    model: *const c_char,
+}
+
+#[repr(C)]
+struct TransducerConfig {
+    encoder: *const c_char,
+    decoder: *const c_char,
+    joiner: *const c_char,
+}
+
+#[repr(C)]
+struct AsrWhisperConfig {
+    encoder: *const c_char,
+    decoder: *const c_char,
+    language: *const c_char,
+    task: *const c_char,
+    tail_paddings: i32,
+    enable_token_timestamps: i32,
+    enable_segment_timestamps: i32,
+}
+
+#[repr(C)]
+struct SenseVoiceConfig {
+    model: *const c_char,
+    language: *const c_char,
+    use_itn: i32,
+}
+
+#[repr(C)]
+struct MoonshineConfig {
+    preprocessor: *const c_char,
+    encoder: *const c_char,
+    uncached_decoder: *const c_char,
+    cached_decoder: *const c_char,
+    merged_decoder: *const c_char,
+}
+
+#[repr(C)]
+struct CanaryConfig {
+    encoder: *const c_char,
+    decoder: *const c_char,
+    src_lang: *const c_char,
+    tgt_lang: *const c_char,
+    use_pnc: i32,
+}
+
+#[repr(C)]
+struct FunAsrNanoConfig {
+    encoder_adaptor: *const c_char,
+    llm: *const c_char,
+    embedding: *const c_char,
+    tokenizer: *const c_char,
+    system_prompt: *const c_char,
+    user_prompt: *const c_char,
+    max_new_tokens: i32,
+    temperature: c_float,
+    top_p: c_float,
+    seed: i32,
+    language: *const c_char,
+    itn: i32,
+    hotwords: *const c_char,
+}
+
+#[repr(C)]
+struct Qwen3AsrConfig {
+    conv_frontend: *const c_char,
+    encoder: *const c_char,
+    decoder: *const c_char,
+    tokenizer: *const c_char,
+    max_total_len: i32,
+    max_new_tokens: i32,
+    temperature: c_float,
+    top_p: c_float,
+    seed: i32,
+    hotwords: *const c_char,
+}
+
+#[repr(C)]
+struct CohereTranscribeConfig {
+    encoder: *const c_char,
+    decoder: *const c_char,
+    language: *const c_char,
+    use_punct: i32,
+    use_itn: i32,
+}
+
+#[repr(C)]
+struct OfflineModelConfig {
+    transducer: TransducerConfig,
+    paraformer: OnePath,
+    nemo_ctc: OnePath,
+    whisper: AsrWhisperConfig,
+    tdnn: OnePath,
+    tokens: *const c_char,
+    num_threads: i32,
+    debug: i32,
+    provider: *const c_char,
+    model_type: *const c_char,
+    modeling_unit: *const c_char,
+    bpe_vocab: *const c_char,
+    telespeech_ctc: *const c_char,
+    sense_voice: SenseVoiceConfig,
+    moonshine: MoonshineConfig,
+    fire_red_asr: TwoPaths,
+    dolphin: OnePath,
+    zipformer_ctc: OnePath,
+    canary: CanaryConfig,
+    wenet_ctc: OnePath,
+    omnilingual: OnePath,
+    medasr: OnePath,
+    funasr_nano: FunAsrNanoConfig,
+    fire_red_asr_ctc: OnePath,
+    qwen3_asr: Qwen3AsrConfig,
+    cohere_transcribe: CohereTranscribeConfig,
+}
+
+#[repr(C)]
+struct OfflineLmConfig {
+    model: *const c_char,
+    scale: c_float,
+}
+
+#[repr(C)]
+struct HomophoneReplacerConfig {
+    dict_dir: *const c_char,
+    lexicon: *const c_char,
+    rule_fsts: *const c_char,
+}
+
+#[repr(C)]
+struct CtcFstDecoderConfig {
+    graph: *const c_char,
+    max_active: i32,
+}
+
+#[repr(C)]
+struct RecognizerConfig {
+    feat_config: FeatureConfig,
+    model_config: OfflineModelConfig,
+    lm_config: OfflineLmConfig,
+    decoding_method: *const c_char,
+    max_active_paths: i32,
+    hotwords_file: *const c_char,
+    hotwords_score: c_float,
+    rule_fsts: *const c_char,
+    rule_fars: *const c_char,
+    blank_penalty: c_float,
+    hr: HomophoneReplacerConfig,
+    ctc_fst_decoder_config: CtcFstDecoderConfig,
+}
+
+/// Solo il primo campo del risultato: il resto non si legge, e la struttura
+/// la crea e la libera la libreria.
+#[repr(C)]
+struct RecognizerResult {
+    text: *const c_char,
+}
+
 type CreateFn = unsafe extern "C" fn(*const TtsConfig) -> *const c_void;
 type DestroyFn = unsafe extern "C" fn(*const c_void);
 type GenerateFn =
     unsafe extern "C" fn(*const c_void, *const c_char, i32, c_float) -> *const GeneratedAudio;
 type DestroyAudioFn = unsafe extern "C" fn(*const GeneratedAudio);
+type CreateRecognizerFn = unsafe extern "C" fn(*const RecognizerConfig) -> *const c_void;
+type DestroyRecognizerFn = unsafe extern "C" fn(*const c_void);
+type CreateStreamFn = unsafe extern "C" fn(*const c_void) -> *const c_void;
+type DestroyStreamFn = unsafe extern "C" fn(*const c_void);
+type AcceptWaveformFn = unsafe extern "C" fn(*const c_void, i32, *const c_float, i32);
+type DecodeFn = unsafe extern "C" fn(*const c_void, *const c_void);
+type GetResultFn = unsafe extern "C" fn(*const c_void) -> *const RecognizerResult;
+type DestroyResultFn = unsafe extern "C" fn(*const RecognizerResult);
 
 /// La libreria caricata.
 pub struct Library {
@@ -145,6 +330,14 @@ pub struct Library {
     destroy: DestroyFn,
     generate: GenerateFn,
     destroy_audio: DestroyAudioFn,
+    create_recognizer: CreateRecognizerFn,
+    destroy_recognizer: DestroyRecognizerFn,
+    create_stream: CreateStreamFn,
+    destroy_stream: DestroyStreamFn,
+    accept_waveform: AcceptWaveformFn,
+    decode: DecodeFn,
+    get_result: GetResultFn,
+    destroy_result: DestroyResultFn,
     // Resta caricata finché servono i puntatori qui sopra.
     _lib: libloading::Library,
 }
@@ -184,6 +377,30 @@ impl Library {
                     .map_err(failed)?,
                 destroy_audio: *lib
                     .get::<DestroyAudioFn>(b"SherpaOnnxDestroyOfflineTtsGeneratedAudio\0")
+                    .map_err(failed)?,
+                create_recognizer: *lib
+                    .get::<CreateRecognizerFn>(b"SherpaOnnxCreateOfflineRecognizer\0")
+                    .map_err(failed)?,
+                destroy_recognizer: *lib
+                    .get::<DestroyRecognizerFn>(b"SherpaOnnxDestroyOfflineRecognizer\0")
+                    .map_err(failed)?,
+                create_stream: *lib
+                    .get::<CreateStreamFn>(b"SherpaOnnxCreateOfflineStream\0")
+                    .map_err(failed)?,
+                destroy_stream: *lib
+                    .get::<DestroyStreamFn>(b"SherpaOnnxDestroyOfflineStream\0")
+                    .map_err(failed)?,
+                accept_waveform: *lib
+                    .get::<AcceptWaveformFn>(b"SherpaOnnxAcceptWaveformOffline\0")
+                    .map_err(failed)?,
+                decode: *lib
+                    .get::<DecodeFn>(b"SherpaOnnxDecodeOfflineStream\0")
+                    .map_err(failed)?,
+                get_result: *lib
+                    .get::<GetResultFn>(b"SherpaOnnxGetOfflineStreamResult\0")
+                    .map_err(failed)?,
+                destroy_result: *lib
+                    .get::<DestroyResultFn>(b"SherpaOnnxDestroyOfflineRecognizerResult\0")
                     .map_err(failed)?,
                 _lib: lib,
             })
@@ -301,9 +518,173 @@ impl Drop for Voice {
     }
 }
 
+/// I file del modello della dettatura (Parakeet TDT con sherpa-onnx):
+/// encoder, decoder, joiner e i simboli.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsrFiles {
+    pub encoder: PathBuf,
+    pub decoder: PathBuf,
+    pub joiner: PathBuf,
+    pub tokens: PathBuf,
+}
+
+impl AsrFiles {
+    /// Cerca i file nella cartella del modello scaricato (l'archivio ha una
+    /// cartella in più, con il nome del modello).
+    pub fn find(dir: &Path) -> Option<Self> {
+        let inner = std::fs::read_dir(dir)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.is_dir())
+            .unwrap_or_else(|| dir.to_path_buf());
+        let files: Vec<PathBuf> = std::fs::read_dir(&inner)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let onnx = |prefix: &str| {
+            files
+                .iter()
+                .find(|p| {
+                    p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with(prefix) && n.ends_with(".onnx"))
+                })
+                .cloned()
+        };
+        let tokens = inner.join("tokens.txt");
+        Some(Self {
+            encoder: onnx("encoder")?,
+            decoder: onnx("decoder")?,
+            joiner: onnx("joiner")?,
+            tokens: tokens.is_file().then_some(tokens)?,
+        })
+    }
+}
+
+/// Un riconoscitore caricato: il modello resta in memoria tra una frase e
+/// l'altra.
+pub struct Recognizer {
+    lib: Arc<Library>,
+    ptr: *const c_void,
+    pub files: AsrFiles,
+}
+
+// SAFETY: l'oggetto della libreria non è legato a un thread; lo si usa da un
+// thread alla volta (sta dietro un `Mutex`).
+unsafe impl Send for Recognizer {}
+
+impl Recognizer {
+    pub fn load(lib: Arc<Library>, files: AsrFiles, threads: i32) -> Result<Self> {
+        let encoder = c_path(&files.encoder)?;
+        let decoder = c_path(&files.decoder)?;
+        let joiner = c_path(&files.joiner)?;
+        let tokens = c_path(&files.tokens)?;
+        let provider = CString::new("cpu").expect("senza zeri");
+        let method = CString::new("greedy_search").expect("senza zeri");
+        // SAFETY: strutture C di puntatori e numeri: tutta a zero vuol dire
+        // "non impostato" (frequenza e dimensioni le legge dal modello), come
+        // nell'esempio `nemo-parakeet-c-api.c` della stessa versione.
+        let mut config: RecognizerConfig = unsafe { std::mem::zeroed() };
+        config.model_config.transducer.encoder = encoder.as_ptr();
+        config.model_config.transducer.decoder = decoder.as_ptr();
+        config.model_config.transducer.joiner = joiner.as_ptr();
+        config.model_config.tokens = tokens.as_ptr();
+        config.model_config.num_threads = threads;
+        config.model_config.provider = provider.as_ptr();
+        config.decoding_method = method.as_ptr();
+        // SAFETY: le stringhe vivono fino alla fine della chiamata, che le copia.
+        let ptr = unsafe { (lib.create_recognizer)(&config) };
+        if ptr.is_null() {
+            return Err(Error::msg(
+                "Il modello della dettatura non si carica: prova a scaricarlo di nuovo.",
+            ));
+        }
+        Ok(Self { lib, ptr, files })
+    }
+
+    /// Il testo di un audio mono a 16 kHz.
+    pub fn transcribe(&self, samples: &[f32]) -> Result<String> {
+        let n =
+            i32::try_from(samples.len()).map_err(|_| Error::msg("registrazione troppo lunga"))?;
+        // SAFETY: `ptr` è valido finché esiste `self`; il flusso e il risultato
+        // si liberano qui con le funzioni della libreria, una volta sola.
+        unsafe {
+            let stream = (self.lib.create_stream)(self.ptr);
+            if stream.is_null() {
+                return Err(Error::msg("La dettatura non è riuscita a partire."));
+            }
+            (self.lib.accept_waveform)(
+                stream,
+                crate::audio::SAMPLE_RATE as i32,
+                samples.as_ptr(),
+                n,
+            );
+            (self.lib.decode)(self.ptr, stream);
+            let result = (self.lib.get_result)(stream);
+            let text = if result.is_null() || (*result).text.is_null() {
+                String::new()
+            } else {
+                std::ffi::CStr::from_ptr((*result).text)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            if !result.is_null() {
+                (self.lib.destroy_result)(result);
+            }
+            (self.lib.destroy_stream)(stream);
+            Ok(text.trim().to_string())
+        }
+    }
+}
+
+impl Drop for Recognizer {
+    fn drop(&mut self) {
+        // SAFETY: `ptr` viene da `create_recognizer` e si libera una volta sola.
+        unsafe { (self.lib.destroy_recognizer)(self.ptr) }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Dimensioni e posizioni misurate compilando `c-api.h` della v2.0.3 con
+    /// MSVC x64 il 30-11-2026: se le strutture in Rust non le ricalcano, la
+    /// libreria leggerebbe i campi nel posto sbagliato.
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn strutture_uguali_a_c_api_h() {
+        use std::mem::{offset_of, size_of};
+        assert_eq!(size_of::<RecognizerConfig>(), 624);
+        assert_eq!(size_of::<OfflineModelConfig>(), 504);
+        assert_eq!(offset_of!(RecognizerConfig, model_config), 8);
+        assert_eq!(offset_of!(OfflineModelConfig, tokens), 96);
+        assert_eq!(offset_of!(OfflineModelConfig, num_threads), 104);
+        assert_eq!(offset_of!(OfflineModelConfig, provider), 112);
+        assert_eq!(offset_of!(RecognizerConfig, decoding_method), 528);
+        assert_eq!(offset_of!(RecognizerConfig, hr), 584);
+        assert_eq!(size_of::<TtsConfig>(), 456);
+        assert_eq!(offset_of!(TtsConfig, max_num_sentences), 432);
+        assert_eq!(offset_of!(TtsConfig, silence_scale), 448);
+    }
+
+    #[test]
+    fn file_del_modello_della_dettatura_trovati() {
+        let dir = std::env::temp_dir().join(format!("voce-asr-{}", std::process::id()));
+        let inner = dir.join("sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8");
+        std::fs::create_dir_all(inner.join("test_wavs")).unwrap();
+        for name in ["encoder.int8.onnx", "decoder.int8.onnx", "joiner.int8.onnx"] {
+            std::fs::write(inner.join(name), b"x").unwrap();
+        }
+        assert_eq!(AsrFiles::find(&dir), None, "senza tokens.txt");
+        std::fs::write(inner.join("tokens.txt"), b"x").unwrap();
+        let files = AsrFiles::find(&dir).unwrap();
+        assert!(files.encoder.ends_with("encoder.int8.onnx"));
+        assert!(files.joiner.ends_with("joiner.int8.onnx"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn file_della_voce_trovati() {

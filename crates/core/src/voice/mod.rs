@@ -66,6 +66,21 @@ pub struct VoiceSettings {
     /// Il tasto da tenere premuto per parlare (come lo scrive il browser,
     /// con i modificatori: `F9`, `Ctrl+Space`); vuoto = nessuno.
     pub shortcut: String,
+    /// Con che cosa si trascrive la dettatura (ADR 0035).
+    pub dictation: DictationEngine,
+}
+
+/// Il motore della dettatura (ADR 0035).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DictationEngine {
+    /// Parakeet in memoria con sherpa-onnx, sul processore, se è scaricato e
+    /// la lingua è tra le sue; altrimenti come `Transcription`.
+    #[default]
+    Fast,
+    /// Il modello degli audio allegati in chat, dalla coda delle trascrizioni
+    /// (ADR 0032).
+    Transcription,
 }
 
 impl Default for VoiceSettings {
@@ -79,6 +94,7 @@ impl Default for VoiceSettings {
             auto_send: false,
             auto_read: true,
             shortcut: "F9".into(),
+            dictation: DictationEngine::Fast,
         }
     }
 }
@@ -188,6 +204,45 @@ pub const PIPER_VOICES: &[PiperVoice] = &[
 pub const PIPER_RELEASE_URL: &str =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models";
 
+/// Il modello della dettatura (ADR 0035): Parakeet TDT 0.6B v3 in int8 per
+/// sherpa-onnx, dalla release `asr-models` (dimensione e impronta lette
+/// dall'API di GitHub il 30-11-2026).
+pub const DICTATION_MODEL: EngineFile = EngineFile {
+    name: "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+    size: 487_211_443,
+    sha256: "1495e91b59d7fc53ddca91f3431758ec99f8fa253fdb0e1e851be0f72b14b0f9",
+};
+/// L'identificatore del modello tra i download della voce.
+pub const DICTATION_MODEL_ID: &str = "parakeet-tdt-0.6b-v3-int8";
+pub const DICTATION_RELEASE_URL: &str =
+    "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models";
+pub const DICTATION_LICENSE: &str = "CC BY 4.0";
+pub const DICTATION_LICENSE_URL: &str = "https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3";
+/// La dettatura si scarica dalla memoria dopo questo tempo senza usarla.
+pub const DICTATION_IDLE: Duration = Duration::from_secs(5 * 60);
+
+/// Cartella dei modelli della dettatura.
+pub fn dictation_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("models").join("voice-asr")
+}
+
+pub fn dictation_files(data_dir: &Path) -> Option<sherpa::AsrFiles> {
+    sherpa::AsrFiles::find(&dictation_dir(data_dir).join(DICTATION_MODEL_ID))
+}
+
+/// Il modello della dettatura, come lo mostra l'interfaccia.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DictationModelInfo {
+    pub id: &'static str,
+    pub size_bytes: u64,
+    pub license: &'static str,
+    pub license_url: &'static str,
+    pub installed: bool,
+    /// È caricato in memoria adesso.
+    pub loaded: bool,
+}
+
 pub fn piper_voice(id: &str) -> Option<&'static PiperVoice> {
     PIPER_VOICES.iter().find(|v| v.id == id)
 }
@@ -295,6 +350,7 @@ pub struct VoiceStatus {
     pub inputs: Vec<AudioDevice>,
     pub outputs: Vec<AudioDevice>,
     pub downloads: Vec<VoiceDownload>,
+    pub dictation_model: DictationModelInfo,
     /// Il microfono è acceso.
     pub recording: bool,
     /// La risposta che si sta leggendo.
@@ -354,6 +410,9 @@ pub(crate) struct VoiceState {
     pub session: Arc<Mutex<Option<Session>>>,
     pub downloads: Mutex<Vec<VoiceDownload>>,
     pub installing: tokio::sync::Mutex<()>,
+    /// Il modello della dettatura caricato, e quando lo si è usato l'ultima
+    /// volta (ADR 0035). Chi trascrive lo tiene bloccato.
+    pub recognizer: Arc<Mutex<Option<(sherpa::Recognizer, Instant)>>>,
 }
 
 impl Default for VoiceState {
@@ -368,6 +427,7 @@ impl Default for VoiceState {
             session: Arc::new(Mutex::new(None)),
             downloads: Mutex::new(Vec::new()),
             installing: tokio::sync::Mutex::new(()),
+            recognizer: Arc::new(Mutex::new(None)),
         }
     }
 }

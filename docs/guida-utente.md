@@ -342,9 +342,19 @@ In **Impostazioni → Voce** scegli:
 - **Invia subito dopo aver parlato** (spenta di base) e **Leggi da sola le risposte ai
   messaggi detti a voce** (accesa di base).
 
-La dettatura usa il modello scelto per gli audio allegati in chat, nella lingua della
-trascrizione, senza tradurre. Mentre si trascrive un file nella pagina Trascrizione la
-dettatura non è disponibile: torna quando il file è finito.
+**Dettatura** (Impostazioni → Voce): di base la dettatura usa **Parakeet in memoria**, un
+modello da scaricare una volta (circa 490 MB, insieme a sherpa-onnx se manca) che gira sul
+processore. Si carica mentre tieni premuto il microfono, resta in memoria mentre usi la voce
+e si chiude dopo 5 minuti senza dettature. Funziona anche mentre la pagina Trascrizione sta
+trascrivendo un file, e l'audio non passa dal disco. Riconosce da solo 25 lingue europee.
+
+Finché non lo scarichi, se scegli "Lo stesso degli audio allegati in chat" o se nella pagina
+Trascrizione hai fissato una lingua che Parakeet non conosce, la dettatura usa il modello
+degli audio allegati in chat, nella lingua della trascrizione, senza tradurre. In quel caso,
+mentre si trascrive un file, la dettatura non è disponibile finché il file non è finito.
+
+Gli audio allegati in chat passano davanti ai file in coda nella pagina Trascrizione: partono
+appena finisce il lavoro in corso.
 
 ## VS Code
 

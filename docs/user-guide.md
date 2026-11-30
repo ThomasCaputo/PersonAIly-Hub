@@ -333,9 +333,20 @@ In **Settings → Voice** you choose:
 - **Send right after speaking** (off by default) and **Read replies to spoken messages aloud
   automatically** (on by default).
 
-Dictation uses the model chosen for audio attached in the chat, in the transcription
-language, without translating. While a file is being transcribed on the Transcription page,
-dictation is not available until the file is done.
+**Dictation** (Settings → Voice): by default dictation uses **Parakeet in memory**, a model
+you download once (about 490 MB, together with sherpa-onnx if it is missing) that runs on
+the processor. It loads while you hold the microphone, stays in memory while you use the
+voice and closes after 5 minutes without dictation. It also works while the Transcription
+page is transcribing a file, and the audio never goes through the disk. It recognizes 25
+European languages by itself.
+
+Until you download it, if you choose "The same as audio attached in the chat", or if the
+Transcription page has a fixed language that Parakeet does not know, dictation uses the model
+of the audio attached in the chat, in the transcription language, without translating. In
+that case dictation is not available while a file is being transcribed.
+
+Audio attached in the chat goes ahead of the files queued on the Transcription page: it
+starts as soon as the current job finishes.
 
 ## VS Code
 

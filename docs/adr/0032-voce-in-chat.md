@@ -1,7 +1,8 @@
 # 0032 — Voce in chat: premi e parla, risposte lette ad alta voce
 
 **Stato:** accettata (28-11-2026), realizzata il 29-11-2026. Dipende dalla trascrizione
-dell'[ADR 0031](0031-trascrizione-audio.md). Gli esiti delle verifiche e i dettagli decisi
+dell'[ADR 0031](0031-trascrizione-audio.md). La corsia della voce dell'[ADR 0035](0035-corsia-della-voce.md)
+la separa dalla coda dei file. Gli esiti delle verifiche e i dettagli decisi
 durante la realizzazione sono in "Esito delle verifiche".
 
 ## Contesto
@@ -143,9 +144,19 @@ Dettagli decisi durante la realizzazione:
   della trascrizione e **senza tradurre**, anche se nella pagina Trascrizione la traduzione
   è accesa. Se il modello non entra nella VRAM libera, la dettatura va sul processore invece
   di fermarsi.
+- **Con Parakeet l'audio passa dal disco per un attimo** (verificato rileggendo il codice il
+  30-11-2026): `parakeet-cli` legge solo file, quindi la frase detta diventa un WAV in `tmp/`
+  della cartella dati, cancellato appena c'è il testo (o alla ripartenza, se l'app si chiude
+  di colpo). Con Whisper resta in memoria. Misurato su una frase di 5 s: circa 1,5 s sulla
+  GPU e 2 s sul processore, quasi tutto caricamento del modello, che `parakeet-cli` rifà a
+  ogni frase. Tenere Parakeet in memoria (per esempio con sherpa-onnx) toglierebbe sia il
+  file sia l'attesa: da decidere con un ADR.
 - Mentre si tiene premuto il pulsante l'app **prepara già Whisper** (avvia `whisper-server`
   se è spento), così la trascrizione parte appena si lascia.
 - Se si sta trascrivendo un file, la dettatura non aspetta l'intero file: lo dice e rinuncia.
+  Vale anche per un file arrivato mentre Whisper si preparava per la dettatura: prima la
+  dettatura si metteva in coda dietro di lui e aspettava tutto il file (corretto il
+  30-11-2026).
 - La scorciatoia di base è **F9**, da tenere premuta con la finestra dell'app in primo piano;
   in Impostazioni → Voce se ne sceglie un'altra (anche con Ctrl, Alt, Maiusc) o nessuna.
 - Un microfono negato da Windows si riconosce dall'errore di accesso o da una registrazione

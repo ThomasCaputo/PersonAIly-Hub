@@ -174,7 +174,12 @@ impl Core {
             let server_log = log::dir(&self.data_dir).join(name);
             if let Ok(bytes) = std::fs::read(&server_log) {
                 let text = String::from_utf8_lossy(&bytes);
-                let lines: Vec<&str> = text.lines().collect();
+                // Il testo trascritto non va nel rapporto, anche se un
+                // registro vecchio lo contiene ancora.
+                let lines: Vec<&str> = text
+                    .lines()
+                    .filter(|l| !whisper::is_transcript_line(l))
+                    .collect();
                 let start = lines.len().saturating_sub(40);
                 let _ = writeln!(out, "\n--- {name} (ultime righe) ---");
                 let _ = writeln!(out, "{}", lines[start..].join("\n"));

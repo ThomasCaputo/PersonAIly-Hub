@@ -167,6 +167,12 @@ con `Access-Control-Allow-Origin: *`, quindi qualunque programma o pagina web de
 potrebbe usarlo. L'app lo avvia con `--request-path /<segreto casuale>`: tutti gli
 indirizzi (anche `/load` e `/health`) rispondono `404` senza il segreto (provato).
 
+Scoperto rileggendo il codice il 30-11-2026: `whisper-server` stampa sulla sua uscita normale
+ogni segmento trascritto (`[00:00:00.000 --> …]  testo`), e l'app la scriveva in
+`whisper-server.log`, le cui ultime 40 righe vanno nella diagnostica. Ora l'uscita normale
+si butta e nel registro resta solo l'uscita degli errori (avvio, caricamento, errori); i
+registri vecchi si ripuliscono all'avvio e la diagnostica salta comunque quelle righe.
+
 Altri dettagli della realizzazione: il file si legge a pezzi in un thread a parte mentre
 il server lavora sul precedente (in memoria ci sono al più il pezzo che si legge, quello
 pronto e il WAV che si trascrive, circa 100 MB, anche per file di ore); i pezzi WAV vanno al server dalla memoria, senza file temporanei; un pezzo

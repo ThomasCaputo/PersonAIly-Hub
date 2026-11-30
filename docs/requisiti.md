@@ -58,7 +58,7 @@ Come in LM Studio: ogni modello ha un pannello di parametri facile da modificare
 | CH-8 | Modificare un proprio messaggio e rigenerare la risposta | S |
 | CH-9 | Esportazione della conversazione in Markdown | S |
 | CH-10 | Trascrizione in locale di file audio (m4a, mp3 e altri), come allegato in chat o salvata in un file (ADR 0031) | F |
-| CH-11 | Voce in chat: parlare con il microfono (premi e parla) e sentire le risposte lette ad alta voce, tutto in locale (ADR 0032) | F |
+| CH-11 | Voce in chat: parlare con il microfono (premi e parla) e sentire le risposte lette ad alta voce, tutto in locale (ADR 0032); la dettatura funziona anche mentre si trascrive un file (ADR 0035) | F |
 
 ## 5. Modalità agenti
 

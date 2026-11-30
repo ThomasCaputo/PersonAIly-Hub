@@ -1023,8 +1023,8 @@ export const EN: Record<string, string> = {
   "Voci di Windows": "Windows voices",
   "Voci Piper scaricate": "Downloaded Piper voices",
   "Altre voci di Windows": "Other Windows voices",
-  "Tieni premuto il microfono in chat (o la scorciatoia) e parla: Whisper trascrive sul PC e il testo arriva nella casella. L'audio non si salva.":
-    "Hold the microphone in the chat (or the shortcut) and speak: Whisper transcribes on the PC and the text lands in the message box. The audio is not saved.",
+  "Tieni premuto il microfono in chat (o la scorciatoia) e parla: il PC trascrive quello che dici e il testo arriva nella casella. L'audio non si conserva.":
+    "Hold the microphone in the chat (or the shortcut) and speak: the PC transcribes what you say and the text lands in the message box. The audio is not kept.",
   "Velocità della lettura": "Reading speed",
   "Microfono": "Microphone",
   "Quello predefinito di Windows": "The Windows default",
@@ -1052,4 +1052,14 @@ export const EN: Record<string, string> = {
   "Leggi la licenza": "Read the license",
   "Accetta e scarica ({size})": "Accept and download ({size})",
   "Le voci Piper non sono ancora disponibili su questo sistema.": "Piper voices are not available on this system yet.",
+  "Dettatura": "Dictation",
+  "Parakeet in memoria trascrive quello che dici sul processore, senza aspettare i file che si stanno trascrivendo e senza passare dal disco. Riconosce da solo 25 lingue europee, italiano e inglese compresi.":
+    "Parakeet in memory transcribes what you say on the processor, without waiting for the files being transcribed and without going through the disk. It recognizes 25 European languages by itself, Italian and English included.",
+  "Modello della dettatura": "Dictation model",
+  "Parakeet in memoria (consigliato)": "Parakeet in memory (recommended)",
+  "Lo stesso degli audio allegati in chat (pagina Trascrizione)": "The same as audio attached in the chat (Transcription page)",
+  "Finché non lo scarichi, la dettatura usa il modello degli audio allegati in chat.":
+    "Until you download it, dictation uses the model of the audio attached in the chat.",
+  "in memoria": "in memory",
+  "Il modello {name} è distribuito con la licenza {license}.": "The model {name} is distributed under the {license} license.",
 };

@@ -21,6 +21,10 @@ pub(crate) const WHISPER_LOG: &str = "whisper-server.log";
 const MAX_FINISHED_JOBS: usize = 50;
 /// L'errore di un modello che non entra nella VRAM: l'interfaccia offre la CPU.
 pub(crate) const NOTICE_NO_VRAM: &str = "Il modello di trascrizione non entra nella VRAM libera";
+/// La cartella dei file temporanei nella cartella dati.
+const TMP_DIR: &str = "tmp";
+/// L'inizio del nome dei pezzi WAV dati a `parakeet-cli`.
+const PARAKEET_TMP_PREFIX: &str = "parakeet-";
 
 impl Core {
     // ── Impostazioni ────────────────────────────────────────────────────
@@ -269,6 +273,26 @@ impl Core {
             && let Some(running) = server.take()
         {
             running.stop().await;
+        }
+    }
+
+    /// Cancella i pezzi WAV di Parakeet rimasti sul disco: di solito si
+    /// cancellano appena finiti, ma restano se l'app si chiude di colpo a metà
+    /// pezzo. Si guarda solo con la coda libera, cioè quando nessun pezzo è al
+    /// lavoro (dalla manutenzione, che gira anche appena l'app parte).
+    pub(crate) fn clean_transcription_tmp(&self) {
+        let Ok(_turn) = self.transcription.queue.try_lock() else {
+            return;
+        };
+        let Ok(entries) = std::fs::read_dir(self.data_dir.join(TMP_DIR)) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if name.starts_with(PARAKEET_TMP_PREFIX) && name.ends_with(".wav") {
+                let _ = std::fs::remove_file(entry.path());
+            }
         }
     }
 
@@ -690,9 +714,20 @@ impl Core {
     /// thread a parte e li trascrive uno alla volta (il pezzo seguente si
     /// prepara mentre il server lavora sul precedente).
     async fn run_transcription(&self, id: u64, cancel: Arc<Cancel>) -> Result<()> {
-        let _turn = tokio::select! {
-            turn = self.transcription.queue.lock() => turn,
-            _ = cancel.cancelled() => return Ok(()),
+        // Gli audio allegati in chat passano davanti ai file della pagina
+        // Trascrizione, perché bloccano l'invio (ADR 0035): un file che trova
+        // un allegato in attesa gli lascia il turno e si rimette in coda. Chi
+        // si rimette in coda torna dietro gli altri nello stesso ordine.
+        let _turn = loop {
+            let turn = tokio::select! {
+                turn = self.transcription.queue.lock() => turn,
+                _ = cancel.cancelled() => return Ok(()),
+            };
+            if !self.attachment_waiting(id) {
+                break turn;
+            }
+            drop(turn);
+            tokio::task::yield_now().await;
         };
         let (path, force_cpu, attachment) = {
             let jobs = self
@@ -787,6 +822,21 @@ impl Core {
             });
         }
         Ok(())
+    }
+
+    /// `true` se il lavoro `id` è un file della pagina Trascrizione e un audio
+    /// allegato in chat aspetta il suo turno.
+    fn attachment_waiting(&self, id: u64) -> bool {
+        let jobs = self
+            .transcription
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let is_file = jobs.iter().any(|j| j.info.id == id && !j.info.attachment);
+        is_file
+            && jobs.iter().any(|j| {
+                j.info.attachment && j.info.phase == JobPhase::Queued && !j.cancel.is_cancelled()
+            })
     }
 
     /// Trascrive un pezzo e, se va storto, non butta il lavoro fatto fin lì:
@@ -935,9 +985,9 @@ impl Core {
         wav: Vec<u8>,
         cancel: &Cancel,
     ) -> Result<Option<whisper::Inference>> {
-        let dir = self.data_dir.join("tmp");
+        let dir = self.data_dir.join(TMP_DIR);
         std::fs::create_dir_all(&dir)?;
-        let file = dir.join("parakeet-pezzo.wav");
+        let file = dir.join(format!("{PARAKEET_TMP_PREFIX}pezzo.wav"));
         {
             let file = file.clone();
             tokio::task::spawn_blocking(move || std::fs::write(file, wav))
@@ -1164,6 +1214,56 @@ fn whisper_models(data_dir: &Path, extra: &[String]) -> Vec<WhisperModelInfo> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gli_allegati_in_chat_passano_davanti_ai_file() {
+        let dir = std::env::temp_dir().join(format!("trascrizione-turni-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Core::new(&dir).unwrap();
+        let job = |id: u64, attachment: bool, phase: JobPhase| Job {
+            info: JobInfo {
+                id,
+                path: String::new(),
+                file_name: String::new(),
+                phase,
+                done_secs: 0.0,
+                total_secs: None,
+                chunk: 0,
+                chunks: None,
+                gpu: None,
+                language: None,
+                model_name: None,
+                chars: 0,
+                error: None,
+                retry_on_cpu: false,
+                attachment,
+            },
+            force_cpu: false,
+            segments: Vec::new(),
+            cancel: Arc::new(Cancel::default()),
+            started: None,
+        };
+        {
+            let mut jobs = core.transcription.jobs.lock().unwrap();
+            jobs.push(job(1, false, JobPhase::Queued));
+            jobs.push(job(2, false, JobPhase::Queued));
+        }
+        // Solo file: nessuno lascia il turno.
+        assert!(!core.attachment_waiting(1));
+        core.transcription
+            .jobs
+            .lock()
+            .unwrap()
+            .push(job(3, true, JobPhase::Queued));
+        // Un allegato in attesa: i file gli lasciano il turno, lui no.
+        assert!(core.attachment_waiting(1) && core.attachment_waiting(2));
+        assert!(!core.attachment_waiting(3));
+        // Fermato, non conta più.
+        core.cancel_transcription(3);
+        assert!(!core.attachment_waiting(1));
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn un_modello_per_uso() {

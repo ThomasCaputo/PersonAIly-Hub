@@ -2,7 +2,8 @@
 
 **Stato:** accettata e realizzata (29-11-2026). Estende la trascrizione
 dell'[ADR 0031](0031-trascrizione-audio.md). Le verifiche e le misure sono in "Esito delle
-verifiche"; da lì viene il modello proposto di base, Parakeet.
+verifiche"; da lì viene il modello proposto di base, Parakeet. L'uso Voce e l'ordine della coda sono
+precisati dall'[ADR 0035](0035-corsia-della-voce.md).
 
 ## Contesto
 
@@ -123,6 +124,8 @@ italiano sintetizzato con la voce Elsa di Windows: 3 min 44 s, poi lo stesso con
    segmenti dei sottotitoli dalle parole: si va a capo alla fine di una frase, dopo una
    pausa di più di un secondo o dopo 8 secondi. Legge **solo file**, non da stdin: il pezzo
    WAV va in `tmp/` nella cartella dati e si cancella appena finito, anche se si ferma.
+   Se l'app si chiude di colpo a metà pezzo, il file lo cancella la manutenzione appena
+   l'app riparte, con la coda libera (aggiunto il 30-11-2026).
    Un pezzo da 10 minuti va bene (provato con 11 min 12 s, testo completo).
 3. **Velocità** (11 min 12 s di audio): Parakeet q8_0 in **60 s sul processore** e in
    **12 s sulla GPU**; turbo-q5_0 in 34 s sulla GPU (con il VAD) e sul processore a circa
@@ -143,7 +146,9 @@ al nono pezzo su 11): `parakeet-cli` si è chiuso con "CUDA error: device not re
 prendeva memoria sulla GPU, e il lavoro è andato perso tutto. Non si ripete a comando
 (25 lanci di fila senza errori). Ora un pezzo non riuscito si riprova una volta dopo
 2 secondi e, se lavorava sulla GPU e fallisce ancora, si rifà sul processore; il pezzo dopo
-torna sulla GPU. Vale anche per Whisper.
+torna sulla GPU. Vale anche per Whisper. Dal 30-11-2026 `parakeet-cli` ha anche un tempo
+massimo di 30 minuti per pezzo (10 minuti di audio richiedono circa un minuto sul
+processore): se si blocca, il pezzo si riprova come per un errore, invece di fermare la coda.
 
 **Registrazioni di conferenze** (prova dell'utente del 29-11-2026: due file AAC di quasi due
 ore, microfoni lontani e sala con eco). Su 4 minuti dello stesso file Parakeet dà un testo

@@ -688,6 +688,22 @@ export type VoiceSettings = {
   autoRead: boolean;
   /** Il tasto da tenere premuto per parlare (`F9`, `Ctrl+Space`); vuoto = nessuno. */
   shortcut: string;
+  /**
+   * Con che cosa si trascrive la dettatura (ADR 0035): `fast` = Parakeet in
+   * memoria se è scaricato, `transcription` = il modello degli audio in chat.
+   */
+  dictation: "fast" | "transcription";
+};
+
+/** Il modello della dettatura (Parakeet con sherpa-onnx, ADR 0035). */
+export type DictationModelInfo = {
+  id: string;
+  sizeBytes: number;
+  license: string;
+  licenseUrl: string;
+  installed: boolean;
+  /** È caricato in memoria adesso. */
+  loaded: boolean;
 };
 
 export type SystemVoice = { id: string; name: string; language: string; female: boolean };
@@ -727,6 +743,7 @@ export type VoiceStatus = {
   inputs: AudioDevice[];
   outputs: AudioDevice[];
   downloads: VoiceDownload[];
+  dictationModel: DictationModelInfo;
   recording: boolean;
   speaking: string | null;
 };

@@ -8,8 +8,9 @@ use crate::transcription::Cancel;
 use crate::voice::devices::{self, NOTICE_MIC_DENIED, Recorder};
 use crate::voice::speech_text::{self, SpeechLanguage};
 use crate::voice::{
-    self, PIPER_VOICES, PiperVoiceInfo, Session, SynthJob, SynthVoice, VoiceDownload, VoiceEngine,
-    VoiceEvent, VoiceRef, VoiceSettings, VoiceStatus, lock, windows_tts,
+    self, DictationEngine, DictationModelInfo, PIPER_VOICES, PiperVoiceInfo, Session, SynthJob,
+    SynthVoice, VoiceDownload, VoiceEngine, VoiceEvent, VoiceRef, VoiceSettings, VoiceStatus, lock,
+    sherpa, windows_tts,
 };
 use crate::whisper::{self, InferenceOptions, WhisperServer};
 use crate::*;
@@ -98,12 +99,103 @@ impl Core {
             inputs,
             outputs,
             downloads: lock(&self.voice.downloads).clone(),
+            dictation_model: DictationModelInfo {
+                id: voice::DICTATION_MODEL_ID,
+                size_bytes: voice::DICTATION_MODEL.size,
+                license: voice::DICTATION_LICENSE,
+                license_url: voice::DICTATION_LICENSE_URL,
+                installed: voice::dictation_files(&self.data_dir).is_some(),
+                // Occupato vuol dire che si sta caricando o sta trascrivendo.
+                loaded: self
+                    .voice
+                    .recognizer
+                    .try_lock()
+                    .map(|slot| slot.is_some())
+                    .unwrap_or(true),
+            },
             recording: lock(&self.voice.recorder).is_some(),
             speaking: lock(&self.voice.session).as_ref().map(|s| s.key.clone()),
         }
     }
 
     // ── Download ────────────────────────────────────────────────────────
+
+    /// Scarica una voce Piper o il modello della dettatura (ADR 0035).
+    pub async fn download_voice(&self, id: &str) -> Result<()> {
+        if id == voice::DICTATION_MODEL_ID {
+            self.download_dictation_model().await
+        } else {
+            self.download_piper_voice(id).await
+        }
+    }
+
+    /// Cancella una voce Piper o il modello della dettatura.
+    pub async fn remove_voice(&self, id: &str) -> Result<()> {
+        if id == voice::DICTATION_MODEL_ID {
+            self.remove_dictation_model().await
+        } else {
+            self.remove_piper_voice(id).await
+        }
+    }
+
+    /// Scarica il modello della dettatura; se manca, prima sherpa-onnx.
+    pub async fn download_dictation_model(&self) -> Result<()> {
+        if voice::SHERPA_FILES.is_empty() {
+            return Err(Error::msg(
+                "La dettatura veloce non è ancora disponibile su questo sistema.",
+            ));
+        }
+        let _guard = self
+            .voice
+            .installing
+            .try_lock()
+            .map_err(|_| Error::msg("Un download della voce è già in corso."))?;
+        self.ensure_sherpa().await?;
+        if voice::dictation_files(&self.data_dir).is_none() {
+            self.voice_download(
+                voice::DICTATION_MODEL_ID,
+                &voice::dictation_dir(&self.data_dir),
+                voice::DICTATION_MODEL_ID,
+                voice::DICTATION_RELEASE_URL,
+                std::slice::from_ref(&voice::DICTATION_MODEL),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    /// Cancella il modello della dettatura, dopo averlo tolto dalla memoria.
+    async fn remove_dictation_model(&self) -> Result<()> {
+        let _guard = self.voice.installing.try_lock().map_err(|_| {
+            Error::msg("Un download della voce è in corso: riprova quando finisce.")
+        })?;
+        // Si aspetta che finisca una dettatura in corso, poi si scarica.
+        let slot = self.voice.recognizer.clone();
+        tokio::task::spawn_blocking(move || lock(&slot).take())
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+        let dir = voice::dictation_dir(&self.data_dir).join(voice::DICTATION_MODEL_ID);
+        if dir.is_dir() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
+    }
+
+    /// Installa sherpa-onnx se manca (con il turno dei download già in mano).
+    async fn ensure_sherpa(&self) -> Result<()> {
+        if voice::sherpa_installed(&self.data_dir) {
+            return Ok(());
+        }
+        let bin_dir = voice::sherpa_bin_dir(&self.data_dir);
+        self.voice_download(
+            SHERPA_DOWNLOAD_ID,
+            &bin_dir,
+            voice::sherpa::SHERPA_ONNX_VERSION,
+            &voice::sherpa_release_url(),
+            voice::SHERPA_FILES,
+        )
+        .await
+    }
 
     /// Scarica una voce Piper; se manca, prima scarica sherpa-onnx. Termina a
     /// download concluso; l'avanzamento si legge in [`Core::voice_status`].
@@ -119,17 +211,7 @@ impl Core {
             .installing
             .try_lock()
             .map_err(|_| Error::msg("Un download della voce è già in corso."))?;
-        if !voice::sherpa_installed(&self.data_dir) {
-            let bin_dir = voice::sherpa_bin_dir(&self.data_dir);
-            self.voice_download(
-                SHERPA_DOWNLOAD_ID,
-                &bin_dir,
-                voice::sherpa::SHERPA_ONNX_VERSION,
-                &voice::sherpa_release_url(),
-                voice::SHERPA_FILES,
-            )
-            .await?;
-        }
+        self.ensure_sherpa().await?;
         if voice::piper_files(&self.data_dir, id).is_none() {
             let file = local::install::EngineFile {
                 name: piper.file,
@@ -263,8 +345,40 @@ impl Core {
             *slot = Some(recorder);
         }
         let core = self.clone();
-        tokio::spawn(async move { core.warm_dictation().await });
+        if self.fast_dictation() {
+            // Il modello si carica mentre si parla (ADR 0035).
+            let slot = self.voice.recognizer.clone();
+            let data_dir = self.data_dir.clone();
+            tokio::task::spawn_blocking(move || {
+                if let Err(e) = recognize(&slot, &data_dir, None) {
+                    log::warn(format!("dettatura non preparata: {e}"));
+                }
+            });
+        } else {
+            tokio::spawn(async move { core.warm_dictation().await });
+        }
         Ok(())
+    }
+
+    /// La dettatura va sulla corsia della voce (ADR 0035): Parakeet in memoria
+    /// con sherpa-onnx, se è scelto, scaricato e la lingua è tra le sue.
+    fn fast_dictation(&self) -> bool {
+        self.voice_settings().dictation == DictationEngine::Fast
+            && voice::sherpa_installed(&self.data_dir)
+            && voice::dictation_files(&self.data_dir).is_some()
+            && whisper::parakeet_speaks(self.transcription_settings().language.as_deref())
+    }
+
+    /// Scarica dalla memoria il modello della dettatura se non lo si usa da
+    /// un po' (dalla manutenzione). Se è al lavoro non lo si aspetta.
+    pub(crate) fn unload_dictation_if_idle(&self) {
+        if let Ok(mut slot) = self.voice.recognizer.try_lock()
+            && slot
+                .as_ref()
+                .is_some_and(|(_, used)| used.elapsed() >= voice::DICTATION_IDLE)
+        {
+            *slot = None;
+        }
     }
 
     /// Spegne il microfono senza trascrivere.
@@ -300,6 +414,24 @@ impl Core {
         if chunk.is_silent() {
             return Ok(String::new());
         }
+        if self.fast_dictation() {
+            // Corsia della voce: non passa dalla coda dei file né dal disco.
+            let slot = self.voice.recognizer.clone();
+            let data_dir = self.data_dir.clone();
+            let samples = chunk.samples.clone();
+            let result =
+                tokio::task::spawn_blocking(move || recognize(&slot, &data_dir, Some(&samples)))
+                    .await
+                    .map_err(|e| Error::msg(e.to_string()))?;
+            match result {
+                Ok(text) => return Ok(text),
+                // Se il modello non si carica, la dettatura va per la strada di
+                // prima invece di fermarsi.
+                Err(e) => log::error(format!(
+                    "dettatura veloce non riuscita, si usa la trascrizione: {e}"
+                )),
+            }
+        }
         let wav = chunk.to_wav();
         drop(chunk);
         self.transcribe_dictation(wav).await
@@ -311,13 +443,18 @@ impl Core {
                 "Si sta trascrivendo un file: la dettatura riprende quando finisce (pagina Trascrizione).",
             )
         };
-        let _turn = match self.transcription.queue.try_lock() {
-            Ok(turn) => turn,
-            // Whisper si sta preparando per questa dettatura: lo si aspetta.
-            Err(_) if self.voice.warming.load(Ordering::SeqCst) => {
-                self.transcription.queue.lock().await
+        // Se Whisper si sta preparando per questa dettatura, si aspetta che
+        // finisca e si riprova. Non ci si mette in coda con `lock()`: la coda
+        // serve in ordine d'arrivo, e un file arrivato durante la preparazione
+        // passerebbe prima, facendo aspettare alla dettatura tutto il file.
+        let _turn = loop {
+            match self.transcription.queue.try_lock() {
+                Ok(turn) => break turn,
+                Err(_) if self.voice.warming.load(Ordering::SeqCst) => {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+                Err(_) => return Err(busy()),
             }
-            Err(_) => return Err(busy()),
         };
         let mut settings = self.transcription_settings();
         // Si trascrive nella lingua scelta, senza tradurre.
@@ -588,4 +725,46 @@ impl Core {
             }
         }
     }
+}
+
+/// Trascrive `samples` (mono, 16 kHz) con il modello della dettatura,
+/// caricandolo se serve; con `None` lo carica soltanto. Blocca: va chiamata
+/// fuori dal ciclo asincrono.
+fn recognize(
+    slot: &std::sync::Mutex<Option<(sherpa::Recognizer, std::time::Instant)>>,
+    data_dir: &Path,
+    samples: Option<&[f32]>,
+) -> Result<String> {
+    let mut slot = lock(slot);
+    let files = voice::dictation_files(data_dir).ok_or_else(|| {
+        Error::msg("Il modello della dettatura non è scaricato: scaricalo da Impostazioni → Voce.")
+    })?;
+    if slot.as_ref().is_none_or(|(r, _)| r.files != files) {
+        *slot = None;
+        let library = Arc::new(sherpa::Library::load(&voice::sherpa_lib_dir(data_dir))?);
+        // Al massimo 4 thread: un file che intanto si trascrive sul processore
+        // e la dettatura non si tolgono tutto a vicenda (ADR 0035).
+        let threads = whisper::cpu_threads().min(4) as i32;
+        let started = std::time::Instant::now();
+        let recognizer = sherpa::Recognizer::load(library, files, threads)?;
+        log::info(format!(
+            "modello della dettatura caricato in {:.1} s",
+            started.elapsed().as_secs_f64()
+        ));
+        *slot = Some((recognizer, std::time::Instant::now()));
+    }
+    let (recognizer, used) = slot.as_mut().expect("appena caricato");
+    *used = std::time::Instant::now();
+    let Some(samples) = samples else {
+        return Ok(String::new());
+    };
+    let started = std::time::Instant::now();
+    let text = recognizer.transcribe(samples)?;
+    log::info(format!(
+        "dettatura di {:.1} s trascritta in {:.2} s",
+        samples.len() as f64 / f64::from(SAMPLE_RATE),
+        started.elapsed().as_secs_f64()
+    ));
+    *used = std::time::Instant::now();
+    Ok(text)
 }

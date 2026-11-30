@@ -21,6 +21,20 @@ const SAMPLES = {
 
 type Lang = keyof typeof SAMPLES;
 
+/** Ciò che si scarica dopo averne mostrato la licenza: una voce Piper o il modello della dettatura. */
+type Licensed = {
+  id: string;
+  name: string;
+  license: string;
+  licenseUrl: string;
+  sizeBytes: number;
+  commercial: boolean;
+  /** Il modello della dettatura invece di una voce. */
+  model?: boolean;
+};
+
+const DICTATION_NAME = "Parakeet TDT 0.6B v3";
+
 const encode = (voice: VoiceRef | null) => (voice ? `${voice.engine}:${voice.id}` : "");
 const decode = (value: string): VoiceRef | null => {
   if (!value) return null;
@@ -37,7 +51,7 @@ export function VoiceSection() {
   const [status, setStatus] = useState<VoiceStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   // La voce di cui si sta mostrando la licenza prima di scaricarla.
-  const [confirm, setConfirm] = useState<PiperVoiceInfo | null>(null);
+  const [confirm, setConfirm] = useState<Licensed | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [speaking, setSpeaking] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
@@ -92,12 +106,18 @@ export function VoiceSection() {
     });
   };
 
-  const download = async (voice: PiperVoiceInfo) => {
+  const download = async (voice: Licensed) => {
     setConfirm(null);
     setError(null);
     await api.startVoiceDownload(voice.id).catch((e) => setError(String(e)));
     // Il download parte nel nucleo: lo stato lo mostra subito.
     window.setTimeout(refresh, 200);
+  };
+
+  const removeDictationModel = async () => {
+    setError(null);
+    await api.removePiperVoice(status.dictationModel.id).catch((e) => setError(String(e)));
+    refresh();
   };
 
   const remove = async (voice: PiperVoiceInfo) => {
@@ -183,13 +203,15 @@ export function VoiceSection() {
 
   const downloadOf = (id: string) => status.downloads.find((d) => d.id === id);
   const engine = downloadOf("sherpa-onnx");
+  const dictation = status.dictationModel;
+  const dictationState = downloadOf(dictation.id);
 
   return (
     <section className="section">
       <h2>{t("Voce")}</h2>
       <p className="dim note">
         {t(
-          "Tieni premuto il microfono in chat (o la scorciatoia) e parla: Whisper trascrive sul PC e il testo arriva nella casella. L'audio non si salva.",
+          "Tieni premuto il microfono in chat (o la scorciatoia) e parla: il PC trascrive quello che dici e il testo arriva nella casella. L'audio non si conserva.",
         )}
       </p>
 
@@ -292,6 +314,80 @@ export function VoiceSection() {
         {t("Leggi da sola le risposte ai messaggi detti a voce")}
       </label>
 
+      <h3>{t("Dettatura")}</h3>
+      <p className="dim note">
+        {t(
+          "Parakeet in memoria trascrive quello che dici sul processore, senza aspettare i file che si stanno trascrivendo e senza passare dal disco. Riconosce da solo 25 lingue europee, italiano e inglese compresi.",
+        )}
+      </p>
+      <div className="field">
+        <label htmlFor="voice-dictation">{t("Modello della dettatura")}</label>
+        <select
+          id="voice-dictation"
+          value={settings.dictation}
+          onChange={(e) => save({ dictation: e.target.value as VoiceSettings["dictation"] })}
+        >
+          <option value="fast">{t("Parakeet in memoria (consigliato)")}</option>
+          <option value="transcription">{t("Lo stesso degli audio allegati in chat (pagina Trascrizione)")}</option>
+        </select>
+        {settings.dictation === "fast" && !dictation.installed && (
+          <span className="dim note">
+            {t("Finché non lo scarichi, la dettatura usa il modello degli audio allegati in chat.")}
+          </span>
+        )}
+      </div>
+      {status.sherpaAvailable && (
+        <ul className="voice-list">
+          <li className="voice-item">
+            <div>
+              <strong>{DICTATION_NAME}</strong>{" "}
+              <span className="dim">
+                {size(dictation.sizeBytes)} · {dictation.license}
+                {dictation.loaded && ` · ${t("in memoria")}`}
+              </span>
+              {dictationState?.running && (
+                <span className="dim block">
+                  {t("Scarico: {done} di {total}", {
+                    done: size(dictationState.doneBytes),
+                    total: size(dictationState.totalBytes),
+                  })}
+                </span>
+              )}
+              {dictationState?.error && <span className="error block">{tc(dictationState.error)}</span>}
+            </div>
+            <div className="row">
+              {dictation.installed ? (
+                <button className="btn" onClick={removeDictationModel}>
+                  {t("Elimina")}
+                </button>
+              ) : dictationState?.error ? (
+                <button className="btn" onClick={() => api.dismissVoiceDownload(dictation.id).then(refresh)}>
+                  {t("Chiudi")}
+                </button>
+              ) : (
+                <button
+                  className="btn"
+                  disabled={downloading}
+                  onClick={() =>
+                    setConfirm({
+                      id: dictation.id,
+                      name: DICTATION_NAME,
+                      license: dictation.license,
+                      licenseUrl: dictation.licenseUrl,
+                      sizeBytes: dictation.sizeBytes,
+                      commercial: true,
+                      model: true,
+                    })
+                  }
+                >
+                  {t("Scarica")}
+                </button>
+              )}
+            </div>
+          </li>
+        </ul>
+      )}
+
       <h3>{t("Voci Piper")}</h3>
       {status.sherpaAvailable ? (
         <>
@@ -353,10 +449,15 @@ export function VoiceSection() {
           {confirm && (
             <div className="notice" role="dialog" aria-label={t("Licenza della voce {name}", { name: confirm.name })}>
               <p>
-                {t("La voce {name} è distribuita con la licenza {license}.", {
-                  name: confirm.name,
-                  license: confirm.license,
-                })}{" "}
+                {confirm.model
+                  ? t("Il modello {name} è distribuito con la licenza {license}.", {
+                      name: confirm.name,
+                      license: confirm.license,
+                    })
+                  : t("La voce {name} è distribuita con la licenza {license}.", {
+                      name: confirm.name,
+                      license: confirm.license,
+                    })}{" "}
                 {!confirm.commercial && t("Non si può usare per scopi commerciali.")}
               </p>
               <div className="row">

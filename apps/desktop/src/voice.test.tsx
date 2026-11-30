@@ -75,6 +75,7 @@ const VOICE = {
   autoSend: false,
   autoRead: true,
   shortcut: "F9",
+  dictation: "fast",
 };
 const OUTCOME = {
   conversation: { id: 1, title: "Prova", createdAt: "", updatedAt: "" },
@@ -320,6 +321,14 @@ describe("impostazioni della voce", () => {
     inputs: [{ id: "wasapi:mic", name: "Microfono (Realtek)" }],
     outputs: [],
     downloads: [],
+    dictationModel: {
+      id: "parakeet-tdt-0.6b-v3-int8",
+      sizeBytes: 487_211_443,
+      license: "CC BY 4.0",
+      licenseUrl: "https://example.org/parakeet",
+      installed: false,
+      loaded: false,
+    },
     recording: false,
     speaking: null,
   };
@@ -328,7 +337,8 @@ describe("impostazioni della voce", () => {
     Object.assign(backend.handlers, { voice_status: () => STATUS });
     await render(<VoiceSection />);
     expect(text()).toContain("Microsoft Elsa");
-    await act(async () => button("Scarica").click());
+    const miro = [...container.querySelectorAll(".voice-item")].find((li) => li.textContent?.includes("Miro"))!;
+    await act(async () => miro.querySelector("button")!.click());
     expect(calls("start_voice_download")).toHaveLength(0);
     expect(text()).toContain("CC BY-NC-SA 4.0");
     expect(text()).toContain("Non si può usare per scopi commerciali.");
@@ -337,6 +347,25 @@ describe("impostazioni della voce", () => {
     const accept = [...container.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Accetta e scarica"))!;
     await act(async () => accept.click());
     expect(calls("start_voice_download")[0].args).toEqual({ id: "it_IT-miro-high" });
+  });
+
+  it("il modello della dettatura si scarica dopo averne mostrato la licenza", async () => {
+    Object.assign(backend.handlers, { voice_status: () => STATUS });
+    await render(<VoiceSection />);
+    expect(text()).toContain("Finché non lo scarichi, la dettatura usa il modello degli audio allegati in chat.");
+    const download = [...container.querySelectorAll("button")].filter((b) => b.textContent === "Scarica")[0];
+    await act(async () => download.click());
+    expect(text()).toContain("Il modello Parakeet TDT 0.6B v3 è distribuito con la licenza CC BY 4.0.");
+    const accept = [...container.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Accetta e scarica"))!;
+    await act(async () => accept.click());
+    expect(calls("start_voice_download")[0].args).toEqual({ id: "parakeet-tdt-0.6b-v3-int8" });
+
+    const select = container.querySelector<HTMLSelectElement>("#voice-dictation")!;
+    await act(async () => {
+      select.value = "transcription";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    expect(calls("set_voice_settings")[0].args).toEqual({ settings: { ...VOICE, dictation: "transcription" } });
   });
 
   it("la scelta del microfono si salva", async () => {

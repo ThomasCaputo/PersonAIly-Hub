@@ -308,6 +308,11 @@ Ciò che resta (certificato Authenticode, prove dal vivo, tag) è in
       voci di Windows o con sherpa-onnx e le voci Piper ([ADR 0032](adr/0032-voce-in-chat.md)).
 - [ ] Voce provata nell'app: microfono, voci di Windows, una voce Piper e il tempo della
       prima parola.
+- [x] Corsia della voce: dettatura anche mentre si trascrive un file, con Parakeet in
+      memoria (sherpa-onnx, processore); allegati in chat prima dei file della pagina
+      ([ADR 0035](adr/0035-corsia-della-voce.md)).
+- [ ] Corsia della voce provata nell'app: tempo di una frase con il modello caricato, RAM,
+      dettatura mentre si trascrive un file sul processore.
 
 ## Dopo
 

@@ -236,6 +236,13 @@ export const CORE_EN: Record<string, string> = {
   "Un download della voce è in corso: riprova quando finisce.": "A voice download is in progress: try again when it finishes.",
   "Le voci Piper non sono ancora disponibili su questo sistema.": "Piper voices are not available on this system yet.",
   "La velocità della voce va da 0,5 a 2.": "The voice speed goes from 0.5 to 2.",
+  // Corsia della voce (ADR 0035)
+  "La dettatura veloce non è ancora disponibile su questo sistema.": "Fast dictation is not available on this system yet.",
+  "Il modello della dettatura non si carica: prova a scaricarlo di nuovo.":
+    "The dictation model does not load: try downloading it again.",
+  "La dettatura non è riuscita a partire.": "Dictation could not start.",
+  "Il modello della dettatura non è scaricato: scaricalo da Impostazioni → Voce.":
+    "The dictation model is not downloaded: download it from Settings → Voice.",
 
   // Trascrizione (ADR 0031)
   "Questa versione di whisper.cpp non è installata.": "This version of whisper.cpp is not installed.",
@@ -521,4 +528,5 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
   [/^sherpa-onnx non si carica: (.*)$/s, "sherpa-onnx does not load: $1"],
   [/^(.*): nel file non c'è parlato\.$/s, "$1: there is no speech in the file."],
   [/^parakeet-cli si è chiuso con un errore \((.*?)\)\.\n?(.*)$/s, "parakeet-cli closed with an error ($1).\n$2"],
+  [/^parakeet-cli non ha finito il pezzo entro (\d+) minuti\.$/s, "parakeet-cli did not finish the part within $1 minutes."],
 ];

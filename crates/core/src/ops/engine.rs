@@ -769,6 +769,8 @@ impl Core {
             self.unload_if_idle().await;
             self.stop_embedder_if_idle().await;
             self.stop_whisper_if_idle().await;
+            self.clean_transcription_tmp();
+            self.unload_dictation_if_idle();
             self.close_idle_chat_mcp();
             self.check_schedules();
         }

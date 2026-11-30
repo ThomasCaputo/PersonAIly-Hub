@@ -31,6 +31,10 @@ pub const MODELS_REPO: &str = "ggerganov/whisper.cpp";
 const START_TIMEOUT: Duration = Duration::from_secs(300);
 /// Tempo massimo per trascrivere un pezzo (10 minuti di audio, sulla CPU).
 const INFERENCE_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// Tempo massimo di `parakeet-cli` per un pezzo: 10 minuti di audio si
+/// trascrivono in circa un minuto sul processore (i5-14400F), quindi c'è
+/// margine anche per PC molto più lenti; oltre, il programma è bloccato.
+const PARAKEET_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[cfg(windows)]
 const SERVER_EXE: &str = "whisper-server.exe";
@@ -305,6 +309,17 @@ pub fn recommended_model() -> &'static str {
     "parakeet-tdt-0.6b-v3"
 }
 
+/// Le 25 lingue di Parakeet TDT 0.6B v3 (le stesse della pagina Trascrizione).
+pub const PARAKEET_LANGUAGES: &[&str] = &[
+    "bg", "hr", "cs", "da", "nl", "en", "et", "fi", "fr", "de", "el", "hu", "it", "lv", "lt", "mt",
+    "pl", "pt", "ro", "sk", "sl", "es", "sv", "ru", "uk",
+];
+
+/// Parakeet sa trascrivere la lingua scelta (`None` = riconosci da sola).
+pub fn parakeet_speaks(language: Option<&str>) -> bool {
+    language.is_none_or(|l| PARAKEET_LANGUAGES.contains(&l))
+}
+
 /// `parakeet-cli` accanto a `whisper-server`, nella stessa build.
 pub fn parakeet_exe(server_exe: &Path) -> Option<PathBuf> {
     let exe = server_exe.with_file_name(PARAKEET_EXE);
@@ -438,10 +453,14 @@ impl WhisperServer {
         }
         let log = File::create(log_path)?;
         let mut cmd = Command::new(&config.exe);
+        // Sull'uscita normale il server stampa ogni segmento trascritto
+        // (`[00:00:00.000 --> …]  testo`): non deve finire nel registro, che
+        // va nella diagnostica. Avvio, caricamento ed errori sono sull'uscita
+        // degli errori.
         cmd.args(server_args(&config, port, &path))
             .current_dir(config.exe.parent().unwrap_or(Path::new(".")))
             .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
+            .stdout(Stdio::null())
             .stderr(log)
             .kill_on_drop(true);
         #[cfg(windows)]
@@ -564,6 +583,32 @@ fn server_args(config: &ServerConfig, port: u16, path: &str) -> Vec<String> {
     args
 }
 
+/// `true` per una riga di testo trascritto come la stampa `whisper-server`
+/// (`[00:01:02.500 --> 00:01:05.000]  testo`).
+pub fn is_transcript_line(line: &str) -> bool {
+    let line = line.trim_start();
+    line.starts_with('[')
+        && line.as_bytes().get(1).is_some_and(u8::is_ascii_digit)
+        && line
+            .find(']')
+            .is_some_and(|close| line[..close].contains(" --> "))
+}
+
+/// Toglie dal registro di `whisper-server` le righe di testo trascritto che le
+/// versioni di prima dell'app ci lasciavano scrivere. Il registro resta, per
+/// la diagnostica; se non c'è niente da togliere il file non si tocca.
+pub fn scrub_log(path: &Path) {
+    let Ok(bytes) = std::fs::read(path) else {
+        return;
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    if !text.lines().any(is_transcript_line) {
+        return;
+    }
+    let kept: Vec<&str> = text.lines().filter(|l| !is_transcript_line(l)).collect();
+    let _ = std::fs::write(path, kept.join("\n") + "\n");
+}
+
 /// Ultime righe del registro, per spiegare un errore.
 pub fn log_tail(path: &Path, lines: usize) -> String {
     let text = std::fs::read(path)
@@ -616,9 +661,20 @@ pub async fn parakeet_transcribe(
         crate::local::runtime::bind_to_job(&mut job, &child);
         job
     };
-    // Fermare lascia cadere il processo, che con `kill_on_drop` si chiude.
+    // Fermare (o superare il tempo massimo) lascia cadere il processo, che con
+    // `kill_on_drop` si chiude.
     let output = tokio::select! {
-        output = child.wait_with_output() => output?,
+        output = tokio::time::timeout(PARAKEET_TIMEOUT, child.wait_with_output()) => match output {
+            Ok(output) => output?,
+            // Bloccato (visto con i driver CUDA): l'errore fa riprovare il
+            // pezzo, poi sul processore.
+            Err(_) => {
+                return Err(Error::msg(format!(
+                    "parakeet-cli non ha finito il pezzo entro {} minuti.",
+                    PARAKEET_TIMEOUT.as_secs() / 60
+                )));
+            }
+        },
         _ = cancelled => return Ok(None),
     };
     let log = String::from_utf8_lossy(&output.stderr);
@@ -937,6 +993,31 @@ mod tests {
         assert!(!translates("C:\\m\\ggml-large-v3-turbo-q8_0.bin"));
         assert!(translates("C:\\m\\ggml-medium.bin"));
         assert!(!translates("C:\\m\\ggml-small.en.bin"));
+    }
+
+    #[test]
+    fn il_testo_trascritto_non_resta_nel_registro() {
+        assert!(is_transcript_line(
+            "[00:00:00.000 --> 00:00:02.500]   Buongiorno a tutti."
+        ));
+        assert!(!is_transcript_line("Received request: audio.wav"));
+        assert!(!is_transcript_line("[INFO] whisper_init_from_file"));
+        assert!(!is_transcript_line("load_backend: loaded CPU backend"));
+
+        let dir = std::env::temp_dir().join(format!("whisper-log-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("whisper-server.log");
+        std::fs::write(
+            &log,
+            "whisper_model_load: loading\nReceived request: audio.wav\n[00:00:00.000 --> 00:00:01.000]  segreto\nerror: fine\n",
+        )
+        .unwrap();
+        scrub_log(&log);
+        assert_eq!(
+            std::fs::read_to_string(&log).unwrap(),
+            "whisper_model_load: loading\nReceived request: audio.wav\nerror: fine\n"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

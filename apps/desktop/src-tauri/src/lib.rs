@@ -1175,7 +1175,7 @@ fn set_voice_settings(core: CoreState<'_>, settings: VoiceSettings) -> CmdResult
 fn start_voice_download(core: CoreState<'_>, id: String) {
     let core = Arc::clone(&core);
     tauri::async_runtime::spawn(async move {
-        let _ = core.download_piper_voice(&id).await;
+        let _ = core.download_voice(&id).await;
     });
 }
 
@@ -1186,7 +1186,7 @@ fn dismiss_voice_download(core: CoreState<'_>, id: String) {
 
 #[tauri::command(async)]
 async fn remove_piper_voice(core: CoreState<'_>, id: String) -> CmdResult<()> {
-    core.remove_piper_voice(&id).await.map_err(text)
+    core.remove_voice(&id).await.map_err(text)
 }
 
 #[tauri::command(async)]

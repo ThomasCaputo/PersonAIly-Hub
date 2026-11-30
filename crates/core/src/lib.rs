@@ -681,6 +681,9 @@ impl Core {
         // Il registro non deve crescere senza limite: si ripulisce a ogni avvio
         // (e poi di tanto in tanto, vedi `log_action`).
         let _ = store.prune_actions_by_setting();
+        // I registri di whisper-server scritti prima della correzione del
+        // 30-11-2026 contengono il testo trascritto: lo si toglie.
+        whisper::scrub_log(&log::dir(data_dir).join(ops::transcription::WHISPER_LOG));
         log::info(format!(
             "archivio allo schema {} in {}",
             store.schema_version().unwrap_or(0),
