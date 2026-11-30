@@ -68,6 +68,8 @@ export type ChatRequest = { type: "new" } | { type: "open"; id: number } | { typ
 export type ChatCommand = ChatRequest & { nonce: number };
 
 type Props = {
+  /** La pagina si vede: nascosta resta montata, ma non prende file né scorciatoie. */
+  active?: boolean;
   command?: ChatCommand | null;
   status: RuntimeStatus | null;
   providers: ProviderInfo[];
@@ -83,6 +85,7 @@ type Props = {
 type Shown = { key: string; role: string; content: string; model?: string | null; saved?: Message };
 
 export function ChatArea({
+  active = true,
   command,
   status,
   providers,
@@ -150,6 +153,8 @@ export function ChatArea({
   const bottomRef = useRef<HTMLDivElement>(null);
   // Si possono allegare file (letto dal gestore del trascinamento).
   const canSendRef = useRef(false);
+  const activeRef = useRef(active);
+  activeRef.current = active;
   // Testo e ragionamento arrivati ma non ancora mostrati (vedi STREAM_FLUSH_MS).
   const streamBuffer = useRef({ text: "", reasoning: "", timer: null as number | null });
 
@@ -298,6 +303,23 @@ export function ChatArea({
     return list;
   }, [query]);
 
+  // Tornando sulla pagina si rileggono le cose che si cambiano altrove:
+  // l'elenco (un confronto salvato), le impostazioni della voce e degli
+  // strumenti, i server MCP e i comandi dei plugin. Il testo scritto e gli
+  // allegati invece restano.
+  const [visit, setVisit] = useState(0);
+  const wasActive = useRef(active);
+  useEffect(() => {
+    if (active && !wasActive.current) {
+      refreshConversations().catch(() => {});
+      setVisit((v) => v + 1);
+    }
+    wasActive.current = active;
+  }, [active, refreshConversations]);
+  useEffect(() => {
+    if (visit > 0) api.voiceSettings().then(setVoice).catch(() => {});
+  }, [visit]);
+
   const commitRename = async () => {
     if (!renaming) return;
     const title = renaming.title.trim();
@@ -382,7 +404,7 @@ export function ChatArea({
     api.grantedFolders().then((f) => setFolderCount(f.length)).catch(() => {});
     const load = activeId === null ? api.toolDefaults() : api.conversationTools(activeId);
     load.then(setToolSettings).catch(() => {});
-  }, [activeId]);
+  }, [activeId, visit]);
 
   const changeTools = async (next: ToolSettings) => {
     setToolSettings(next);
@@ -409,6 +431,8 @@ export function ChatArea({
     getCurrentWebview()
       .onDragDropEvent((event) => {
         const p = event.payload;
+        // Da un'altra pagina i file trascinati non sono per la chat.
+        if (!activeRef.current) return;
         if (p.type === "enter" || p.type === "over") setDragging(true);
         else if (p.type === "leave") setDragging(false);
         else if (p.type === "drop") {
@@ -791,6 +815,7 @@ export function ChatArea({
         </div>
         {toolSettings && (
           <ToolsBar
+            key={visit}
             settings={toolSettings}
             folderCount={folderCount}
             disabled={generating}
@@ -971,6 +996,7 @@ export function ChatArea({
           </div>
         )}
         <PromptMenu
+          key={visit}
           ref={promptMenu}
           conversationId={activeId}
           servers={toolSettings?.mcpServers ?? []}
@@ -990,7 +1016,7 @@ export function ChatArea({
           </button>
           <MicButton
             disabled={!canSend}
-            shortcut={voice?.shortcut ?? ""}
+            shortcut={active ? (voice?.shortcut ?? "") : ""}
             onText={dictated}
             onError={setError}
             onNotice={setNotice}

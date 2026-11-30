@@ -374,8 +374,11 @@ export default function App() {
         )}
         <div className="area">
           <Suspense fallback={<p className="dim page">{t("Caricamento…")}</p>}>
-            {areaId === "chat" && (
+            {/* La chat resta montata come il confronto: cambiando pagina non si
+                perdono il testo scritto, gli allegati e le loro trascrizioni. */}
+            <div className="area-kept" hidden={areaId !== "chat"}>
               <ChatArea
+                active={areaId === "chat"}
                 command={chatCommand}
                 status={status}
                 providers={providers}
@@ -386,7 +389,7 @@ export default function App() {
                 onOpenModels={() => setAreaId("models")}
                 onOpenSettings={() => setAreaId("settings")}
               />
-            )}
+            </div>
             {areaId === "models" && (
               <ModelsArea
                 status={status}

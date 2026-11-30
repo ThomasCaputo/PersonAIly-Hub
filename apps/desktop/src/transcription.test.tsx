@@ -419,7 +419,43 @@ describe("audio allegato in chat", () => {
     expect(calls("dismiss_transcription")[0].args).toEqual({ id: 7 });
   }, 30_000);
 
-  it("lasciando la chat la trascrizione dell'allegato si ferma", async () => {
+  it("cambiando pagina allegati e testo restano, e la trascrizione continua", async () => {
+    Object.assign(backend.handlers, {
+      list_conversations: () => [],
+      conversation_tools: () => TOOLS,
+      tool_defaults: () => TOOLS,
+      start_transcription: () => 11,
+      transcription_activity: () => activity([job({ id: 11, attachment: true })]),
+    });
+    dialog.open.mockResolvedValue(["C:\\audio\\riunione.mp3", "C:\\doc\\note.txt"]);
+    const chat = (active: boolean) => (
+      <ChatArea
+        active={active}
+        status={RUNTIME as never}
+        providers={[]}
+        activeModel={{ kind: "local" }}
+        onModelChange={() => {}}
+        preset={{ sampling: SAMPLING, load: LOAD, systemPrompt: "" } as never}
+        onPresetChange={() => {}}
+        onOpenModels={() => {}}
+        onOpenSettings={() => {}}
+      />
+    );
+    await render(chat(true));
+    await click(container.querySelector<HTMLButtonElement>('button[aria-label="Allega file"]')!);
+    await type(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Messaggio"]')!, "Riassumi");
+    // L'app nasconde la pagina (un'altra è in primo piano) e poi la rimostra.
+    await act(async () => root.render(chat(false)));
+    await act(async () => root.render(chat(true)));
+    await settle();
+    expect(text()).toContain("riunione.mp3");
+    expect(text()).toContain("note.txt");
+    expect(container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Messaggio"]')!.value).toBe("Riassumi");
+    expect(calls("dismiss_transcription")).toHaveLength(0);
+    expect(calls("start_transcription")).toHaveLength(1);
+  });
+
+  it("chiudendo la chat la trascrizione dell'allegato si ferma", async () => {
     Object.assign(backend.handlers, {
       list_conversations: () => [],
       conversation_tools: () => TOOLS,
@@ -442,7 +478,7 @@ describe("audio allegato in chat", () => {
     );
     await click(container.querySelector<HTMLButtonElement>('button[aria-label="Allega file"]')!);
     expect(calls("dismiss_transcription")).toHaveLength(0);
-    // Gli allegati non sopravvivono al cambio di pagina: il lavoro non resta orfano.
+    // Se la chat si smonta davvero, il lavoro non resta orfano.
     // (Un secondo `unmount`, dopo la prova, non fa nulla.)
     await act(async () => root.unmount());
     expect(calls("dismiss_transcription")[0]?.args).toEqual({ id: 9 });
