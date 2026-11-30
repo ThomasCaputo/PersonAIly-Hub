@@ -554,6 +554,18 @@ impl Core {
     /// ricevuto finora, `done` dice che è finito. Una chiave nuova ferma la
     /// lettura di prima. Si dice ogni frase appena è completa.
     pub fn speak(&self, key: &str, markdown: &str, done: bool) -> Result<()> {
+        self.speak_with(key, markdown, done, None)
+    }
+
+    /// Come [`Core::speak`], ma con una voce e una velocità fisse invece di
+    /// quelle scelte per la lingua (la voce di un personaggio del companion).
+    pub(crate) fn speak_with(
+        &self,
+        key: &str,
+        markdown: &str,
+        done: bool,
+        fixed: Option<(SynthVoice, f32)>,
+    ) -> Result<()> {
         let mut session = lock(&self.voice.session);
         if session.as_ref().is_none_or(|s| s.key != key) {
             drop(session);
@@ -564,7 +576,7 @@ impl Core {
                 generation: self.voice.generation.load(Ordering::SeqCst),
                 consumed: 0,
                 language: None,
-                voice: None,
+                voice: fixed.as_ref().map(|(voice, _)| voice.clone()),
                 finished: false,
             });
             self.voice_event(VoiceEvent::Speaking {
@@ -607,13 +619,14 @@ impl Core {
         let generation = current.generation;
         drop(session);
         let settings = self.voice_settings();
+        let rate = fixed.map_or(settings.rate, |(_, rate)| rate);
         let worker = self.voice.worker()?;
         for text in sentences {
             let _ = worker.send(SynthJob::Say {
                 generation,
                 text,
                 voice: voice.clone(),
-                rate: settings.rate,
+                rate,
                 output: settings.output_device.clone(),
             });
         }
@@ -714,7 +727,7 @@ impl Core {
         }))
     }
 
-    fn resolve_voice(&self, voice: &VoiceRef) -> Result<SynthVoice> {
+    pub(crate) fn resolve_voice(&self, voice: &VoiceRef) -> Result<SynthVoice> {
         match voice.engine {
             VoiceEngine::Windows => Ok(SynthVoice::Windows(voice.id.clone())),
             VoiceEngine::Piper => {

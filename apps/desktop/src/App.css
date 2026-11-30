@@ -2574,3 +2574,63 @@ details > summary {
   padding: 8px 0;
   border-bottom: 1px solid var(--md-outline-variant);
 }
+
+/* Companion (ADR 0033): personaggi con anteprima e immagini degli stati */
+.companion-card-body {
+  display: flex;
+  gap: 16px;
+  padding: 14px 16px;
+}
+
+.companion-preview {
+  flex: none;
+  width: 88px;
+  height: 88px;
+  border-radius: var(--md-shape-md);
+  background: var(--frost), var(--md-surface-container);
+  display: grid;
+  place-items: center;
+}
+
+.companion-preview img,
+.companion-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.companion-card-text {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.companion-card-text p {
+  margin: 0;
+}
+
+.companion-states {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.companion-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--md-outline-variant) 70%, transparent);
+  border-radius: var(--md-shape-md);
+  text-align: center;
+}
+
+.companion-thumb {
+  width: 72px;
+  height: 72px;
+  display: grid;
+  place-items: center;
+}

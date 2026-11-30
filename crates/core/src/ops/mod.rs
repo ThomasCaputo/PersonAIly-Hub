@@ -1,6 +1,7 @@
 //! I metodi di [`Core`](crate::Core), divisi per argomento: ogni file
 //! aggiunge un blocco `impl Core`.
 
+pub(crate) mod companion;
 pub(crate) mod conversation;
 pub(crate) mod diagnostics;
 pub(crate) mod documents;

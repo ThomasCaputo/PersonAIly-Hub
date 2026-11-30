@@ -1,0 +1,157 @@
+/* La finestra del companion è trasparente: si vede solo il personaggio. */
+html,
+body,
+#root {
+  margin: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: transparent;
+  user-select: none;
+}
+
+.companion-stage {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+}
+
+.companion-character {
+  display: block;
+  object-fit: contain;
+  object-position: center bottom;
+  cursor: grab;
+  -webkit-user-drag: none;
+}
+
+.companion-character:active {
+  cursor: grabbing;
+}
+
+/* Il fumetto, sopra il personaggio */
+.companion-bubble {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  max-height: 180px;
+  overflow-y: auto;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: #f7faf9;
+  color: #151d1b;
+  border: 1px solid #bdcac5;
+  box-shadow: 0 4px 14px rgb(11 42 34 / 0.25);
+  font: 13px/1.4 "Segoe UI", system-ui, sans-serif;
+  user-select: text;
+}
+
+.companion-bubble p {
+  margin: 0 0 6px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.companion-heard {
+  color: #3d4946;
+  font-style: italic;
+}
+
+.companion-status {
+  color: #1d5c4b;
+}
+
+.companion-error {
+  color: #ba1a1a;
+}
+
+.companion-request {
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  background: #cdeaf7;
+}
+
+.companion-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+
+.companion-input {
+  flex: 1;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 1px solid #6d7a76;
+  border-radius: 8px;
+  font: inherit;
+  background: #fff;
+  color: inherit;
+}
+
+.companion-btn {
+  padding: 5px 10px;
+  border: 1px solid #1d5c4b;
+  border-radius: 8px;
+  background: #fff;
+  color: #1d5c4b;
+  font: inherit;
+  cursor: pointer;
+}
+
+.companion-btn.primary {
+  background: #1d5c4b;
+  color: #fff;
+}
+
+.companion-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.companion-close {
+  float: right;
+  margin: -4px -4px 0 6px;
+  border: 0;
+  background: none;
+  font-size: 18px;
+  line-height: 1;
+  color: #3d4946;
+  cursor: pointer;
+}
+
+@media (prefers-color-scheme: dark) {
+  .companion-bubble {
+    background: #17211e;
+    color: #dbe5e1;
+    border-color: #3d4946;
+  }
+  .companion-heard {
+    color: #a9b6b2;
+  }
+  .companion-status {
+    color: #8fd3c0;
+  }
+  .companion-request {
+    background: #12313d;
+  }
+  .companion-input {
+    background: #0f1714;
+    border-color: #6d7a76;
+  }
+  .companion-btn {
+    background: #0f1714;
+    color: #8fd3c0;
+    border-color: #8fd3c0;
+  }
+  .companion-btn.primary {
+    background: #2f8a70;
+    color: #fff;
+  }
+  .companion-close {
+    color: #a9b6b2;
+  }
+}

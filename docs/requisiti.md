@@ -121,8 +121,8 @@ Un personaggio che vive sul desktop e usa i modelli dell'app (ADR 0033).
 
 | Codice | Requisito | Pr. |
 |---|---|---|
-| CO-1 | Finestra trasparente sempre in primo piano con un avatar 3D (VRM) o 2D a immagini, scelto dall'utente, che si muove e si trascina | F |
-| CO-2 | Una conversazione continua con un agente dal carattere configurabile, scritta o a voce (ADR 0032), con gli strumenti e i permessi degli agenti | F |
+| CO-1 | Finestra trasparente sempre in primo piano con un avatar 3D (VRM) o 2D a immagini, scelto dall'utente, che si muove e si trascina; personaggi importabili ed esportabili come pacchetti, modificabili dall'app | F |
+| CO-2 | Una conversazione continua dal carattere configurabile, scritta o a voce (ADR 0032, scorciatoia globale), con gli strumenti e le conferme della chat, letta con la voce del personaggio | F |
 | CO-3 | Vista dello schermo su richiesta e a intervalli, con le catture vecchie tolte dal contesto, pausa decisa dall'utente e app in cui non guarda mai | F |
 | CO-4 | Iniziativa: parla da solo con frequenza regolabile, promemoria, orari di silenzio e "non disturbare" con le app a schermo intero | F |
 

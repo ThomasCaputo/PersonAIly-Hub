@@ -5,6 +5,12 @@ The section of each version is also used as the release notes shown by the in-ap
 
 ## [Unreleased]
 
+### Added
+
+- **Companion on the desktop** (first part): a character that lives on the desktop, in a transparent window always on top, out of the taskbar and out of screen captures. Clicks pass through to the windows below, except on the character. It walks along the bottom edge of the screen, sits down, gets bored, falls asleep when the PC is idle and wakes up happy when you come back. Drag it anywhere and it stays there, also after a restart; drop it near the bottom edge and it walks again. Right-click for its menu, double-click to open the app; it can also be shown or hidden from the notification area. Configure it in the new **Companion** page.
+- **Talk to the companion**: click it to write in its speech bubble, or hold its shortcut and speak, from any app (its own key, F10 by default, or the chat's F9 when PersonAIly Hub is not in the foreground). It answers with the chosen model (local or cloud) in one conversation that goes on over time, is summarized when it gets too long and also shows in the Chat, with the chat's tools and confirmations (asked right in the bubble). Replies are read aloud with the character's voice, and the mouth follows the sound; the model can show an emotion (`[happy]`, `[sad]`, `[surprised]` or the character's own), which the app removes from the text and shows on the character. Configure model, voice and shortcut in the Companion page.
+- **Characters you can make your own**: every character is a package with `companion.json` and an image (PNG, GIF, WebP, SVG or JPEG, animated too) for each state, plus extra emotions and, for later, a voice. Import one from a folder or a `.zip`, duplicate **Pino** (the built-in frosty little pine) to start from him, change name, personality and every image from the app, export it to share it. The author's terms of use are shown, and the personality of an imported character is shown before using it. Characters are included in backups.
+
 ## [1.5.0] — 2026-11-30
 
 ### Added

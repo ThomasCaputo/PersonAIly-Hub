@@ -10,6 +10,7 @@ pub mod audio;
 pub mod backup;
 pub mod bundle;
 pub mod chat;
+pub mod companion;
 pub mod context;
 pub mod error;
 mod export;
@@ -37,6 +38,7 @@ pub mod whisper;
 
 /// I metodi di [`Core`], divisi per argomento.
 mod ops;
+pub use ops::companion::{CompanionPosition, CompanionSettings};
 pub use ops::engine::model_file_name;
 pub use ops::plugins::PluginCommandInfo;
 

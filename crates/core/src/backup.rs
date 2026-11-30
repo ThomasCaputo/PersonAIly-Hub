@@ -1,7 +1,8 @@
 //! Backup e ripristino dei dati dell'utente.
 //!
 //! Un backup è un file `.zip` con l'archivio (`data.sqlite`, copiato in modo
-//! coerente anche mentre l'app lavora), i preset (`presets/`), le skill (`skills/`), i plugin (`plugins/`) e una
+//! coerente anche mentre l'app lavora), i preset (`presets/`), le skill (`skills/`), i plugin (`plugins/`), i personaggi
+//! del companion (`companions/`) e una
 //! descrizione (`backup.json`). Chiavi API, token e variabili dei server MCP
 //! stanno nel Gestore credenziali di Windows e **non** sono inclusi; nemmeno
 //! i modelli e llama.cpp, che si riscaricano.
@@ -25,6 +26,7 @@ const MANIFEST_NAME: &str = "backup.json";
 const PRESETS_DIR: &str = "presets";
 const SKILLS_DIR: &str = crate::skills::SKILLS_DIR;
 const PLUGINS_DIR: &str = crate::plugins::PLUGINS_DIR;
+const COMPANIONS_DIR: &str = crate::companion::COMPANIONS_DIR;
 const PENDING_DIR: &str = "restore-pending";
 /// Quanto può occupare, estratto, un backup da ripristinare: molto più di un
 /// archivio vero, ma uno zip costruito apposta non riempie il disco.
@@ -81,7 +83,7 @@ fn write_zip(snapshot: &Path, data_dir: &Path, dest: &Path) -> Result<BackupInfo
         zip.write_all(&serde_json::to_vec_pretty(&info)?)?;
         zip.start_file(DB_NAME, options).map_err(zip_error)?;
         std::io::copy(&mut File::open(snapshot)?, &mut zip)?;
-        for folder in [PRESETS_DIR, SKILLS_DIR, PLUGINS_DIR] {
+        for folder in [PRESETS_DIR, SKILLS_DIR, PLUGINS_DIR, COMPANIONS_DIR] {
             for (name, path) in files_under(&data_dir.join(folder), folder) {
                 // Le importazioni di skill a metà non si salvano.
                 if name.contains("/.import-") {
@@ -167,7 +169,8 @@ fn extract(source: &Path, pending: &Path) -> Result<BackupInfo> {
         let allowed = name == DB_NAME
             || name.starts_with(&format!("{PRESETS_DIR}/"))
             || name.starts_with(&format!("{SKILLS_DIR}/"))
-            || name.starts_with(&format!("{PLUGINS_DIR}/"));
+            || name.starts_with(&format!("{PLUGINS_DIR}/"))
+            || name.starts_with(&format!("{COMPANIONS_DIR}/"));
         let relative = PathBuf::from(&name);
         let safe = relative
             .components()
@@ -241,9 +244,9 @@ pub fn apply_pending(data_dir: &Path) -> Result<bool> {
         step(data_dir.join(PRESETS_DIR), aside.join(PRESETS_DIR))?;
         step(db.clone(), data_dir.join(DB_NAME))?;
         step(pending.join(PRESETS_DIR), data_dir.join(PRESETS_DIR))?;
-        // Skill e plugin si sostituiscono solo se il backup ne ha: uno fatto
+        // Skill, plugin e personaggi si sostituiscono solo se il backup ne ha: uno fatto
         // prima che esistessero non deve far sparire quelli installati dopo.
-        for folder in [SKILLS_DIR, PLUGINS_DIR] {
+        for folder in [SKILLS_DIR, PLUGINS_DIR, COMPANIONS_DIR] {
             if pending.join(folder).exists() {
                 step(data_dir.join(folder), aside.join(folder))?;
                 step(pending.join(folder), data_dir.join(folder))?;

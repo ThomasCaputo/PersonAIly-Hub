@@ -28,3 +28,8 @@ tauri-plugin-single-instance = "2.3"
 tauri-plugin-updater = "2"
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-autostart = "2.7.0"
+tauri-plugin-global-shortcut = "2.4.1"
+
+[target."cfg(windows)".dependencies]
+# Da quanto l'utente non usa mouse e tastiera: il companion si addormenta (ADR 0033).
+windows-sys = { version = "0.61.2", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_System_SystemInformation"] }

@@ -309,6 +309,9 @@ pub enum VoiceEvent {
     Speaking { key: Option<String> },
     /// La lettura si è fermata per un errore.
     SpeakError { message: String },
+    /// Il volume dell'audio che sta suonando (0–1), mentre legge: il
+    /// companion ci muove la bocca (ADR 0033).
+    Output { level: f32 },
 }
 
 /// Una voce Piper dell'elenco, come la mostra l'interfaccia.
@@ -560,6 +563,11 @@ fn synth_loop(
             forget(g);
             let _ = events.send(VoiceEvent::Speaking { key: None });
         }
+        // Il volume dei prossimi 50 ms, per la bocca del companion.
+        if let Some((open, _)) = player.as_ref() {
+            let level = output_level(&queue, open.rate() as usize / 20);
+            let _ = events.send(VoiceEvent::Output { level });
+        }
         // L'altoparlante si chiude quando la coda è vuota da un momento e la
         // lettura è finita, o subito se la lettura è stata fermata.
         if player.is_some() {
@@ -584,6 +592,17 @@ fn synth_loop(
             }
         }
     }
+}
+
+/// Il volume (radice della media dei quadrati) dei primi `count` campioni in coda.
+fn output_level(queue: &Mutex<VecDeque<f32>>, count: usize) -> f32 {
+    let queue = lock(queue);
+    let taken = queue.len().min(count.max(1));
+    if taken == 0 {
+        return 0.0;
+    }
+    let sum: f32 = queue.iter().take(taken).map(|s| s * s).sum();
+    (sum / taken as f32).sqrt().min(1.0)
 }
 
 fn say(

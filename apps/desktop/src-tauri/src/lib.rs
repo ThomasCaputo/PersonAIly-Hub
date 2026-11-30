@@ -6,6 +6,8 @@
 //! attivo nell'area di notifica, con il modello caricato, gli agenti al lavoro
 //! e l'API locale per VS Code ([ADR 0013](../../../../docs/adr/0013-nucleo-in-area-di-notifica.md)).
 
+mod companion;
+
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -259,7 +261,7 @@ fn get_messages(core: CoreState<'_>, conversation_id: i64) -> CmdResult<Vec<Mess
 /// Pezzi di risposta inviati all'interfaccia mentre il modello genera.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "type")]
-enum StreamEvent {
+pub(crate) enum StreamEvent {
     Text {
         text: String,
     },
@@ -1168,8 +1170,15 @@ fn voice_settings(core: CoreState<'_>) -> VoiceSettings {
 }
 
 #[tauri::command(async)]
-fn set_voice_settings(core: CoreState<'_>, settings: VoiceSettings) -> CmdResult<()> {
-    core.set_voice_settings(&settings).map_err(text)
+fn set_voice_settings(
+    app: AppHandle,
+    core: CoreState<'_>,
+    settings: VoiceSettings,
+) -> CmdResult<()> {
+    core.set_voice_settings(&settings).map_err(text)?;
+    // Il companion può usare la stessa scorciatoia della chat.
+    companion::sync_shortcut(&app);
+    Ok(())
 }
 
 /// Avvia il download e torna subito: l'avanzamento è in `voice_status`.
@@ -1616,8 +1625,34 @@ fn tray_menu(app: &AppHandle, core: &Core) -> tauri::Result<Menu<tauri::Wry>> {
     };
     let (open, exit) = tray_labels(english);
     let open = MenuItem::with_id(app, "open", open, true, None::<&str>)?;
+    let buddy = MenuItem::with_id(
+        app,
+        "tray-companion",
+        companion_label(english, companion::is_open(app)),
+        true,
+        None::<&str>,
+    )?;
     let exit = MenuItem::with_id(app, "quit", exit, true, None::<&str>)?;
-    Menu::with_items(app, &[&open, &exit])
+    Menu::with_items(app, &[&open, &buddy, &exit])
+}
+
+/// La voce del menu che mostra o nasconde il companion (ADR 0033).
+fn companion_label(english: bool, shown: bool) -> &'static str {
+    match (english, shown) {
+        (true, true) => "Hide the companion",
+        (true, false) => "Show the companion",
+        (false, true) => "Nascondi il companion",
+        (false, false) => "Mostra il companion",
+    }
+}
+
+/// Rifà il menu dell'area di notifica (dopo che il companion si apre o si chiude).
+fn refresh_tray(app: &AppHandle) {
+    if let (Some(tray), Some(core)) = (app.tray_by_id(TRAY_ID), app.try_state::<Arc<Core>>())
+        && let Ok(menu) = tray_menu(app, &core)
+    {
+        let _ = tray.set_menu(Some(menu));
+    }
 }
 
 /// Le voci del menu dell'area di notifica, nella lingua dell'interfaccia.
@@ -1638,6 +1673,7 @@ fn create_tray(app: &AppHandle, core: &Core) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_main(app),
+            "tray-companion" => companion::set_shown(app, !companion::is_open(app)),
             "quit" => quit(app),
             _ => {}
         })
@@ -1683,6 +1719,13 @@ pub fn run() {
             show_main(app);
         }))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    companion::shortcut_event(app, event.state());
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_notification::init())
@@ -1726,11 +1769,43 @@ pub fn run() {
             app.manage(api);
             app.manage(lifecycle);
             app.manage(Arc::new(Updates::default()));
+            app.manage(Arc::new(companion::CompanionWindow::default()));
             if hidden && let Some(window) = app.get_webview_window(MAIN_WINDOW) {
                 app_core::log::info("avvio nell'area di notifica, senza finestra");
                 let _ = window.destroy();
             }
+            // Il companion torna sul desktop se c'era alla chiusura (ADR 0033).
+            if app.state::<Arc<Core>>().companion_settings().enabled {
+                companion::open(app.handle());
+            }
             Ok(())
+        })
+        .on_window_event(|window, event| match (window.label(), event) {
+            (companion::COMPANION_WINDOW, tauri::WindowEvent::Moved(position)) => {
+                companion::moved(window.app_handle(), *position);
+            }
+            // Con la scorciatoia della chat, il companion la usa solo quando
+            // la finestra principale non è in primo piano.
+            (MAIN_WINDOW, tauri::WindowEvent::Focused(_)) => {
+                companion::sync_shortcut(window.app_handle());
+            }
+            // Con il companion aperto, chiudere la finestra principale non
+            // chiude più l'ultima finestra: se l'utente non vuole l'app
+            // nell'area di notifica, si esce come prima.
+            (MAIN_WINDOW, tauri::WindowEvent::Destroyed) => {
+                let app = window.app_handle();
+                let stays = app
+                    .try_state::<Arc<Lifecycle>>()
+                    .is_some_and(|l| l.tray.load(Ordering::Relaxed))
+                    && app
+                        .try_state::<Arc<Core>>()
+                        .is_some_and(|c| c.preferences().keep_running);
+                if !stays && companion::is_open(app) {
+                    quit(app);
+                }
+                companion::sync_shortcut(app);
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             core_info,
@@ -1886,6 +1961,30 @@ pub fn run() {
             restore_backup,
             check_update,
             install_update,
+            companion::companion_settings,
+            companion::set_companion_settings,
+            companion::list_companions,
+            companion::import_companion,
+            companion::export_companion,
+            companion::duplicate_companion,
+            companion::review_companion,
+            companion::save_companion_text,
+            companion::set_companion_image,
+            companion::delete_companion,
+            companion::companion_avatar,
+            companion::companion_preview,
+            companion::active_companion,
+            companion::companion_hit_areas,
+            companion::companion_menu,
+            companion::companion_ground,
+            companion::companion_idle_seconds,
+            companion::open_main_window,
+            companion::set_companion_shown,
+            companion::companion_shown,
+            companion::companion_send,
+            companion::companion_speak,
+            companion::companion_stop,
+            companion::companion_conversation,
         ])
         .build(tauri::generate_context!())
         .expect("errore durante l'avvio dell'app");
@@ -2033,6 +2132,8 @@ mod tests {
     fn il_menu_dell_area_di_notifica_segue_la_lingua() {
         assert_eq!(tray_labels(true), ("Open PersonAIly Hub", "Quit"));
         assert_eq!(tray_labels(false), ("Apri PersonAIly Hub", "Esci"));
+        assert_eq!(companion_label(false, false), "Mostra il companion");
+        assert_eq!(companion_label(true, true), "Hide the companion");
     }
 
     /// Ogni comando che l'interfaccia chiama (`invoke("nome")` in `api.ts`)
@@ -2048,9 +2149,13 @@ mod tests {
         let registered: Vec<&str> = source[start + "generate_handler![".len()..end]
             .split(',')
             .map(str::trim)
+            .map(|name| name.rsplit("::").next().unwrap_or(name))
             .filter(|name| !name.is_empty())
             .collect();
-        let api = include_str!("../../src/api.ts");
+        let api = concat!(
+            include_str!("../../src/api.ts"),
+            include_str!("../../src/companion/api.ts")
+        );
         let mut called = Vec::new();
         for (i, _) in api.match_indices("invoke<") {
             let rest = &api[i..];

@@ -13,6 +13,7 @@ La versione inglese è in [user-guide.md](user-guide.md).
 - [Skill](#skill)
 - [Plugin](#plugin)
 - [Documenti consultabili](#documenti-consultabili)
+- [Companion sul desktop](#companion-sul-desktop)
 - [VS Code](#vs-code)
 - [Backup, aggiornamenti e segnalazioni](#backup-aggiornamenti-e-segnalazioni)
 - [Tastiera e accessibilità](#tastiera-e-accessibilità)
@@ -356,6 +357,86 @@ mentre si trascrive un file, la dettatura non è disponibile finché il file non
 Gli audio allegati in chat passano davanti ai file in coda nella pagina Trascrizione: partono
 appena finisce il lavoro in corso.
 
+## Companion sul desktop
+
+Un personaggio che vive sul desktop, in una finestra trasparente sempre in primo piano. Si
+accende dalla pagina **Companion** (o dal menu dell'icona nell'area di notifica) e torna da
+solo all'avvio dell'app.
+
+- **Cosa fa:** cammina lungo il bordo basso dello schermo, si siede, si annoia e si
+  addormenta quando il PC è inattivo (il tempo si sceglie, anche "mai"); quando torni si
+  sveglia contento. I clic passano alle finestre sotto, tranne sul personaggio.
+- **Spostarlo:** trascinalo dove vuoi e resta lì, anche dopo un riavvio. Lasciato vicino al
+  bordo basso torna a camminare; "Passeggia da solo" si spegne dalla pagina o dal suo menu.
+- **Il suo menu:** tasto destro sul personaggio (apri l'app, passeggia, nascondi). Doppio
+  clic apre PersonAIly Hub.
+- **Non si vede nelle catture dello schermo:** né nelle tue né, più avanti, in quelle che
+  farà lui per guardare lo schermo.
+
+### Personaggi
+
+Ogni personaggio è un pacchetto: una cartella con `companion.json` e le sue immagini. Pino,
+il pino ghiacciato di base, è sempre disponibile.
+
+- **Farsene uno:** **Duplica** Pino (o un altro) e poi **Modifica**: nome, descrizione,
+  autore, condizioni d'uso, carattere e un'immagine per ogni stato (fermo, cammina, seduto,
+  annoiato, dorme, trascinato, ascolta, pensa, parla, bocca aperta e chiusa, felice, triste,
+  sorpreso, non guardo), più emozioni con il nome che vuoi. Vanno bene PNG, GIF, WebP, SVG e
+  JPEG, anche animati, fino a 20 MB l'uno. Serve solo "Fermo": gli altri stati, se mancano,
+  usano un'immagine vicina.
+- **Importarlo:** da una cartella o da un `.zip`. Il carattere di un personaggio fatto da
+  altri è un prompt che il modello seguirà: l'app te lo mostra prima di usarlo. Le
+  condizioni d'uso scritte dall'autore si leggono nella scheda.
+- **Condividerlo:** **Esporta** lo salva in un `.zip` da dare a chi vuoi. I personaggi
+  entrano nei backup.
+- **Il formato** di `companion.json`:
+
+```json
+{
+  "format": 1,
+  "name": "Neve",
+  "description": "…",
+  "author": "…",
+  "license": "condizioni d'uso",
+  "personality": "Sei Neve, …",
+  "avatar": {
+    "type": "images",
+    "walkFacing": "right",
+    "states": { "idle": "fermo.png", "walk": "cammina.gif", "happy": "felice.webp" },
+    "emotions": { "arrabbiato": "rosso.png" }
+  },
+  "voice": { "type": "piper", "model": "voce/model.onnx", "tokens": "voce/tokens.txt", "rate": 1.0 }
+}
+```
+
+`walkFacing` dice da che parte guarda l'immagine del cammino (`left`, `right` o `front`):
+l'app la specchia quando cammina dall'altra. La voce può essere una delle voci dell'app
+(`{"type": "app", "engine": "windows", "id": "…"}` oppure `"engine": "piper"` con l'id del
+catalogo) o una voce Piper/VITS **nel formato di sherpa-onnx** messa nel pacchetto: il
+modello `.onnx` (con i metadati di sherpa-onnx), `tokens.txt` e, se vuoi, la cartella
+`espeak-ng-data` (`"espeakData"`); senza, l'app usa quella di una voce Piper scaricata. Una
+voce Piper "grezza" (`.onnx` con `.onnx.json`) va prima convertita con lo script di
+sherpa-onnx.
+
+### Parlare con il companion
+
+- **Scrivergli:** clicca il personaggio: si apre il fumetto con la casella del messaggio.
+- **A voce:** tieni premuta la sua scorciatoia, parla e lascia (premi e parla, come in
+  chat). Di base è **F10** e funziona con qualunque app in primo piano; nella pagina
+  Companion puoi sceglierne un'altra, oppure usare la stessa della chat (F9): in quel caso
+  vale per il companion solo quando PersonAIly Hub non è in primo piano.
+- **Il modello** si sceglie nella pagina Companion (locale o cloud). Un modello locale va
+  caricato prima: il companion non lo carica da solo.
+- **Una conversazione sola**, che continua nel tempo: la trovi anche nella Chat come
+  «Companion · nome». Lì scegli i suoi strumenti; le conferme arrivano nel fumetto
+  («Consenti» / «Rifiuta»). Quando diventa troppo lunga, la riassume.
+- **La voce:** con «Legge le risposte ad alta voce» acceso risponde a voce, con la voce del
+  personaggio (o quella scelta in Impostazioni → Voce) e la bocca segue il suono. «Ferma»
+  nel fumetto interrompe risposta e lettura.
+- **Emozioni:** il modello può iniziare la risposta con `[felice]`, `[triste]`, `[sorpreso]`
+  o un'emozione in più del personaggio: l'app la toglie dal fumetto e la mostra sul
+  personaggio. Nella Chat il segno resta visibile.
+
 ## VS Code
 
 Installa `personaily-hub-vscode_<versione>.vsix` (in VS Code: **Estensioni → ⋯ → Installa da
@@ -373,8 +454,8 @@ altri programmi compatibili con OpenAI.
 
 ## Backup, aggiornamenti e segnalazioni
 
-- **Impostazioni → Backup dei dati:** salva conversazioni, agenti, impostazioni, preset, skill e plugin in un
-  `.zip`; **Ripristina da un backup** lo rimette al riavvio. Le chiavi API restano nel Gestore credenziali.
+- **Impostazioni → Backup dei dati:** salva conversazioni, agenti, impostazioni, preset, skill, plugin e
+  personaggi del companion in un `.zip`; **Ripristina da un backup** lo rimette al riavvio. Le chiavi API restano nel Gestore credenziali.
 - **Impostazioni → Aggiornamenti:** l'app controlla all'avvio se c'è una versione nuova, la
   scarica, ne verifica la firma e la installa. Il controllo si può spegnere.
 - **Impostazioni → Segnalare un problema:** **Copia le informazioni diagnostiche** prepara un

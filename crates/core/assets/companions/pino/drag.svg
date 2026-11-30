@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200">
+<defs><linearGradient id="pine" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2f8a70"/><stop offset="1" stop-color="#1d5444"/></linearGradient></defs>
+<style>
+.body{transform-origin:100px 190px;transform-box:view-box}
+.breathe{animation:breathe 3.2s ease-in-out infinite}
+.breathe-slow{animation:breathe 5s ease-in-out infinite}
+.bob{animation:bob .5s ease-in-out infinite}
+.bounce{animation:bounce .9s ease-in-out infinite}
+.jump{animation:jump 1.2s ease-out infinite}
+.sway{animation:sway 4s ease-in-out infinite}
+.swing{transform-origin:100px 10px;transform-box:view-box;animation:swing 1.4s ease-in-out infinite}
+.sag{animation:sag 3.6s ease-in-out infinite}
+.blink{transform-origin:100px 134px;transform-box:view-box;animation:blink 4.6s infinite}
+.talk{transform-origin:100px 156px;transform-box:view-box;animation:talk .28s ease-in-out infinite alternate}
+.foot-a{animation:step .5s ease-in-out infinite}
+.foot-b{animation:step .5s ease-in-out infinite reverse}
+.dangle{transform-origin:100px 178px;transform-box:view-box;animation:dangle .7s ease-in-out infinite alternate}
+.zzz{animation:float 3s ease-in-out infinite}
+.dots circle{animation:dot 1.2s ease-in-out infinite}
+.dots circle:nth-child(2){animation-delay:.2s}.dots circle:nth-child(3){animation-delay:.4s}
+.waves{animation:pulse 1.2s ease-in-out infinite}
+.sparkle{animation:pulse 1s ease-in-out infinite}
+.tear{animation:drop 2.4s ease-in infinite}
+.bang{animation:pulse .6s ease-in-out infinite}
+.puff{animation:puff 4s ease-out infinite}
+@keyframes breathe{0%,100%{transform:scale(1,1)}50%{transform:scale(1.02,.975)}}
+@keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
+@keyframes bounce{0%,100%{transform:translateY(0) scale(1,1)}30%{transform:translateY(-10px) scale(.98,1.03)}60%{transform:translateY(0) scale(1.04,.96)}}
+@keyframes jump{0%{transform:translateY(0)}15%{transform:translateY(-14px)}35%,100%{transform:translateY(0)}}
+@keyframes sway{0%,100%{transform:rotate(-2deg)}50%{transform:rotate(2deg)}}
+@keyframes swing{0%,100%{transform:rotate(-7deg)}50%{transform:rotate(7deg)}}
+@keyframes sag{0%,100%{transform:translateY(3px) scale(1.02,.97)}50%{transform:translateY(4px) scale(1.03,.96)}}
+@keyframes blink{0%,94%,100%{transform:scaleY(1)}96%{transform:scaleY(.1)}}
+@keyframes talk{from{transform:scaleY(.25)}to{transform:scaleY(1)}}
+@keyframes step{0%,100%{transform:translateY(0)}50%{transform:translateY(-5px)}}
+@keyframes dangle{from{transform:rotate(-10deg)}to{transform:rotate(10deg)}}
+@keyframes float{0%{transform:translateY(4px);opacity:.3}50%{opacity:1}100%{transform:translateY(-6px);opacity:.3}}
+@keyframes dot{0%,100%{opacity:.25}50%{opacity:1}}
+@keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
+@keyframes drop{0%{transform:translateY(0);opacity:1}80%{opacity:1}100%{transform:translateY(16px);opacity:0}}
+@keyframes puff{0%{transform:translateX(0);opacity:0}20%{opacity:.9}100%{transform:translateX(14px);opacity:0}}
+@media (prefers-reduced-motion: reduce){*{animation:none!important}}</style>
+<ellipse cx="100" cy="194" rx="34" ry="5" fill="#0b2a22" opacity="0.18"/>
+<g class="swing">
+<g class="dangle"><rect x="80" y="176" width="10" height="20" rx="5" fill="#6b4a33"/><rect x="110" y="176" width="10" height="20" rx="5" fill="#6b4a33"/></g>
+<g class="body "><g transform="translate(0 0)">
+
+  <path d="M100 70 L172 176 Q100 185 28 176 Z" fill="url(#pine)" stroke="url(#pine)" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M100 44 L156 124 Q100 133 44 124 Z" fill="url(#pine)" stroke="url(#pine)" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M100 20 L138 80 Q100 89 62 80 Z" fill="url(#pine)" stroke="url(#pine)" stroke-width="10" stroke-linejoin="round"/>
+  <path d="M76 36 Q82 45 88 39 Q100 48 112 39 Q118 45 124 36 L100 6 Z" fill="#e9f7fd"/>
+  <path d="M100 14 Q109 24 104 34 Q100 30 96 34 Q91 24 100 14 Z" fill="#e9f7fd"/>
+  <path d="M70 62 Q77.5 71 85 65 Q100 74 115 65 Q122.5 71 130 62 L100 24.5 Z" fill="#e9f7fd"/>
+  <path d="M64 88 Q73 97 82 91 Q100 100 118 91 Q127 97 136 88 L100 43 Z" fill="#e9f7fd"/>
+  <g fill="#8fd3ef" opacity="0.55">
+    <circle cx="70" cy="105" r="2.5"/><circle cx="133" cy="98" r="2"/><circle cx="60" cy="160" r="2.5"/>
+    <circle cx="146" cy="150" r="2.5"/><circle cx="118" cy="66" r="2"/>
+  </g>
+<ellipse cx="68" cy="150" rx="7" ry="4" fill="#8fd3ef" opacity="0.6"/><ellipse cx="132" cy="150" rx="7" ry="4" fill="#8fd3ef" opacity="0.6"/>
+<ellipse cx="82" cy="133" rx="11" ry="13" fill="#fff"/><circle cx="82" cy="133" r="4" fill="#0b2a22"/><ellipse cx="118" cy="133" rx="11" ry="13" fill="#fff"/><circle cx="118" cy="133" r="4" fill="#0b2a22"/>
+<ellipse cx="100" cy="157" rx="5" ry="6.5" fill="#0b2a22"/>
+</g></g>
+</g>
+
+</svg>

@@ -285,6 +285,36 @@ export const CORE_EN: Record<string, string> = {
     "Translating needs a model that can translate (large-v3, medium or small): download it from the Transcription page. The turbo and Parakeet models do not translate.",
   "Questa versione di whisper.cpp non contiene parakeet-cli: reinstallala dalla pagina Trascrizione.":
     "This version of whisper.cpp does not contain parakeet-cli: reinstall it from the Transcription page.",
+  // Companion sul desktop (ADR 0033)
+  "Il personaggio è troppo grande: al massimo 200 file e 300 MB.": "The character is too big: at most 200 files and 300 MB.",
+  "Nella cartella o nello zip scelto non c'è un file companion.json.": "The chosen folder or zip has no companion.json file.",
+  "Lo zip contiene più personaggi: importali uno alla volta.": "The zip contains more than one character: import them one at a time.",
+  "companion.json è troppo grande.": "companion.json is too big.",
+  "companion.json non è un testo UTF-8.": "companion.json is not UTF-8 text.",
+  "Questo personaggio usa un formato più nuovo: aggiorna l'app.": "This character uses a newer format: update the app.",
+  "Il nome del personaggio va da 1 a 40 caratteri.": "The character's name goes from 1 to 40 characters.",
+  "Descrizione, autore o condizioni d'uso sono troppo lunghi.": "Description, author or terms of use are too long.",
+  "Il carattere è troppo lungo: al massimo 8000 caratteri.": "The personality is too long: at most 8000 characters.",
+  "Manca l'immagine dello stato «idle» (fermo), l'unica obbligatoria.": "The image of the “idle” state, the only required one, is missing.",
+  "Al massimo 20 emozioni in più.": "At most 20 extra emotions.",
+  "Gli avatar VRM arrivano in una prossima versione: per ora solo avatar a immagini.":
+    "VRM avatars come in a future version: for now only image avatars.",
+  "Voce del personaggio non valida.": "Invalid character voice.",
+  "Personaggio sconosciuto.": "Unknown character.",
+  "Questo personaggio non ha un avatar a immagini.": "This character has no image avatar.",
+  "Il personaggio di base non si modifica: duplicalo e modifica la copia.": "The built-in character cannot be changed: duplicate it and change the copy.",
+  "L'immagine dello stato «idle» (fermo) è obbligatoria.": "The image of the “idle” state is required.",
+  "Scegli un'immagine PNG, GIF, WebP, SVG o JPEG.": "Choose a PNG, GIF, WebP, SVG or JPEG image.",
+  "L'immagine è troppo grande (al massimo 20 MB).": "The image is too big (at most 20 MB).",
+  "La grandezza del companion va da 0,5 a 2.": "The companion's size goes from 0.5 to 2.",
+  "Al massimo 240 minuti prima di dormire.": "At most 240 minutes before sleeping.",
+  "La voce Piper del personaggio è un modello .onnx con il suo tokens.txt.":
+    "The character's Piper voice is an .onnx model with its tokens.txt.",
+  "La voce del personaggio non è nel formato di sherpa-onnx (mancano i metadati del modello): convertila con lo script di sherpa-onnx per le voci Piper.":
+    "The character's voice is not in the sherpa-onnx format (the model metadata is missing): convert it with the sherpa-onnx script for Piper voices.",
+  "La voce del personaggio ha bisogno dei dati di espeak-ng: scarica una voce Piper in Impostazioni → Voce, oppure mettili nel personaggio.":
+    "The character's voice needs the espeak-ng data: download a Piper voice in Settings → Voice, or put them in the character.",
+  "Il personaggio di base non ha file sul disco.": "The built-in character has no files on disk.",
 };
 
 /** Testi con parti variabili: espressione → sostituzione, provate in ordine. */
@@ -557,4 +587,16 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
   [/^(.*): nel file non c'è parlato\.$/s, "$1: there is no speech in the file."],
   [/^parakeet-cli si è chiuso con un errore \((.*?)\)\.\n?(.*)$/s, "parakeet-cli closed with an error ($1).\n$2"],
   [/^parakeet-cli non ha finito il pezzo entro (\d+) minuti\.$/s, "parakeet-cli did not finish the part within $1 minutes."],
+  // Companion sul desktop (ADR 0033)
+  [/^Manca il file (.*)\.$/s, "The file $1 is missing."],
+  [/^Il file (.*) è troppo grande \(al massimo (\d+) MB\)\.$/s, "The file $1 is too big (at most $2 MB)."],
+  [/^Percorso non valido nel personaggio: (.*)$/s, "Invalid path in the character: $1"],
+  [/^L'immagine di «(.*)» \((.*)\) non è PNG, GIF, WebP, SVG o JPEG\.$/s, "The image of “$1” ($2) is not PNG, GIF, WebP, SVG or JPEG."],
+  [/^L'immagine (.*) è troppo grande \(al massimo 20 MB\)\.$/s, "The image $1 is too big (at most 20 MB)."],
+  [/^Stato sconosciuto: «(.*)»\.$/s, "Unknown state: “$1”."],
+  [/^Nome di emozione non valido: «(.*)» \(lettere, cifre, - e _, fino a 24\)\.$/s, "Invalid emotion name: “$1” (letters, digits, - and _, up to 24)."],
+  [/^companion\.json non valido: (.*)$/s, "Invalid companion.json: $1"],
+  [/^esportazione non riuscita: (.*)$/s, "export failed: $1"],
+  [/^Manca la cartella (.*)\.$/s, "The folder $1 is missing."],
+  [/^La scorciatoia «(.*)» non si può usare: forse la usa già un altro programma\.$/s, "The shortcut “$1” cannot be used: maybe another program already uses it."],
 ];

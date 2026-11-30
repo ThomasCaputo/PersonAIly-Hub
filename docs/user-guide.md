@@ -13,6 +13,7 @@ The Italian version is in [guida-utente.md](guida-utente.md).
 - [Skills](#skills)
 - [Plugins](#plugins)
 - [Searchable documents](#searchable-documents)
+- [Companion on the desktop](#companion-on-the-desktop)
 - [VS Code](#vs-code)
 - [Backup, updates and bug reports](#backup-updates-and-bug-reports)
 - [Keyboard and accessibility](#keyboard-and-accessibility)
@@ -348,6 +349,86 @@ that case dictation is not available while a file is being transcribed.
 Audio attached in the chat goes ahead of the files queued on the Transcription page: it
 starts as soon as the current job finishes.
 
+## Companion on the desktop
+
+A character that lives on the desktop, in a transparent window always on top. Turn it on
+from the **Companion** page (or from the notification area icon menu); it comes back by
+itself when the app starts.
+
+- **What it does:** it walks along the bottom edge of the screen, sits down, gets bored and
+  falls asleep when the PC is idle (you choose after how long, or never); when you come back
+  it wakes up happy. Clicks pass through to the windows below, except on the character.
+- **Moving it:** drag it anywhere and it stays there, also after a restart. Dropped near the
+  bottom edge it walks again; "Walk around" can be turned off from the page or its menu.
+- **Its menu:** right-click the character (open the app, walk around, hide). Double-click
+  opens PersonAIly Hub.
+- **It does not show in screen captures:** neither yours nor, later, the ones it will take
+  to look at the screen.
+
+### Characters
+
+Each character is a package: a folder with `companion.json` and its images. Pino, the
+built-in frosty pine, is always available.
+
+- **Making one:** **Duplicate** Pino (or another one) and then **Edit**: name, description,
+  author, terms of use, personality and an image for each state (idle, walking, sitting,
+  bored, sleeping, dragged, listening, thinking, talking, mouth open and closed, happy, sad,
+  surprised, not looking), plus emotions with any name you like. PNG, GIF, WebP, SVG and
+  JPEG work, animated too, up to 20 MB each. Only "Idle" is required: missing states use a
+  similar image.
+- **Importing it:** from a folder or a `.zip`. The personality of a character made by others
+  is a prompt the model will follow: the app shows it to you before using it. The author's
+  terms of use can be read in its card.
+- **Sharing it:** **Export** saves it in a `.zip` to give to anyone. Characters are included
+  in backups.
+- **The format** of `companion.json`:
+
+```json
+{
+  "format": 1,
+  "name": "Snow",
+  "description": "…",
+  "author": "…",
+  "license": "terms of use",
+  "personality": "You are Snow, …",
+  "avatar": {
+    "type": "images",
+    "walkFacing": "right",
+    "states": { "idle": "idle.png", "walk": "walk.gif", "happy": "happy.webp" },
+    "emotions": { "angry": "red.png" }
+  },
+  "voice": { "type": "piper", "model": "voice/model.onnx", "tokens": "voice/tokens.txt", "rate": 1.0 }
+}
+```
+
+`walkFacing` says which way the walking image faces (`left`, `right` or `front`): the app
+mirrors it when walking the other way. The voice can be one of the app's voices
+(`{"type": "app", "engine": "windows", "id": "…"}` or `"engine": "piper"` with the catalog
+id) or a Piper/VITS voice **in the sherpa-onnx format** put in the package: the `.onnx`
+model (with the sherpa-onnx metadata), `tokens.txt` and, if you like, the `espeak-ng-data`
+folder (`"espeakData"`); without it, the app uses the one of a downloaded Piper voice. A
+"raw" Piper voice (`.onnx` with `.onnx.json`) must first be converted with the sherpa-onnx
+script.
+
+### Talking to the companion
+
+- **Writing:** click the character: the speech bubble opens with the message box.
+- **By voice:** hold its shortcut, speak and let go (push to talk, as in the chat). By
+  default it is **F10** and works with any app in the foreground; in the Companion page you
+  can choose another one, or use the chat's (F9): then it works for the companion only when
+  PersonAIly Hub is not in the foreground.
+- **The model** is chosen in the Companion page (local or cloud). A local model must be
+  loaded first: the companion does not load it by itself.
+- **A single conversation** that goes on over time: it also shows in the Chat as
+  “Companion · name”. Choose its tools there; confirmations appear in the bubble (“Allow” /
+  “Deny”). When it gets too long, it is summarized.
+- **The voice:** with “Reads replies aloud” on, it answers aloud with the character's voice
+  (or the one chosen in Settings → Voice) and the mouth follows the sound. “Stop” in the
+  bubble interrupts reply and reading.
+- **Emotions:** the model can start the reply with `[happy]`, `[sad]`, `[surprised]` or one
+  of the character's extra emotions: the app removes it from the bubble and shows it on the
+  character. In the Chat the mark stays visible.
+
 ## VS Code
 
 Install `personaily-hub-vscode_<version>.vsix` (in VS Code: **Extensions → ⋯ → Install from
@@ -364,7 +445,7 @@ OpenAI-compatible programs can use them too.
 
 ## Backup, updates and bug reports
 
-- **Settings → Data backup:** saves conversations, agents, settings, presets, skills and plugins in a `.zip`;
+- **Settings → Data backup:** saves conversations, agents, settings, presets, skills, plugins and companion characters in a `.zip`;
   **Restore from a backup** puts it back at the next start. API keys stay in the Credential
   Manager.
 - **Settings → Updates:** at startup the app checks for a new version, downloads it, verifies

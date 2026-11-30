@@ -348,6 +348,11 @@ impl Player {
         })
     }
 
+    /// La frequenza dell'altoparlante.
+    pub fn rate(&self) -> u32 {
+        self.rate
+    }
+
     /// Mette in coda dei campioni mono a `rate` Hz, se `still_wanted` lo
     /// conferma quando la coda è in mano (chi ferma la lettura la svuota).
     pub fn play_if(&self, samples: &[f32], rate: u32, still_wanted: impl Fn() -> bool) {

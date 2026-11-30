@@ -1,7 +1,7 @@
 # 0033 — Companion sul desktop
 
 **Stato:** accettata (28-11-2026), aggiornata il 30-11-2026 (personaggi importabili,
-scorciatoia, fasi: vedi in fondo), non ancora realizzata. Dipende dalla voce
+scorciatoia, fasi: vedi in fondo). Fasi 1 e 2 realizzate il 30-11-2026; fasi 3-5 da fare dopo la prova dell'utente. Dipende dalla voce
 ([ADR 0032](0032-voce-in-chat.md)) e, per vedere lo schermo, da un modello con visione
 ([ADR 0014](0014-modelli-locali-varianti-visione-download.md)). Le cose da verificare sono
 il primo passo della realizzazione (vedi in fondo).
@@ -171,8 +171,9 @@ Ripreso dopo le ADR 0032 e 0035 (voce e corsia della voce). Decisioni dell'utent
   `companion.json` e i suoi file. Dentro: nome, carattere (prompt di sistema), avatar 2D a
   immagini **oppure** VRM, emozioni che il modello può usare, e la **voce**.
 - **La voce del personaggio:** una delle voci dell'app (WinRT o Piper, ADR 0032) con la sua
-  velocità, **oppure un modello Piper incluso nel pacchetto** (`.onnx` con il suo
-  `.onnx.json`), letto dalla stessa sherpa-onnx delle voci Piper. Così chi trova o addestra
+  velocità, **oppure un modello Piper incluso nel pacchetto** (nel formato di sherpa-onnx:
+  `.onnx` con `tokens.txt`, vedi l'esito della fase 2), letto dalla stessa sherpa-onnx
+  delle voci Piper. Così chi trova o addestra
   una voce Piper per il suo personaggio la mette nel pacchetto. Le voci clonate da un
   campione restano rimandate (ADR 0032): servono altri modelli e un'ADR loro.
 - Ogni campo si cambia anche dall'app, nella sezione Companion, senza toccare il JSON; il
@@ -216,6 +217,64 @@ Ripreso dopo le ADR 0032 e 0035 (voce e corsia della voce). Decisioni dell'utent
 
 Prima esce la **1.5.0** con trascrizione e voce (ADR 0031, 0032, 0034, 0035), quando
 l'utente le ha provate; il companion arriva nella **1.6.0**.
+
+## Esito della fase 1 (30-11-2026)
+
+1. **Finestra e passaggio dei clic (punto 1 di "Da verificare").** Tauri 2.12 ha tutto:
+   finestra trasparente senza bordi né ombra, sempre in primo piano, fuori dalla barra delle
+   applicazioni, aperta senza prendere il fuoco. Il passaggio dei clic lo decide il guscio:
+   ogni 40 ms confronta il mouse con il rettangolo dell'immagine disegnata, che la finestra
+   gli manda, e chiama `set_ignore_cursor_events` solo quando cambia. Niente scatti visti.
+2. **Esclusione dalle catture (punto 2).** `content_protected` di Tauri usa
+   `WDA_EXCLUDEFROMCAPTURE`: in una cattura dello schermo fatta con `CopyFromScreen` il
+   personaggio non c'è.
+3. **Movimento.** La finestra è alta quanto il personaggio più lo spazio del fumetto (fase
+   2), larga almeno 320 pixel. Cammina solo se poggia sul bordo basso dell'area di lavoro
+   (tolleranza 48 pixel): trascinato altrove resta lì; lasciato vicino al bordo si appoggia e
+   riprende. Uno spostamento non chiesto dal cammino conta come trascinamento. La posizione si
+   salva con il nome dello schermo dopo 0,7 s di fermo; se lo schermo non c'è più torna in
+   basso a destra su quello principale. Dorme dopo i minuti scelti di PC inattivo
+   (`GetLastInputInfo`) e si sveglia contento.
+4. **Pacchetti.** `companion.json` di formato 1 come descritto sopra; un VRM per ora si
+   rifiuta con un messaggio chiaro (fase 5). Limiti: 200 file e 300 MB per pacchetto, 20 MB
+   per immagine; collegamenti e percorsi che escono dalla cartella rifiutati. Le immagini
+   passano alla finestra come indirizzi `data:` (la CSP resta quella di prima); l'elenco
+   carica solo l'immagine "fermo". I personaggi entrano nei backup (`companions/`).
+5. **Carattere da leggere.** Si ricorda l'impronta SHA-256 del carattere visto: un
+   personaggio importato (o sostituito) chiede conferma, mostrando il carattere, prima di
+   essere usato; quello scritto o modificato nell'app conta come visto.
+6. **RAM (punto 3):** non misurata ancora; da guardare nell'app installata, con Pino.
+7. Chiudere la finestra principale con il companion aperto, se l'app non deve restare
+   nell'area di notifica, chiude tutto come prima.
+
+## Esito della fase 2 (30-11-2026)
+
+1. **Una conversazione della chat, non una sessione di agente.** Il "cervello" è una
+   conversazione normale, creata la prima volta e ricordata nelle impostazioni del
+   companion: ha già tutto quello che l'ADR chiedeva all'agente (modello, prompt di sistema,
+   strumenti con le conferme e il registro, "riassumi" a contesto pieno, che si accende da
+   solo) e si vede nella Chat. Una sessione di agente è pensata per un compito con un
+   inizio e una fine e non riassume. Il modello e il carattere sono quelli scelti nella
+   pagina Companion; gli strumenti si scelgono aprendo la conversazione nella Chat.
+2. **Prompt di sistema:** il carattere (solo se l'utente l'ha visto), più due righe su
+   come rispondere nel fumetto e sui segni delle emozioni, nella lingua dell'interfaccia
+   (`[felice]`, `[triste]`, `[sorpreso]` e le emozioni in più). La finestra toglie il segno
+   da fumetto e lettura; nella Chat resta visibile.
+3. **Premi e parla con una scorciatoia globale** (`tauri-plugin-global-shortcut`). Con la
+   scorciatoia della chat, il companion la registra solo mentre la finestra principale non
+   ha il fuoco (altrimenti la toglierebbe alla chat). Il microfono è quello della
+   dettatura (ADR 0032/0035): provato dal vivo, Parakeet in memoria si carica in 6,7 s e
+   trascrive una frase in 0,2 s. Windows ripete il messaggio della scorciatoia finché il
+   tasto è giù: le ripetizioni e una pressione entro 0,5 s dal rilascio si ignorano.
+4. **La voce del personaggio:** una voce dell'app oppure una voce Piper/VITS nel formato
+   di sherpa-onnx dentro il pacchetto (`model`, `tokens`, `espeakData` facoltativa). Il
+   formato cambia rispetto alla fase 1 (`config` → `tokens`): una voce Piper "grezza" non ha
+   i metadati che sherpa-onnx esige, e senza quelli la libreria chiude il programma invece
+   di dare un errore; per questo prima di caricarla si cerca `sample_rate` nel file.
+5. **La bocca:** il thread che parla manda ogni 50 ms il volume dell'audio in coda
+   (`VoiceEvent::Output`); sopra una soglia la finestra mostra "bocca aperta", sotto "bocca
+   chiusa" (o "parla", se il personaggio non le ha). Provato: 86 eventi in una risposta.
+6. **Conferme nel fumetto:** "Consenti" (una volta) o "Rifiuta". "Sempre" resta nella Chat.
 
 ## Rimandato
 

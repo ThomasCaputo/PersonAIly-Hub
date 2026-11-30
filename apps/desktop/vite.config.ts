@@ -26,6 +26,13 @@ export default defineConfig(() => ({
   // nel file principale: si carica dopo l'apertura della finestra.
   build: {
     chunkSizeWarningLimit: 700,
+    // Due pagine: la finestra principale e quella, leggera, del companion (ADR 0033).
+    rollupOptions: {
+      input: {
+        main: "index.html",
+        companion: "companion.html",
+      },
+    },
   },
 
   // Vite options tailored for Tauri development and only applied in `tauri dev` or `tauri build`
