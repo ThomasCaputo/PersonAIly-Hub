@@ -465,15 +465,8 @@ impl Core {
     }
 
     /// Annota l'esito e lo manda a chi mostra le notifiche.
-    fn finish_schedule(&self, schedule: &Schedule, finished: Finished) {
+    fn finish_schedule(&self, schedule: &Schedule, mut finished: Finished) {
         let store = self.store();
-        let _ = store.set_schedule_result(
-            schedule.id,
-            Timestamp::now().as_second(),
-            finished.outcome,
-            finished.note.as_deref(),
-            finished.session_id,
-        );
         let agent_name = store
             .agent(schedule.agent_id)
             .map(|a| a.name)
@@ -501,6 +494,18 @@ impl Core {
             }
             None => (String::new(), 0),
         };
+        // Con azioni rifiutate il lavoro non è davvero finito, anche se il
+        // modello lo dice: l'esito lo segnala e "solo se qualcosa va storto" avvisa.
+        if finished.outcome == ScheduleOutcome::Done && refused > 0 {
+            finished.outcome = ScheduleOutcome::Partial;
+        }
+        let _ = store.set_schedule_result(
+            schedule.id,
+            Timestamp::now().as_second(),
+            finished.outcome,
+            finished.note.as_deref(),
+            finished.session_id,
+        );
         drop(store);
         let notify = match schedule.notify {
             NotifyWhen::Always => true,

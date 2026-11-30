@@ -89,7 +89,10 @@ impl Core {
                     license: v.license,
                     license_url: v.license_url,
                     commercial: v.commercial,
-                    installed: voice::piper_files(&data_dir, v.id).is_some(),
+                    // Senza la libreria della versione in uso la voce non parla:
+                    // si mostra da scaricare, e il download prende solo la libreria.
+                    installed: voice::sherpa_installed(&data_dir)
+                        && voice::piper_files(&data_dir, v.id).is_some(),
                 })
                 .collect(),
             sherpa_version: voice::sherpa::SHERPA_ONNX_VERSION,
@@ -104,7 +107,8 @@ impl Core {
                 size_bytes: voice::DICTATION_MODEL.size,
                 license: voice::DICTATION_LICENSE,
                 license_url: voice::DICTATION_LICENSE_URL,
-                installed: voice::dictation_files(&self.data_dir).is_some(),
+                installed: voice::sherpa_installed(&self.data_dir)
+                    && voice::dictation_files(&self.data_dir).is_some(),
                 // Occupato vuol dire che si sta caricando o sta trascrivendo.
                 loaded: self
                     .voice
@@ -194,7 +198,17 @@ impl Core {
             &voice::sherpa_release_url(),
             voice::SHERPA_FILES,
         )
-        .await
+        .await?;
+        // Le versioni precedenti non servono più (circa 8 MB ciascuna).
+        if let Ok(entries) = std::fs::read_dir(&bin_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() && entry.file_name() != voice::sherpa::SHERPA_ONNX_VERSION {
+                    let _ = std::fs::remove_dir_all(&path);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Scarica una voce Piper; se manca, prima scarica sherpa-onnx. Termina a

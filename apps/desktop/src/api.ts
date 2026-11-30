@@ -171,6 +171,8 @@ export type Message = {
   toolName: string | null;
   /** Per un messaggio `tool`: lo strumento è fallito o è stato negato. */
   isError: boolean;
+  /** Per una risposta: l'utente l'ha interrotta a metà. */
+  interrupted?: boolean;
   attachments: AttachmentInfo[];
   /** Il messaggio a cui risponde; null per il primo. */
   parentId: number | null;
@@ -352,7 +354,7 @@ export type Recurrence =
 export type OnConflict = "wait" | "replace";
 export type OnMissed = "catchUp" | "skip";
 export type NotifyWhen = "always" | "problems" | "never";
-export type ScheduleOutcome = "done" | "failed" | "stopped" | "skipped";
+export type ScheduleOutcome = "done" | "partial" | "failed" | "stopped" | "skipped";
 
 /** Una pianificazione: un agente, un compito e quando eseguirlo (ADR 0028). */
 export type Schedule = {

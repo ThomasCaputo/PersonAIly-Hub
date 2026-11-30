@@ -805,6 +805,8 @@ fn schedule_notice(english: bool, event: &ScheduleEvent) -> (String, String) {
     let title = match (event.outcome, english) {
         (ScheduleOutcome::Done, false) => format!("{name} ha finito"),
         (ScheduleOutcome::Done, true) => format!("{name} finished"),
+        (ScheduleOutcome::Partial, false) => format!("{name} ha finito in parte"),
+        (ScheduleOutcome::Partial, true) => format!("{name} partly finished"),
         (ScheduleOutcome::Failed, false) => format!("{name}: lavoro non riuscito"),
         (ScheduleOutcome::Failed, true) => format!("{name} failed"),
         (ScheduleOutcome::Stopped, false) => format!("{name} si è fermato"),

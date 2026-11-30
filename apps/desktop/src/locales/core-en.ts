@@ -3,8 +3,28 @@
 // nucleo cambia uno di questi testi, va cambiato anche qui (altrimenti esce in
 // italiano, senza altri danni).
 
+/**
+ * Righe che il nucleo aggiunge dentro i risultati degli strumenti (uscita
+ * del terminale, elenchi troncati), tradotte una per una.
+ */
+export const TOOL_LINES_EN: Record<string, string> = {
+  "--- uscita ---": "--- output ---",
+  "--- errori ---": "--- errors ---",
+  "(nessuna uscita)": "(no output)",
+  "(cartella vuota)": "(empty folder)",
+  "… e altre non mostrate.": "… and more not shown.",
+  "[… risorsa troncata …]": "[… resource truncated …]",
+};
+
 /** Testi esatti. */
 export const CORE_EN: Record<string, string> = {
+  // Risultati degli strumenti
+  "Il server non offre risorse.": "The server offers no resources.",
+  "(risorsa vuota)": "(empty resource)",
+  "Elenca le risorse (documenti, file, dati) che il server mette a disposizione, con il loro indirizzo.":
+    "Lists the resources (documents, files, data) the server makes available, with their address.",
+  "Legge una risorsa del server dato il suo indirizzo (uri), preso da list_resources.":
+    "Reads a server resource given its address (uri), taken from list_resources.",
   // Avvisi sotto le risposte
   "La risposta è stata troncata: raggiunto il limite di token per risposta.":
     "The reply was cut off: the per-reply token limit was reached.",
@@ -368,6 +388,10 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
     "$1 contains no readable text (a PDF made only of images?).",
   ],
   [
+    /^Il servizio ha risposto con un errore \((.*?)\): (.*)\. Il modello potrebbe non essere più disponibile: premi «Aggiorna modelli» in Impostazioni → Provider cloud o scegline un altro\.$/s,
+    "The service replied with an error ($1): $2. The model may no longer be available: press “Refresh models” in Settings → Cloud providers or choose another one.",
+  ],
+  [
     /^Il servizio ha risposto con un errore \((.*?)\): (.*)\. Controlla la chiave API\.$/s,
     "The service replied with an error ($1): $2. Check the API key.",
   ],
@@ -390,8 +414,8 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
   [/^risposta illeggibile \((.*)\)\.$/s, "unreadable reply ($1)."],
   [/^collegamento interrotto \((.*)\)\.$/s, "connection interrupted ($1)."],
   [
-    /^ha risposto (.*?)\. Controlla le intestazioni \(per esempio il token in Authorization\)\.(.*)$/s,
-    "replied $1. Check the headers (for example the token in Authorization).$2",
+    /^ha risposto (.*?)\. Controlla le intestazioni \(per esempio il token in Authorization\), oppure scegli «Accesso dal browser \(OAuth\)» e fai l'accesso\.(.*)$/s,
+    "replied $1. Check the headers (for example the token in Authorization), or choose “Sign in from the browser (OAuth)” and sign in.$2",
   ],
   [/^ha risposto (.*?)\. Controlla l'indirizzo\.(.*)$/s, "replied $1. Check the address.$2"],
   [/^ha risposto (.*?)\.(.*)$/s, "replied $1.$2"],
@@ -470,6 +494,10 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
     "The command exceeded the time limit of $1 seconds and was terminated.",
   ],
   [/^Codice di uscita: (.*)$/s, "Exit code: $1"],
+  [/^Creato (.*) \((\d+) caratteri\)\.$/s, "Created $1 ($2 characters)."],
+  [/^Sostituito (.*) \((\d+) caratteri\)\.$/s, "Replaced $1 ($2 characters)."],
+  [/^Modificato (.*)\.$/s, "Edited $1."],
+  [/^Testo di (.*?):\n(.*)$/s, "Text of $1:\n$2"],
   [/^La cartella (.*) non esiste\.$/s, "The folder $1 does not exist."],
   [/^Impossibile avviare il comando: (.*)$/s, "Cannot start the command: $1"],
   [/^Il motore di ricerca ha risposto con un errore \((.*)\)\.$/s, "The search engine replied with an error ($1)."],

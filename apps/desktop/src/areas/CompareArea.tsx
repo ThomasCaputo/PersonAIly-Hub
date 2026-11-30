@@ -45,7 +45,28 @@ const emptySide = (model: ModelRef): Side => ({
 /** Strumenti spenti: si confrontano le risposte, non le azioni. */
 const NO_TOOLS = { files: false, web: false, terminal: false, permission: "ask" as const };
 
-type Props = { status: RuntimeStatus | null; providers: ProviderInfo[] };
+type Props = {
+  status: RuntimeStatus | null;
+  providers: ProviderInfo[];
+  /** L'ultimo modello scelto in chat. */
+  lastModel: ModelRef;
+};
+
+/**
+ * Il modello di partenza della colonna destra: un secondo modello locale già
+ * caricato, se c'è; altrimenti l'ultimo modello cloud usato in chat; solo in
+ * mancanza d'altro il primo modello cloud dell'elenco.
+ */
+function rightDefault(status: RuntimeStatus | null, providers: ProviderInfo[], lastModel: ModelRef): ModelRef | null {
+  const second = (status?.models ?? []).find((m) => !m.primary);
+  if (second) return { kind: "local", path: second.modelPath };
+  if (lastModel.kind === "cloud") {
+    const provider = providers.find((p) => p.id === lastModel.providerId && p.hasKey);
+    if (provider?.models.some((m) => m.id === lastModel.model)) return lastModel;
+  }
+  const firstCloud = providers.find((p) => p.hasKey && p.models.length > 0);
+  return firstCloud ? { kind: "cloud", providerId: firstCloud.id, model: firstCloud.models[0].id } : null;
+}
 
 /**
  * Confronto tra due modelli: lo stesso messaggio va a entrambi, le risposte
@@ -56,11 +77,11 @@ type Props = { status: RuntimeStatus | null; providers: ProviderInfo[] };
  * locali ne gira uno alla volta: si confronta di solito un locale con un
  * cloud, o due cloud.
  */
-export function CompareArea({ status, providers }: Props) {
-  const firstCloud = providers.find((p) => p.hasKey && p.models.length > 0);
+export function CompareArea({ status, providers, lastModel }: Props) {
+  const right = rightDefault(status, providers, lastModel);
   const [sides, setSides] = useState<[Side, Side]>(() => [
     emptySide({ kind: "local" }),
-    emptySide(firstCloud ? { kind: "cloud", providerId: firstCloud.id, model: firstCloud.models[0].id } : { kind: "local" }),
+    emptySide(right ?? { kind: "local" }),
   ]);
   const [draft, setDraft] = useState("");
   const buffers = useRef<[string, string]>(["", ""]);
@@ -76,15 +97,18 @@ export function CompareArea({ status, providers }: Props) {
     });
   }, []);
 
-  // Il primo provider con chiave può arrivare dopo l'apertura della pagina.
+  // Provider e modelli caricati possono arrivare dopo l'apertura della pagina:
+  // finché la colonna destra è ancora sul modello locale principale, si sposta.
+  const rightKey = right ? JSON.stringify(right) : "";
   useEffect(() => {
-    if (!firstCloud) return;
+    if (!rightKey) return;
+    const model = JSON.parse(rightKey) as ModelRef;
     setSides((current) =>
-      current[1].conversationId === null && current[1].model.kind === "local"
-        ? [current[0], { ...current[1], model: { kind: "cloud", providerId: firstCloud.id, model: firstCloud.models[0].id } }]
+      current[1].conversationId === null && current[1].model.kind === "local" && !current[1].model.path
+        ? [current[0], { ...current[1], model }]
         : current,
     );
-  }, [firstCloud]);
+  }, [rightKey]);
 
   const flush = useCallback(() => {
     timer.current = null;

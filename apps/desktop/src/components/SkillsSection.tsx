@@ -2,6 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { api, type Skill, type SkillDraft } from "../api";
 import { t, tc } from "../i18n";
+import { confirmAction } from "../dialogs";
 
 const EMPTY: SkillDraft = { name: "", description: "", instructions: "" };
 
@@ -48,7 +49,7 @@ export function SkillsSection() {
       let outcome = await api.importSkill(picked, false);
       if (outcome.existing) {
         const question = t("Esiste già la skill «{name}»: sostituirla con quella scelta?", { name: outcome.existing });
-        if (!window.confirm(question)) return;
+        if (!(await confirmAction(question))) return;
         outcome = await api.importSkill(picked, true);
       }
       if (outcome.installed) setNotice(t("Skill «{name}» importata.", { name: outcome.installed.name }));
@@ -61,8 +62,8 @@ export function SkillsSection() {
       setDraft(null);
     });
 
-  const remove = (skill: Skill) => {
-    if (!window.confirm(t("Eliminare la skill «{name}» con tutti i suoi file?", { name: skill.name }))) return;
+  const remove = async (skill: Skill) => {
+    if (!await confirmAction(t("Eliminare la skill «{name}» con tutti i suoi file?", { name: skill.name }))) return;
     run(() => api.deleteSkill(skill.name));
   };
 

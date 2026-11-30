@@ -81,9 +81,9 @@ impl Core {
         line(
             "llama.cpp",
             format!(
-                "installate [{}], scelta {:?}, prevista {}",
+                "installate [{}], scelta {}, prevista {}",
                 engines.join(", "),
-                self.engine_variant(),
+                chosen(self.engine_variant()),
                 local::LLAMA_CPP_BUILD
             ),
         );
@@ -95,9 +95,9 @@ impl Core {
         line(
             "whisper.cpp",
             format!(
-                "installate [{}], scelta {:?}, prevista {}, modello {}, {:?}",
+                "installate [{}], scelta {}, prevista {}, modello {}, {:?}",
                 whisper.join(", "),
-                transcription.variant,
+                chosen(transcription.variant),
                 whisper::WHISPER_CPP_BUILD,
                 transcription
                     .model
@@ -187,4 +187,11 @@ impl Core {
         }
         log::redact(&out)
     }
+}
+
+/// La variante scelta dall'utente, o «automatica» se non ne ha scelta una.
+fn chosen(variant: Option<impl std::fmt::Debug>) -> String {
+    variant
+        .map(|v| format!("{v:?}"))
+        .unwrap_or_else(|| "automatica".into())
 }

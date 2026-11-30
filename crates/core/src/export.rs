@@ -72,6 +72,12 @@ pub fn markdown(conversation: &Conversation, messages: &[Message], english: bool
                     out.push_str(m.content.trim_end());
                     out.push('\n');
                 }
+                if m.interrupted {
+                    out.push_str(&format!(
+                        "\n_{}_\n",
+                        label("(risposta interrotta)", "(reply interrupted)")
+                    ));
+                }
                 if !m.tool_calls.is_empty() {
                     let names: Vec<&str> = m.tool_calls.iter().map(|c| c.name.as_str()).collect();
                     if !m.content.trim().is_empty() {

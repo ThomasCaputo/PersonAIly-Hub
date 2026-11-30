@@ -2,6 +2,7 @@ import { open } from "@tauri-apps/plugin-dialog";
 import { useEffect, useState } from "react";
 import { api, type PluginRecord } from "../api";
 import { t, tc } from "../i18n";
+import { confirmAction } from "../dialogs";
 
 /** Le parti di un plugin in una riga: "2 skill · 1 server MCP · …". */
 function parts(p: PluginRecord): string {
@@ -43,7 +44,7 @@ export function PluginsSection({ onChanged }: { onChanged?: () => void }) {
           "Il plugin «{name}» è già installato. Sostituirlo? Skill, server MCP e agenti che aveva creato verranno ricreati: le modifiche fatte a loro andranno perse.",
           { name: outcome.existing },
         );
-        if (!window.confirm(question)) return;
+        if (!(await confirmAction(question))) return;
         outcome = await api.importPlugin(picked, true);
       }
       if (outcome.installed) setInstalled(outcome.installed);
@@ -59,7 +60,7 @@ export function PluginsSection({ onChanged }: { onChanged?: () => void }) {
       "Disinstallare il plugin «{name}»? Si eliminano anche le sue skill, i suoi server MCP (con i loro segreti) e i suoi agenti.",
       { name: p.name },
     );
-    if (!window.confirm(question)) return;
+    if (!(await confirmAction(question))) return;
     setError(null);
     setInstalled(null);
     await api.uninstallPlugin(p.name).catch((e) => setError(String(e)));

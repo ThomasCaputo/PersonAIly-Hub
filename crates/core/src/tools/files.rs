@@ -205,9 +205,10 @@ pub fn write_file(path: &str, content: &str, folders: &[PathBuf]) -> Result<Stri
         std::fs::create_dir_all(parent)?;
     }
     write_atomic(&file, content.as_bytes())?;
+    // Le due frasi per intero: l'interfaccia le traduce (locales/core-en.ts).
+    let verb = if existed { "Sostituito " } else { "Creato " };
     Ok(format!(
-        "{} {} ({} caratteri).",
-        if existed { "Sostituito" } else { "Creato" },
+        "{verb}{} ({} caratteri).",
         shown(&file, folders),
         content.chars().count()
     ))

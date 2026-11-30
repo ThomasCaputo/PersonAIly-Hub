@@ -292,6 +292,10 @@ toolCallId: string | null, toolName: string | null,
  */
 isError: boolean, 
 /**
+ * Per una risposta: l'utente l'ha interrotta a metà.
+ */
+interrupted: boolean, 
+/**
  * Nome e tipo degli allegati, per l'interfaccia.
  */
 attachments: Array<AttachmentInfo>, 
@@ -565,7 +569,7 @@ export type OnMissed = "catchUp" | "skip";
 
 export type NotifyWhen = "always" | "problems" | "never";
 
-export type ScheduleOutcome = "done" | "failed" | "stopped" | "skipped";
+export type ScheduleOutcome = "done" | "partial" | "failed" | "stopped" | "skipped";
 
 export type ScheduleEvent = { scheduleId: number, agentName: string, outcome: ScheduleOutcome, 
 /**

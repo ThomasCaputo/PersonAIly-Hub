@@ -24,7 +24,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 
-use crate::{ApiError, ApiResult, ApiState, Outgoing, on_disconnect, sse_json, sse_stream};
+use crate::{
+    ApiError, ApiJson, ApiResult, ApiState, Outgoing, on_disconnect, sse_json, sse_stream,
+};
 
 /// Nome del modello locale caricato.
 pub(crate) const LOCAL_MODEL: &str = "local";
@@ -368,7 +370,7 @@ fn completion_id() -> String {
 
 async fn chat_completions(
     State(state): State<ApiState>,
-    Json(request): Json<CompletionRequest>,
+    ApiJson(request): ApiJson<CompletionRequest>,
 ) -> ApiResult<Response> {
     let model = parse_model(&request.model)
         .and_then(|m| resolve_local(m, &state.core.loaded_models()))

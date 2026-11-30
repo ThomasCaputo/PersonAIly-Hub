@@ -251,9 +251,9 @@ pub fn piper_voice(id: &str) -> Option<&'static PiperVoice> {
 /// dentro (MT), così non servono le librerie di Visual C++.
 #[cfg(windows)]
 pub const SHERPA_FILES: &[EngineFile] = &[EngineFile {
-    name: "sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-lib.tar.bz2",
-    size: 8_551_938,
-    sha256: "61a0b0371b54554c65068f994c83de482e78928fa9d0b7dfb7c35a451595e7fb",
+    name: "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-lib.tar.bz2",
+    size: 8_032_957,
+    sha256: "b8eedf41bd6d3779218887b48367bb7a3ece5aaa7667f01f69ee823a12b0a9e7",
 }];
 #[cfg(not(windows))]
 pub const SHERPA_FILES: &[EngineFile] = &[];
@@ -274,7 +274,10 @@ pub fn sherpa_bin_dir(data_dir: &Path) -> PathBuf {
 pub fn sherpa_lib_dir(data_dir: &Path) -> PathBuf {
     sherpa_bin_dir(data_dir)
         .join(sherpa::SHERPA_ONNX_VERSION)
-        .join("sherpa-onnx-v2.0.3-win-x64-shared-MT-Release-lib")
+        .join(format!(
+            "sherpa-onnx-v{}-win-x64-shared-MT-Release-lib",
+            sherpa::SHERPA_ONNX_VERSION
+        ))
         .join("lib")
 }
 

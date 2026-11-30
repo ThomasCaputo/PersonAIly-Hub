@@ -125,6 +125,7 @@ export const EN: Record<string, string> = {
   "Arrivato qui l'agente si ferma e aspetta che tu gli risponda.": "At this point the agent stops and waits for your reply.",
   "Salva": "Save",
   "Annulla": "Cancel",
+  "Continua": "Continue",
   "consentita dai permessi": "allowed by permissions",
   "confermata da te": "approved by you",
   "negata da te": "denied by you",
@@ -807,6 +808,13 @@ export const EN: Record<string, string> = {
 
   // ── Più modelli locali (ADR 0029) ──
   "+{n} altri": "+{n} more",
+  "+1 altro": "+1 more",
+  "risposta interrotta": "reply interrupted",
+  "Finito in parte (azioni rifiutate)": "Partly finished (actions refused)",
+  "https://esempio.it/mcp": "https://example.com/mcp",
+  "-y\n@nome/server-mcp": "-y\n@name/mcp-server",
+  "Scarica dalla memoria {name}": "Unload {name} from memory",
+  "Scarica dalla memoria tutti i modelli locali": "Unload all local models from memory",
   "Il principale ({name})": "The primary one ({name})",
   "{model} (non caricato)": "{model} (not loaded)",
   "Da caricare quando parte": "Loaded when it starts",

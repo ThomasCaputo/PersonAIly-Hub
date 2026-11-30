@@ -3,7 +3,6 @@ import { open } from "@tauri-apps/plugin-dialog";
 import {
   api,
   isActive,
-  modelFileName,
   usd,
   type ActionRecord,
   type Agent,
@@ -24,6 +23,8 @@ import { FallbackChoice } from "../components/FallbackSection";
 import { callsById, ModelPicker, ToolResult, toolLabel } from "./ChatArea";
 import { locale, msg, t, tc } from "../i18n";
 import { SchedulesTab } from "../components/SchedulesTab";
+import { confirmAction } from "../dialogs";
+import { localModelName, useChatModels } from "../localModels";
 
 type Props = {
   status: RuntimeStatus | null;
@@ -438,17 +439,18 @@ function SessionView({ id, onChanged, onDeleted }: { id: number; onChanged: () =
       await api.deleteAgentSession(id);
       onDeleted();
     });
-  const restore = () => {
+  const restore = async () => {
     if (!session) return;
     const folders = session.restorePoints.map((p) => p.folder).join("\n");
     const question = t(
       "Riportare queste cartelle a com'erano prima della sessione?\n\n{folders}\n\nI file cambiati tornano indietro e quelli creati dopo spariscono. Prima viene salvato lo stato attuale: ripetendo il comando si annulla il ripristino.",
       { folders },
     );
-    if (!window.confirm(question)) return;
+    if (!(await confirmAction(question))) return;
     act(async () => {
       setSession(await api.restoreAgentSession(id));
-      setRestored(true);
+      // Ogni ripristino annulla il precedente: il pulsante alterna Annulla/Rifai.
+      setRestored((r) => !r);
     });
   };
 
@@ -611,6 +613,7 @@ function AgentsTab({
 }) {
   const [editing, setEditing] = useState<Agent | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const library = useChatModels();
 
   const act = (action: () => Promise<unknown>) => {
     setError(null);
@@ -671,9 +674,9 @@ function AgentsTab({
               </button>
               <button
                 className="btn"
-                onClick={() => {
+                onClick={async () => {
                   if (
-                    window.confirm(
+                    await confirmAction(
                       t("Eliminare l'agente «{name}»? Le sue sessioni restano, le sue pianificazioni no.", {
                         name: a.name,
                       }),
@@ -688,7 +691,7 @@ function AgentsTab({
             </div>
           </div>
           <div className="card-body dim">
-            {modelLabel(a, providers)} ·{" "}
+            {modelLabel(a, providers, library)} ·{" "}
             {a.folders.length > 0 ? a.folders.map(baseName).join(", ") : t("nessuna cartella")} ·{" "}
             {[
               a.tools.files && t("file"),
@@ -707,9 +710,9 @@ function AgentsTab({
   );
 }
 
-function modelLabel(agent: Agent, providers: ProviderInfo[]): string {
+function modelLabel(agent: Agent, providers: ProviderInfo[], library: ModelInfo[]): string {
   if (agent.model.kind === "local") {
-    return agent.model.path ? modelFileName(agent.model.path) : t("Modello locale principale");
+    return agent.model.path ? localModelName(agent.model.path, library) : t("Modello locale principale");
   }
   const { providerId, model } = agent.model;
   const provider = providers.find((p) => p.id === providerId);
@@ -747,10 +750,7 @@ function AgentEditor({
   // Gli altri agenti, che questo può scegliere come aiutanti (AG-8).
   const [otherAgents, setOtherAgents] = useState<Agent[]>([]);
   /** I modelli della libreria, che l'agente può caricare da solo (ADR 0029). */
-  const [library, setLibrary] = useState<ModelInfo[]>([]);
-  useEffect(() => {
-    api.listModels().then(setLibrary).catch(() => {});
-  }, []);
+  const library = useChatModels();
   useEffect(() => {
     api
       .listAgents()
@@ -1101,7 +1101,7 @@ function ActionLogRetention({
   };
 
   const clear = async () => {
-    if (!window.confirm(t("Eliminare tutte le voci del registro? Non si possono recuperare."))) return;
+    if (!(await confirmAction(t("Eliminare tutte le voci del registro? Non si possono recuperare.")))) return;
     try {
       const removed = await api.clearActions();
       setMessage(t("Eliminate {n} voci.", { n: removed }));

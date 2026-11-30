@@ -34,7 +34,7 @@ import { ToolRequestCard, ToolsBar } from "../components/ToolsBar";
 import { PromptMenu, type PromptMenuHandle } from "../components/PromptMenu";
 import { audioLabel, useAudioAttachments } from "../components/AudioAttachments";
 import { MicButton } from "../components/MicButton";
-import { currentLanguage, msg, num, t, tc } from "../i18n";
+import { currentLanguage, msg, num, t, tc, tcTool } from "../i18n";
 import logoUrl from "../assets/logo.svg";
 
 const attachmentFilters = () => [
@@ -829,7 +829,10 @@ export function ChatArea({
                 role="article"
                 aria-label={m.role === "user" ? t("Tu") : (m.model ?? t("Modello"))}
               >
-                <div className="message-role">{m.role === "user" ? t("Tu") : (m.model ?? t("Modello"))}</div>
+                <div className="message-role">
+                  {m.role === "user" ? t("Tu") : (m.model ?? t("Modello"))}
+                  {m.saved?.interrupted && <span className="dim"> · {t("risposta interrotta")}</span>}
+                </div>
                 {m.key === "streaming" && reasoning && !m.content && <div className="reasoning">{reasoning}</div>}
                 {m.saved && m.saved.attachments.length > 0 && (
                   <div className="attachment-list">
@@ -1195,7 +1198,8 @@ export function ToolResult({ message, call }: { message: Message; call?: ToolCal
   const thought = callThought(args);
   // Tutto su una riga: con il JSON formattato dei server MCP la prima riga
   // sarebbe solo «[» o «{». Se c'è un pensiero, conta più dei contatori.
-  const firstLine = (thought ?? message.content).replace(/\s+/g, " ").trim();
+  const content = tcTool(message.content);
+  const firstLine = (thought ?? content).replace(/\s+/g, " ").trim();
   return (
     <details className={message.isError ? "tool-result failed" : "tool-result"}>
       <summary>
@@ -1208,7 +1212,7 @@ export function ToolResult({ message, call }: { message: Message; call?: ToolCal
                 : t("{label} non riuscita", { label })
             : label}
         </span>
-        <span className="dim"> · {firstLine.length > 90 ? `${tc(firstLine).slice(0, 90)}…` : tc(firstLine)}</span>
+        <span className="dim"> · {firstLine.length > 90 ? `${firstLine.slice(0, 90)}…` : firstLine}</span>
       </summary>
       {hasArgs && (
         <>
@@ -1219,7 +1223,7 @@ export function ToolResult({ message, call }: { message: Message; call?: ToolCal
           <div className="tool-section dim">{t("Risultato")}</div>
         </>
       )}
-      <pre className="tool-preview">{message.isError ? tc(message.content) : message.content}</pre>
+      <pre className="tool-preview">{content}</pre>
     </details>
   );
 }

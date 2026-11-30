@@ -233,3 +233,24 @@ async fn endpoint_compatibile_openai() {
     assert_eq!(no_model.status(), 400);
     f.close().await;
 }
+
+#[tokio::test]
+async fn un_corpo_illeggibile_risponde_in_json() {
+    let f = Fixture::new("malformed", InstanceKind::App).await;
+    let reply = f
+        .post("/v1/chat/completions")
+        .header("content-type", "application/json")
+        .body("{ non è json")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(reply.status(), 400);
+    let body: Value = reply.json().await.unwrap();
+    assert_eq!(body["error"]["type"], "invalid_request_error");
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .is_some_and(|m| !m.is_empty())
+    );
+    f.close().await;
+}

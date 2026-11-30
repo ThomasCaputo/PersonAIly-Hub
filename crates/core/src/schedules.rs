@@ -224,6 +224,9 @@ pub enum NotifyWhen {
 #[serde(rename_all = "camelCase")]
 pub enum ScheduleOutcome {
     Done,
+    /// Finita, ma con azioni rifiutate perché chiedevano una conferma: il
+    /// resoconto del modello può dire di averle fatte comunque.
+    Partial,
     Failed,
     Stopped,
     Skipped,
@@ -233,6 +236,7 @@ impl ScheduleOutcome {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Done => "done",
+            Self::Partial => "partial",
             Self::Failed => "failed",
             Self::Stopped => "stopped",
             Self::Skipped => "skipped",
@@ -242,6 +246,7 @@ impl ScheduleOutcome {
     pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "done" => Self::Done,
+            "partial" => Self::Partial,
             "failed" => Self::Failed,
             "stopped" => Self::Stopped,
             "skipped" => Self::Skipped,

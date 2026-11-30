@@ -508,6 +508,11 @@ pub(crate) async fn http_error(response: reqwest::Response) -> Error {
     let hint = match status.as_u16() {
         401 | 403 => " Controlla la chiave API.",
         429 => " Troppe richieste o credito esaurito: riprova più tardi.",
+        // Un modello ritirato che il servizio elenca ancora (il testo dell'errore
+        // parla del modello; un indirizzo sbagliato no).
+        404 if body.to_ascii_lowercase().contains("model") => {
+            " Il modello potrebbe non essere più disponibile: premi «Aggiorna modelli» in Impostazioni → Provider cloud o scegline un altro."
+        }
         _ => "",
     };
     let message = error_message(&body);

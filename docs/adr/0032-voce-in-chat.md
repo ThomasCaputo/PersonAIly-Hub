@@ -178,3 +178,15 @@ Dettagli decisi durante la realizzazione:
 
 Conversazione a mani libere, scorciatoia valida in tutto il sistema (servirà al
 companion), voce negli agenti e nell'API locale, voci cloud, voci clonate.
+
+## Correzione del 30-11-2026: sherpa-onnx torna alla 1.x
+
+Nelle prove dal vivo le voci Piper non producevano audio: dalla v2.0.0 sherpa-onnx ignora
+`espeak-ng-data` e vuole il testo già trasformato in fonemi da un programma esterno
+(`phoneme_codepoints`). Invece di aggiungere un fonemizzatore, l'app scarica la **v1.13.8**
+(10-09-2026), l'ultima 1.x, che usa ancora espeak-ng. Rispetto alla 2.0.3 cambiano due
+strutture usate: Kitten non ha `lexicon` (e così tornano al loro posto `max_num_sentences` e
+`silence_scale`) e il riconoscitore non ha `ctc_fst_decoder_config`. Le misure sono state
+rifatte compilando `c-api.h` della v1.13.8 con MSVC x64 (608 byte il riconoscitore, 448 la
+sintesi). Chi aveva la 2.0.3 vede le voci da scaricare di nuovo: il download prende solo
+la libreria e cancella la versione vecchia. Passare alla 2.x vorrà dire fornire i fonemi.

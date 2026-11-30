@@ -132,6 +132,34 @@ pub async fn fetch_models(
     Ok(models)
 }
 
+/// Se un modello cloud risponde in una chat. L'elenco in formato OpenAI non
+/// lo dice (Google AI Studio elenca anche embedding, voce, immagini, video,
+/// musica): si riconoscono dal nome i modelli che non generano testo, che
+/// in chat darebbero solo un errore 404.
+pub fn is_chat_model(id: &str) -> bool {
+    let name = id.rsplit('/').next().unwrap_or(id).to_ascii_lowercase();
+    const NOT_CHAT: [&str; 17] = [
+        "embed",
+        "tts",
+        "lyria",
+        "imagen",
+        "veo-",
+        "whisper",
+        "dall-e",
+        "gpt-image",
+        "moderation",
+        "rerank",
+        "transcribe",
+        "native-audio",
+        "-live",
+        "realtime",
+        "sora",
+        "babbage",
+        "davinci",
+    ];
+    name != "aqa" && !name.starts_with("aqa-") && !NOT_CHAT.iter().any(|p| name.contains(p))
+}
+
 /// Elenco modelli nel formato OpenAI: `{"data": [{"id": "..."}]}`. Alcuni
 /// servizi (OpenRouter) aggiungono nome e lunghezza del contesto.
 fn parse_openai_models(value: &Value) -> Vec<CloudModel> {
@@ -140,6 +168,21 @@ fn parse_openai_models(value: &Value) -> Vec<CloudModel> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        .filter(|m| {
+            // OpenRouter dice cosa produce il modello: senza testo non è da chat.
+            match m
+                .pointer("/architecture/output_modalities")
+                .and_then(Value::as_array)
+            {
+                Some(out) => out.iter().any(|o| o.as_str() == Some("text")),
+                None => true,
+            }
+        })
+        .filter(|m| {
+            m.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(is_chat_model)
+        })
         .filter_map(|m| {
             let id = m.get("id")?.as_str()?.to_string();
             Some(CloudModel {
@@ -280,6 +323,25 @@ mod tests {
         assert_eq!(models[1].context_length, Some(128000));
         assert_eq!(models[1].max_output_tokens, Some(8192));
         assert_eq!(models[0].input_price, None);
+    }
+
+    #[test]
+    fn scarta_i_modelli_che_non_sono_da_chat() {
+        let models = parse_openai_models(&json!({
+            "data": [
+                {"id": "models/gemini-3.5-flash"},
+                {"id": "models/gemini-embedding-001"},
+                {"id": "models/gemini-2.5-flash-preview-tts"},
+                {"id": "models/lyria-3"},
+                {"id": "models/aqa"},
+                {"id": "text-embedding-3-small"},
+                {"id": "gpt-4o"},
+                {"id": "immagini/modello", "architecture": {"output_modalities": ["image"]}},
+                {"id": "misto/modello", "architecture": {"output_modalities": ["text", "image"]}}
+            ]
+        }));
+        let ids: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["models/gemini-3.5-flash", "gpt-4o", "misto/modello"]);
     }
 
     #[test]

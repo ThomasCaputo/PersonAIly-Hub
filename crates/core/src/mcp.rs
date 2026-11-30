@@ -925,10 +925,14 @@ impl McpClient {
             {
                 let get = |key: &str| resource.get(key).and_then(Value::as_str).unwrap_or("");
                 let mut line = format!("- {}", get("uri"));
-                for (label, key) in [("", "name"), ("", "description"), ("tipo ", "mimeType")] {
+                for key in ["name", "description"] {
                     if !get(key).is_empty() {
-                        line.push_str(&format!(" — {label}{}", get(key)));
+                        line.push_str(&format!(" — {}", get(key)));
                     }
+                }
+                // Il tipo tra parentesi, senza parole: si legge in ogni lingua.
+                if !get("mimeType").is_empty() {
+                    line.push_str(&format!(" ({})", get("mimeType")));
                 }
                 lines.push(line);
             }
@@ -1981,7 +1985,7 @@ while ($true) {
         assert!(
             listed
                 .content
-                .contains("doc://guida — Guida — tipo text/markdown"),
+                .contains("doc://guida — Guida (text/markdown)"),
             "{}",
             listed.content
         );

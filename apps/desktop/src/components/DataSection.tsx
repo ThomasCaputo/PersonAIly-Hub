@@ -2,6 +2,7 @@ import { useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api } from "../api";
 import { t, tc } from "../i18n";
+import { confirmAction } from "../dialogs";
 
 const ZIP_FILTER = [{ name: "Backup", extensions: ["zip"] }];
 
@@ -44,7 +45,7 @@ export function DataSection() {
     run(async () => {
       const path = await open({ filters: ZIP_FILTER, title: t("Ripristina da un backup") });
       if (typeof path !== "string") return;
-      const ok = confirm(
+      const ok = await confirmAction(
         t(
           "Sostituire i dati attuali con quelli del backup?\n\n{path}\n\nL'app si riavvia: gli agenti al lavoro si fermano e il modello locale viene scaricato. I dati di adesso restano in una copia nella cartella backups.",
           { path },

@@ -19,6 +19,22 @@ The section of each version is also used as the release notes shown by the in-ap
 - Audio attached in the chat goes ahead of the files queued on the Transcription page, since it holds back sending the message.
 - Transcribed text is never written to the transcription engine's log, so it does not end up in the diagnostics report. A transcription part that hangs is stopped after 30 minutes and tried again.
 
+### Fixed
+- **Piper voices produced no audio**: sherpa-onnx 2.x no longer reads the espeak-ng data the voices need, so the app goes back to sherpa-onnx 1.13.8. If you had already downloaded a Piper voice, press "Download" again in Settings → Voice: only the library is downloaded, and the old version is removed.
+- **Confirmation dialogs never appeared and the action ran at once** (deleting servers, providers, skills, plugins, agents, schedules, presets and models, restoring a backup or an agent's folders, a new API token, clearing the action log, opening links in replies). They now show a real window and "Cancel" stops the action.
+- Single line breaks in replies are kept: a poem or a list written line by line no longer ends up on one line.
+- "Redo the changes" in an agent session switches the button back to "Undo the changes".
+- With the English interface, tool results are translated too (written files, terminal output, MCP resources and their descriptions), and so is the MCP 401/403 error with the OAuth hint.
+- Embedding models (local BERT-like ones, and cloud embedding, speech, image, video and music models) are no longer offered for chat, agents and schedules.
+- Compare starts the right column on a second loaded local model, or the last cloud model used in chat, instead of the first cloud model in the list.
+- A cloud model that answers "not found" suggests "Refresh models".
+- The command palette unloads one model at a time when several are loaded, or says it unloads them all; in Italian the status bar uses the singular "+1 altro".
+- A reply stopped halfway is marked "reply interrupted" in the chat and in the Markdown export.
+- A scheduled run with refused actions ends as "Partly finished" and notifies with "only if something goes wrong".
+- Agent cards and schedules show the model name used elsewhere ("Qwen2.5 7B Instruct") instead of the file name.
+- The local API answers a malformed JSON body with the usual `{"error": {...}}` object.
+- The diagnostics report says "automatica" instead of "None" when no engine variant is chosen; MCP form placeholders are in English with the English interface.
+
 ## [1.4.2] — 2026-11-27
 
 ### Changed

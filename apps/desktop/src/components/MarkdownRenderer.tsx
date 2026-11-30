@@ -8,6 +8,7 @@ import "highlight.js/styles/github-dark.css";
 import "katex/dist/katex.min.css";
 import { api } from "../api";
 import { t } from "../i18n";
+import { confirmAction, showAlert } from "../dialogs";
 
 /**
  * Testo del modello: Markdown con tabelle, codice evidenziato e formule.
@@ -18,7 +19,7 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ text }: { text: string
   return (
     <div className="markdown">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
+        remarkPlugins={[remarkGfm, remarkMath, remarkLineBreaks]}
         rehypePlugins={[rehypeKatex, rehypeHighlight]}
         components={{ a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink> }}
       >
@@ -29,6 +30,30 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ text }: { text: string
 });
 
 export default MarkdownRenderer;
+
+type MdNode = { type: string; value?: string; children?: MdNode[] };
+
+/**
+ * Gli a capo singoli diventano a capo veri, come nelle altre app di chat:
+ * in Markdown puro una poesia o un elenco scritto riga per riga finirebbe su
+ * un'unica riga. Tocca solo il testo normale, non il codice né le formule.
+ */
+function remarkLineBreaks() {
+  const visit = (node: MdNode) => {
+    if (!node.children) return;
+    node.children = node.children.flatMap((child) => {
+      if (child.type !== "text" || !child.value?.includes("\n")) {
+        visit(child);
+        return [child];
+      }
+      return child.value.split(/\r?\n/).flatMap((part, index): MdNode[] => {
+        const text: MdNode[] = part ? [{ type: "text", value: part }] : [];
+        return index === 0 ? text : [{ type: "break" }, ...text];
+      });
+    });
+  };
+  return (tree: MdNode) => visit(tree);
+}
 
 /**
  * Un collegamento scritto dal modello. Non si apre nella finestra dell'app
@@ -43,8 +68,8 @@ function ExternalLink({ href, children }: { href?: string; children: ReactNode }
     event.preventDefault();
     const settings = await api.securitySettings().catch(() => null);
     const ask = settings?.confirmLinks ?? true;
-    if (ask && !window.confirm(t("Aprire nel browser questo indirizzo?\n\n{url}", { url: href }))) return;
-    api.openExternal(href).catch((e) => window.alert(String(e)));
+    if (ask && !(await confirmAction(t("Aprire nel browser questo indirizzo?\n\n{url}", { url: href }), false))) return;
+    api.openExternal(href).catch((e) => showAlert(String(e)));
   };
 
   return (

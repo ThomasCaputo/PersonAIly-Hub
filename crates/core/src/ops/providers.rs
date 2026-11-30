@@ -35,6 +35,12 @@ impl Core {
     pub fn providers(&self) -> Result<Vec<ProviderInfo>> {
         let mut providers = self.stored_providers()?;
         providers.sort_by_key(|p| p.name.to_lowercase());
+        // Anche gli elenchi scaricati prima che si scartassero i modelli non da chat.
+        for provider in &mut providers {
+            provider
+                .models
+                .retain(|m| crate::providers::is_chat_model(&m.id));
+        }
         Ok(providers.into_iter().map(Self::provider_info).collect())
     }
 

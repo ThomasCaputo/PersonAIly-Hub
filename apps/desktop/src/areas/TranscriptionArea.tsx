@@ -15,6 +15,7 @@ import {
 } from "../api";
 import { locale, msg, t, tc, tn } from "../i18n";
 import { clock, jobPercent } from "../transcription";
+import { confirmAction } from "../dialogs";
 
 /** Ogni quanto si legge l'avanzamento dei lavori e dei download. */
 const POLL_MS = 1000;
@@ -490,11 +491,11 @@ function ModelRow({
         {(model.path !== null || !model.catalogId) && (
           <button
             className="btn-link"
-            onClick={() => {
+            onClick={async () => {
               const question = t("Eliminare {name} dal disco? Per usarlo di nuovo andrà riscaricato.", {
                 name: model.name,
               });
-              if (model.owned && !window.confirm(question)) return;
+              if (model.owned && !(await confirmAction(question))) return;
               act(() => api.removeWhisperModel(model.path ?? ""));
             }}
             title={model.owned ? t("Cancella il file dal disco") : t("Toglie il modello dall'elenco, il file resta")}

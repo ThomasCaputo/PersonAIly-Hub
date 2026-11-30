@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type McpServer, type McpToolInfo, type OAuthStatus } from "../api";
 import { msg, t, tc } from "../i18n";
+import { confirmAction } from "../dialogs";
 
 const EMPTY: McpServer = {
   id: "",
@@ -216,7 +217,7 @@ export function McpSection() {
     const question = t("Eliminare il server MCP «{name}»? Gli agenti che lo usano non lo troveranno più.", {
       name: server.name,
     });
-    if (!window.confirm(question)) return;
+    if (!(await confirmAction(question))) return;
     await api.deleteMcpServer(server.id).catch((e) => setError(String(e)));
     refresh();
   };
@@ -337,7 +338,7 @@ export function McpSection() {
                   type="url"
                   className="mono"
                   value={draft.server.url}
-                  placeholder="https://esempio.it/mcp"
+                  placeholder={t("https://esempio.it/mcp")}
                   onChange={(e) => setServer({ url: e.target.value })}
                 />
               </div>
@@ -458,7 +459,7 @@ export function McpSection() {
                   className="mono"
                   rows={3}
                   value={draft.args}
-                  placeholder={"-y\n@nome/server-mcp"}
+                  placeholder={t("-y\n@nome/server-mcp")}
                   onChange={(e) => setDraft({ ...draft, args: e.target.value })}
                 />
               </div>

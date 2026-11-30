@@ -11,11 +11,14 @@ import {
   type ScheduleOutcome,
 } from "../api";
 import { locale, msg, t, tc } from "../i18n";
+import { confirmAction } from "../dialogs";
+import { localModelName, useChatModels } from "../localModels";
 
 const LIST_INTERVAL_MS = 3000;
 
 const OUTCOME_LABELS: Record<ScheduleOutcome, string> = {
   done: msg("Finito"),
+  partial: msg("Finito in parte (azioni rifiutate)"),
   failed: msg("Errore"),
   stopped: msg("Fermato"),
   skipped: msg("Saltata"),
@@ -30,7 +33,6 @@ const NOTIFY_CHOICES: { value: NotifyWhen; label: string }[] = [
 /** Il nome breve di un giorno, da 1 (lunedì) a 7 (domenica). Il 1° gennaio 2024 era lunedì. */
 const weekdayName = (day: number) => new Date(2024, 0, day).toLocaleDateString(locale(), { weekday: "short" });
 
-const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? path;
 
 /** Un istante (secondi dal 1970) nell'ora di questo computer. */
 function moment(seconds: number): string {
@@ -123,6 +125,7 @@ export function SchedulesTab({ agents, newForAgent, onEditorClosed, onOpenSessio
   const [schedules, setSchedules] = useState<Schedule[]>([]);
   const [editing, setEditing] = useState<Schedule | null>(() => (newForAgent !== null ? newSchedule(newForAgent) : null));
   const [error, setError] = useState<string | null>(null);
+  const library = useChatModels();
 
   const refresh = useCallback(() => {
     api.listSchedules().then(setSchedules).catch((e) => setError(String(e)));
@@ -192,8 +195,8 @@ export function SchedulesTab({ agents, newForAgent, onEditorClosed, onOpenSessio
               </button>
               <button
                 className="btn"
-                onClick={() => {
-                  if (window.confirm(t("Eliminare questa pianificazione? Le sessioni che ha avviato restano."))) {
+                onClick={async () => {
+                  if (await confirmAction(t("Eliminare questa pianificazione? Le sessioni che ha avviato restano."))) {
                     act(() => api.deleteSchedule(s.id));
                   }
                 }}
@@ -210,7 +213,7 @@ export function SchedulesTab({ agents, newForAgent, onEditorClosed, onOpenSessio
                 : s.enabled
                   ? t("Nessuna esecuzione in programma.")
                   : t("Sospesa: non parte finché non la riattivi.")}
-              {s.localModel && ` · ${baseName(s.localModel)}`}
+              {s.localModel && ` · ${localModelName(s.localModel, library)}`}
             </p>
             {s.lastRun != null && s.lastOutcome && (
               <p className="dim note">
@@ -320,15 +323,11 @@ function ScheduleEditor({
   onSaved: () => void;
 }) {
   const [schedule, setSchedule] = useState<Schedule>(initial);
-  const [models, setModels] = useState<ModelInfo[]>([]);
+  const models = useChatModels();
   const [error, setError] = useState<string | null>(null);
   const set = (patch: Partial<Schedule>) => setSchedule((s) => ({ ...s, ...patch }));
   const rec = schedule.recurrence;
   const setRec = (patch: Partial<Recurrence>) => set({ recurrence: { ...rec, ...patch } as Recurrence });
-
-  useEffect(() => {
-    api.listModels().then(setModels).catch(() => {});
-  }, []);
 
   const agent = agents.find((a) => a.id === schedule.agentId);
   const local = agent?.model.kind === "local";
@@ -338,7 +337,7 @@ function ScheduleEditor({
   // Il modello salvato non c'è più nelle cartelle dei modelli: si mostra lo stesso.
   const modelChoices =
     schedule.localModel && !models.some((m) => m.path === schedule.localModel)
-      ? [...models, { path: schedule.localModel, name: baseName(schedule.localModel) } as ModelInfo]
+      ? [...models, { path: schedule.localModel, name: localModelName(schedule.localModel, models) } as ModelInfo]
       : models;
 
   const changeKind = (kind: Recurrence["kind"]) => {
@@ -381,7 +380,7 @@ function ScheduleEditor({
       </div>
 
       {local && ownModel && (
-        <p className="dim note">{t("Usa il modello dell'agente: {name}.", { name: baseName(ownModel) })}</p>
+        <p className="dim note">{t("Usa il modello dell'agente: {name}.", { name: localModelName(ownModel, models) })}</p>
       )}
       {local && !ownModel && (
         <div className="field">

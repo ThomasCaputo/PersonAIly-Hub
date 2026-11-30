@@ -16,7 +16,9 @@ use std::sync::Arc;
 use crate::error::{Error, Result};
 
 /// La versione di sherpa-onnx che l'app scarica.
-pub const SHERPA_ONNX_VERSION: &str = "2.0.3";
+/// Resta sulla 1.x: dalla 2.0 la libreria ignora `espeak-ng-data` e le voci
+/// Piper non producono più audio senza un fonemizzatore esterno.
+pub const SHERPA_ONNX_VERSION: &str = "1.13.8";
 
 #[cfg(windows)]
 const LIBRARY: &str = "sherpa-onnx-c-api.dll";
@@ -66,7 +68,6 @@ struct KittenConfig {
     tokens: *const c_char,
     data_dir: *const c_char,
     length_scale: c_float,
-    lexicon: *const c_char,
 }
 
 #[repr(C)]
@@ -282,12 +283,6 @@ struct HomophoneReplacerConfig {
 }
 
 #[repr(C)]
-struct CtcFstDecoderConfig {
-    graph: *const c_char,
-    max_active: i32,
-}
-
-#[repr(C)]
 struct RecognizerConfig {
     feat_config: FeatureConfig,
     model_config: OfflineModelConfig,
@@ -300,7 +295,6 @@ struct RecognizerConfig {
     rule_fars: *const c_char,
     blank_penalty: c_float,
     hr: HomophoneReplacerConfig,
-    ctc_fst_decoder_config: CtcFstDecoderConfig,
 }
 
 /// Solo il primo campo del risultato: il resto non si legge, e la struttura
@@ -650,14 +644,14 @@ impl Drop for Recognizer {
 mod tests {
     use super::*;
 
-    /// Dimensioni e posizioni misurate compilando `c-api.h` della v2.0.3 con
+    /// Dimensioni e posizioni misurate compilando `c-api.h` della v1.13.8 con
     /// MSVC x64 il 30-11-2026: se le strutture in Rust non le ricalcano, la
     /// libreria leggerebbe i campi nel posto sbagliato.
     #[test]
     #[cfg(target_pointer_width = "64")]
     fn strutture_uguali_a_c_api_h() {
         use std::mem::{offset_of, size_of};
-        assert_eq!(size_of::<RecognizerConfig>(), 624);
+        assert_eq!(size_of::<RecognizerConfig>(), 608);
         assert_eq!(size_of::<OfflineModelConfig>(), 504);
         assert_eq!(offset_of!(RecognizerConfig, model_config), 8);
         assert_eq!(offset_of!(OfflineModelConfig, tokens), 96);
@@ -665,9 +659,10 @@ mod tests {
         assert_eq!(offset_of!(OfflineModelConfig, provider), 112);
         assert_eq!(offset_of!(RecognizerConfig, decoding_method), 528);
         assert_eq!(offset_of!(RecognizerConfig, hr), 584);
-        assert_eq!(size_of::<TtsConfig>(), 456);
-        assert_eq!(offset_of!(TtsConfig, max_num_sentences), 432);
-        assert_eq!(offset_of!(TtsConfig, silence_scale), 448);
+        assert_eq!(size_of::<TtsConfig>(), 448);
+        assert_eq!(size_of::<KittenConfig>(), 40);
+        assert_eq!(offset_of!(TtsConfig, max_num_sentences), 424);
+        assert_eq!(offset_of!(TtsConfig, silence_scale), 440);
     }
 
     #[test]

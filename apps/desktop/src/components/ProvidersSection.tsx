@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { api, type Provider, type ProviderInfo, type ProviderKind } from "../api";
 import { msg, t, tc } from "../i18n";
+import { confirmAction } from "../dialogs";
 
 type Props = { providers: ProviderInfo[]; onChange: () => void };
 
@@ -52,8 +53,8 @@ export function ProvidersSection({ providers, onChange }: Props) {
       if (saved.hasKey) await api.refreshProviderModels(saved.id);
     });
 
-  const remove = (provider: ProviderInfo) => {
-    if (!window.confirm(t("Eliminare {name} e la sua chiave API?", { name: provider.name }))) return;
+  const remove = async (provider: ProviderInfo) => {
+    if (!await confirmAction(t("Eliminare {name} e la sua chiave API?", { name: provider.name }))) return;
     run(provider.id, () => api.deleteProvider(provider.id));
   };
 

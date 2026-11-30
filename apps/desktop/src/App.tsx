@@ -180,6 +180,20 @@ export default function App() {
     api.listProviders().then(setProviders).catch(() => {});
   }, []);
 
+  // I modelli caricati, per la tavolozza: la chiave cambia solo quando cambia
+  // l'elenco, non a ogni lettura dello stato.
+  const loadedKey = (status?.models ?? []).map((m) => `${m.modelPath}\u0000${m.modelName}`).join("\n");
+  const loadedModels = useMemo(
+    () =>
+      loadedKey
+        ? loadedKey.split("\n").map((line) => {
+            const [path, name] = line.split("\u0000");
+            return { path, name };
+          })
+        : [],
+    [loadedKey],
+  );
+
   const paletteCommands = useMemo<PaletteCommand[]>(() => {
     const goTo = t("Vai a");
     const setTheme = (theme: Theme) => {
@@ -198,14 +212,37 @@ export default function App() {
         group: t("Chat"),
         run: () => toChat({ type: "export" }),
       },
-      {
-        id: "model-unload",
-        label: t("Scarica il modello locale"),
-        group: t("Modelli"),
-        run: () => {
-          api.unloadModel().then(refreshStatus).catch(() => {});
-        },
-      },
+      // Con un solo modello caricato basta una voce; con più modelli, una per
+      // ciascuno più quella che li toglie tutti (prima toglieva tutto senza dirlo).
+      ...(loadedModels.length > 1
+        ? [
+            ...loadedModels.map((m) => ({
+              id: `model-unload-${m.path}`,
+              label: t("Scarica dalla memoria {name}", { name: m.name }),
+              group: t("Modelli"),
+              run: () => {
+                api.unloadModel(m.path).then(refreshStatus).catch(() => {});
+              },
+            })),
+            {
+              id: "model-unload",
+              label: t("Scarica dalla memoria tutti i modelli locali"),
+              group: t("Modelli"),
+              run: () => {
+                api.unloadModel().then(refreshStatus).catch(() => {});
+              },
+            },
+          ]
+        : [
+            {
+              id: "model-unload",
+              label: t("Scarica il modello locale"),
+              group: t("Modelli"),
+              run: () => {
+                api.unloadModel().then(refreshStatus).catch(() => {});
+              },
+            },
+          ]),
       {
         id: "welcome",
         label: t("Configurazione guidata del primo avvio"),
@@ -217,7 +254,7 @@ export default function App() {
       { id: "theme-dark", label: t("Tema: scuro"), group: t("Aspetto"), run: () => setTheme("dark") },
     ];
     // Ricalcolate a ogni apertura: i testi seguono la lingua scelta.
-  }, [toChat, refreshStatus, paletteOpen]);
+  }, [toChat, refreshStatus, paletteOpen, loadedModels]);
 
   useEffect(() => {
     api.coreInfo().then(setCore).catch(() => {});
@@ -363,7 +400,7 @@ export default function App() {
             )}
             {compareOpened && (
               <div className="area-kept" hidden={areaId !== "compare"}>
-                <CompareArea status={status} providers={providers} />
+                <CompareArea status={status} providers={providers} lastModel={activeModel} />
               </div>
             )}
             {areaId === "transcription" && <TranscriptionArea />}
@@ -405,7 +442,7 @@ function StatusPanel({ status, core }: { status: RuntimeStatus | null; core: Cor
         {status && status.models.length > 1 && (
           <span className="dim" title={status.models.map((m) => m.modelName).join(", ")}>
             {" "}
-            {t("+{n} altri", { n: status.models.length - 1 })}
+            {status.models.length === 2 ? t("+1 altro") : t("+{n} altri", { n: status.models.length - 1 })}
           </span>
         )}
       </div>

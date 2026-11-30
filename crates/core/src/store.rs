@@ -275,6 +275,9 @@ pub struct ToolData {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub is_error: bool,
+    /// Per una risposta: l'utente l'ha interrotta a metà.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub interrupted: bool,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
@@ -309,6 +312,8 @@ pub struct Message {
     pub tool_name: Option<String>,
     /// Per un messaggio `tool`: lo strumento è fallito o è stato negato.
     pub is_error: bool,
+    /// Per una risposta: l'utente l'ha interrotta a metà.
+    pub interrupted: bool,
     /// Nome e tipo degli allegati, per l'interfaccia.
     pub attachments: Vec<AttachmentInfo>,
     /// Contenuto degli allegati: serve al modello, non all'interfaccia.
@@ -1547,6 +1552,7 @@ fn build_message(
         tool_call_id: tool.call_id,
         tool_name: tool.name,
         is_error: tool.is_error,
+        interrupted: tool.interrupted,
         attachments,
         attachment_data,
 

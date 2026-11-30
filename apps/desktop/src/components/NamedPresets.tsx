@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { open, save } from "@tauri-apps/plugin-dialog";
 import { api, type NamedPreset, type Preset } from "../api";
 import { t, tc } from "../i18n";
+import { confirmAction } from "../dialogs";
 
 type Props = {
   preset: Preset;
@@ -57,7 +58,7 @@ export function NamedPresets({ preset, systemPrompt, onApply }: Props) {
 
   const remove = () =>
     run(async () => {
-      if (!current || !window.confirm(t('Eliminare il preset "{name}"?', { name: current.name }))) return;
+      if (!current || !(await confirmAction(t('Eliminare il preset "{name}"?', { name: current.name })))) return;
       await api.deleteNamedPreset(current.name);
       setSelected("");
       await refresh();

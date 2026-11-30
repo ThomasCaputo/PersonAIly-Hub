@@ -2189,7 +2189,7 @@ async fn un_esecuzione_pianificata_rifiuta_cio_che_chiederebbe_conferma() {
 
     assert_eq!(event.schedule_id, schedule.id);
     assert_eq!(event.agent_name, "Notturno");
-    assert_eq!(event.outcome, schedules::ScheduleOutcome::Done);
+    assert_eq!(event.outcome, schedules::ScheduleOutcome::Partial);
     assert_eq!(event.refused, 1);
     assert_eq!(event.summary, "Non ho potuto eseguire il comando.");
     assert!(event.notify);
@@ -2210,7 +2210,10 @@ async fn un_esecuzione_pianificata_rifiuta_cio_che_chiederebbe_conferma() {
     );
 
     let saved = &core.schedules().unwrap()[0];
-    assert_eq!(saved.last_outcome, Some(schedules::ScheduleOutcome::Done));
+    assert_eq!(
+        saved.last_outcome,
+        Some(schedules::ScheduleOutcome::Partial)
+    );
     assert_eq!(saved.last_session_id, Some(session.id));
     assert!(saved.last_run.is_some());
     // Finita, non è più in coda.

@@ -314,7 +314,7 @@ describe("impostazioni della voce", () => {
         installed: false,
       },
     ],
-    sherpaVersion: "2.0.3",
+    sherpaVersion: "1.13.8",
     sherpaAvailable: true,
     sherpaInstalled: false,
     sherpaBytes: 8_551_938,

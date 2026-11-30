@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { api, type ApiInfo } from "../api";
 import { t, tc, tn } from "../i18n";
+import { confirmAction } from "../dialogs";
 
 /** Indirizzo e token dell'API locale, per VS Code e per i programmi compatibili con OpenAI. */
 export function ApiSection() {
@@ -35,7 +36,12 @@ export function ApiSection() {
   };
 
   const regenerate = async () => {
-    if (!confirm(t("Creare un token nuovo? I programmi configurati con quello attuale smetteranno di funzionare."))) return;
+    if (
+      !(await confirmAction(
+        t("Creare un token nuovo? I programmi configurati con quello attuale smetteranno di funzionare."),
+      ))
+    )
+      return;
     try {
       const token = await api.regenerateApiToken();
       setInfo((current) => (current ? { ...current, token } : current));

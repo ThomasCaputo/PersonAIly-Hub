@@ -669,8 +669,10 @@ impl Core {
                     }
                     Target::Local(_) => None,
                 };
-                let tool = (!calls.is_empty()).then(|| ToolData {
+                // Una risposta interrotta lo ricorda: la chat e l'esportazione lo dicono.
+                let tool = (!calls.is_empty() || cancelled).then(|| ToolData {
                     calls: calls.clone(),
+                    interrupted: cancelled,
                     ..Default::default()
                 });
                 let store = self.store();

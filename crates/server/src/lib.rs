@@ -111,6 +111,27 @@ impl IntoResponse for ApiError {
 
 pub(crate) type ApiResult<T> = Result<T, ApiError>;
 
+/// Come `axum::Json`, ma un corpo illeggibile (JSON malformato, campi
+/// sbagliati, `Content-Type` mancante) risponde nel formato degli altri
+/// errori: molti client OpenAI si aspettano sempre `{"error": {...}}`.
+pub(crate) struct ApiJson<T>(pub T);
+
+impl<T, S> axum::extract::FromRequest<S> for ApiJson<T>
+where
+    axum::Json<T>:
+        axum::extract::FromRequest<S, Rejection = axum::extract::rejection::JsonRejection>,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(req: axum::extract::Request, state: &S) -> Result<Self, ApiError> {
+        match axum::Json::<T>::from_request(req, state).await {
+            Ok(axum::Json(value)) => Ok(Self(value)),
+            Err(rejection) => Err(ApiError::new(rejection.status(), rejection.body_text())),
+        }
+    }
+}
+
 // ── Server-Sent Events ──────────────────────────────────────────────────
 
 /// Un evento da mandare al client; `last` chiude il flusso.

@@ -25,7 +25,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::mpsc;
 
-use crate::{ApiError, ApiResult, ApiState, Outgoing, on_disconnect, sse_json, sse_stream};
+use crate::{
+    ApiError, ApiJson, ApiResult, ApiState, Outgoing, on_disconnect, sse_json, sse_stream,
+};
 
 pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
@@ -182,7 +184,7 @@ pub(crate) struct PathBody {
 /// Carica un modello della libreria con i parametri del suo preset.
 async fn load_model(
     State(state): State<ApiState>,
-    Json(body): Json<LoadBody>,
+    ApiJson(body): ApiJson<LoadBody>,
 ) -> ApiResult<Json<LoadedModel>> {
     let path = body.path.clone();
     let known = blocking(&state.core, move |core| {
@@ -238,7 +240,7 @@ pub(crate) struct InfillReply {
 /// Completamento del codice in linea (VS-6) con il modello locale.
 async fn infill(
     State(state): State<ApiState>,
-    Json(body): Json<InfillBody>,
+    ApiJson(body): ApiJson<InfillBody>,
 ) -> ApiResult<Json<InfillReply>> {
     let text = state
         .core
@@ -265,7 +267,7 @@ async fn unload_model(
 /// Rende principale un modello già caricato.
 async fn set_primary_model(
     State(state): State<ApiState>,
-    Json(body): Json<PathBody>,
+    ApiJson(body): ApiJson<PathBody>,
 ) -> ApiResult<StatusCode> {
     state.core.set_primary_model(&body.path)?;
     Ok(StatusCode::NO_CONTENT)
@@ -303,7 +305,7 @@ pub(crate) struct RenameBody {
 async fn rename_conversation(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
-    Json(body): Json<RenameBody>,
+    ApiJson(body): ApiJson<RenameBody>,
 ) -> ApiResult<StatusCode> {
     blocking(&state.core, move |core| {
         core.rename_conversation(id, &body.title)
@@ -340,7 +342,7 @@ pub(crate) struct BranchBody {
 async fn switch_branch(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
-    Json(body): Json<BranchBody>,
+    ApiJson(body): ApiJson<BranchBody>,
 ) -> ApiResult<Json<Vec<Message>>> {
     Ok(Json(
         blocking(&state.core, move |core| {
@@ -373,7 +375,7 @@ pub(crate) struct SendBody {
 async fn send_message(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
-    Json(body): Json<SendBody>,
+    ApiJson(body): ApiJson<SendBody>,
 ) -> ApiResult<
     Sse<
         impl futures_util::Stream<Item = Result<axum::response::sse::Event, std::convert::Infallible>>,
@@ -505,7 +507,7 @@ async fn conversation_tools(
 async fn set_conversation_tools(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
-    Json(settings): Json<ToolSettings>,
+    ApiJson(settings): ApiJson<ToolSettings>,
 ) -> ApiResult<StatusCode> {
     blocking(&state.core, move |core| {
         core.set_conversation_tools(id, &settings)
@@ -524,7 +526,7 @@ pub(crate) struct AnswerBody {
 /// Arriva da un clic nell'estensione: il modello non ha modo di chiamarla.
 async fn answer_tool_request(
     State(state): State<ApiState>,
-    Json(body): Json<AnswerBody>,
+    ApiJson(body): ApiJson<AnswerBody>,
 ) -> StatusCode {
     state.core.answer_tool_request(&body.id, body.approval);
     StatusCode::NO_CONTENT
@@ -573,7 +575,7 @@ pub(crate) struct TaskBody {
 async fn start_session(
     State(state): State<ApiState>,
     Path(agent_id): Path<i64>,
-    Json(body): Json<TaskBody>,
+    ApiJson(body): ApiJson<TaskBody>,
 ) -> ApiResult<Json<AgentSession>> {
     let session = blocking(&state.core, move |core| {
         core.create_session(agent_id, &body.task)
@@ -632,7 +634,7 @@ pub(crate) struct ReplyBody {
 async fn reply_session(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
-    Json(body): Json<ReplyBody>,
+    ApiJson(body): ApiJson<ReplyBody>,
 ) -> ApiResult<Json<AgentSession>> {
     let session = blocking(&state.core, move |core| core.reply_session(id, &body.text)).await?;
     spawn_session(&state.core, id);
@@ -666,7 +668,7 @@ async fn schedules(State(state): State<ApiState>) -> ApiResult<Json<Vec<Schedule
 /// Crea una pianificazione (l'`id` del corpo si ignora).
 async fn save_schedule(
     State(state): State<ApiState>,
-    Json(body): Json<Schedule>,
+    ApiJson(body): ApiJson<Schedule>,
 ) -> ApiResult<Json<Schedule>> {
     let body = Schedule { id: 0, ..body };
     Ok(Json(
@@ -677,7 +679,7 @@ async fn save_schedule(
 async fn update_schedule(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
-    Json(body): Json<Schedule>,
+    ApiJson(body): ApiJson<Schedule>,
 ) -> ApiResult<Json<Schedule>> {
     if id == 0 {
         return Err(ApiError::new(

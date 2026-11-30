@@ -161,7 +161,8 @@ describe("pianificazioni", () => {
     expect(text()).toContain("Ogni 6 ore dalle 00:00");
     expect(text()).toContain("Prossima esecuzione:");
     expect(text()).toContain("Saltata");
-    expect(text()).toContain("qwen.gguf");
+    expect(text()).toContain("· qwen");
+    expect(text()).not.toContain("qwen.gguf");
     // Chiudere la finestra chiude tutto: l'avviso c'è.
     expect(text()).toContain("le pianificazioni si fermano");
 

@@ -6,7 +6,7 @@
 // `npm run check:i18n` lo segnala. Le parti variabili si scrivono `{nome}`.
 
 import { Fragment, createElement, type ReactNode } from "react";
-import { CORE_EN, CORE_PATTERNS_EN } from "./locales/core-en";
+import { CORE_EN, CORE_PATTERNS_EN, TOOL_LINES_EN } from "./locales/core-en";
 import { EN } from "./locales/en";
 
 export type Lang = "it" | "en";
@@ -78,6 +78,24 @@ export const msg = (text: string) => text;
 export function tc(text: string): string {
   if (current !== "en") return text;
   return translateCore(text, 0);
+}
+
+/**
+ * Il risultato di uno strumento: come `tc`, ma traduce anche le righe che il
+ * nucleo aggiunge in mezzo (per esempio «--- uscita ---» del terminale).
+ * Il resto (file letti, pagine, uscita dei comandi) resta com'è.
+ */
+export function tcTool(text: string): string {
+  if (current !== "en") return text;
+  const lines = text
+    .split("\n")
+    .map((line) =>
+      (TOOL_LINES_EN[line.trim()] ?? line).replace(
+        /^\[Testo troncato: mostrati (\d+) caratteri su (\d+)\.\]$/,
+        "[Text truncated: showing $1 characters of $2.]",
+      ),
+    );
+  return translateCore(lines.join("\n"), 0);
 }
 
 /**
