@@ -23,6 +23,7 @@
 .tear{animation:drop 2.4s ease-in infinite}
 .bang{animation:pulse .6s ease-in-out infinite}
 .puff{animation:puff 4s ease-out infinite}
+.wave-hand{transform-origin:150px 150px;transform-box:view-box;animation:wave .45s ease-in-out infinite alternate}
 @keyframes breathe{0%,100%{transform:scale(1,1)}50%{transform:scale(1.02,.975)}}
 @keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
 @keyframes bounce{0%,100%{transform:translateY(0) scale(1,1)}30%{transform:translateY(-10px) scale(.98,1.03)}60%{transform:translateY(0) scale(1.04,.96)}}
@@ -38,6 +39,7 @@
 @keyframes dot{0%,100%{opacity:.25}50%{opacity:1}}
 @keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
 @keyframes drop{0%{transform:translateY(0);opacity:1}80%{opacity:1}100%{transform:translateY(16px);opacity:0}}
+@keyframes wave{from{transform:rotate(-14deg)}to{transform:rotate(12deg)}}
 @keyframes puff{0%{transform:translateX(0);opacity:0}20%{opacity:.9}100%{transform:translateX(14px);opacity:0}}
 @media (prefers-reduced-motion: reduce){*{animation:none!important}}</style>
 <ellipse cx="100" cy="194" rx="46" ry="5" fill="#0b2a22" opacity="0.18"/>

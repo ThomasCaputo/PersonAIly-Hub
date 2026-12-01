@@ -4,16 +4,22 @@ use std::collections::BTreeMap;
 
 use crate::chat::ChatEvent;
 use crate::companion::{
-    self, AvatarImages, CompanionInfo, CompanionText, ImageSlot, ImportOutcome, Manifest,
-    PackVoice, VoiceSource,
+    self, AvatarData, CompanionInfo, CompanionText, ImageSlot, ImportOutcome, Manifest, PackVoice,
+    VoiceSource,
 };
 use crate::voice::{self, PIPER_VOICES, SynthVoice, sherpa};
+use crate::vrm::VrmInfo;
+
+pub use super::companion_initiative::InitiativeSettings;
+pub use super::companion_screen::ScreenSettings;
 use crate::*;
 
 /// La chiave delle letture del companion: la sua finestra riconosce le sue.
 pub const COMPANION_SPEECH_KEY: &str = "companion";
 
 const SETTING_COMPANION: &str = "companion";
+/// La memoria del personaggio in un pacchetto esportato con lei.
+const MEMORY_FILE: &str = "memories.json";
 
 /// Dove sta il companion: la posizione della sua finestra (in pixel fisici)
 /// e lo schermo, per rimetterlo lì al riavvio.
@@ -26,6 +32,27 @@ pub struct CompanionPosition {
     /// destra su quello principale.
     pub monitor: Option<String>,
 }
+
+/// Altezza e larghezza di un personaggio, rispetto alla sua grandezza normale
+/// (1 = normale); si moltiplicano per la grandezza generale.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CharacterSize {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for CharacterSize {
+    fn default() -> Self {
+        Self {
+            width: 1.0,
+            height: 1.0,
+        }
+    }
+}
+
+/// I limiti di altezza e larghezza di un personaggio.
+pub const CHARACTER_SIZE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=2.0;
 
 /// Le scelte dell'utente sul companion, salvate nell'archivio.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -56,6 +83,23 @@ pub struct CompanionSettings {
     pub position: Option<CompanionPosition>,
     /// Personaggio → impronta del carattere che l'utente ha visto.
     pub reviewed: BTreeMap<String, String>,
+    /// La vista dello schermo (fase 3).
+    pub screen: ScreenSettings,
+    /// Fino a quando la vista è in pausa (secondi Unix); la cambiano solo
+    /// [`Core::pause_screen`] e [`Core::resume_screen`].
+    pub screen_paused_until: Option<i64>,
+    /// Quando e di che cosa parla da solo (fase 4).
+    pub initiative: InitiativeSettings,
+    /// "Non disturbare" a mano fino a (secondi Unix); lo cambia solo
+    /// [`Core::set_companion_quiet`].
+    pub quiet_until: Option<i64>,
+    /// "Non ora" sotto un intervento spontaneo: zitto fino a (secondi Unix).
+    pub muted_until: Option<i64>,
+    /// La scorciatoia della modalità fantasma (trasparente ai clic); vuota = nessuna.
+    pub ghost_shortcut: String,
+    /// Personaggio → altezza e larghezza scelte con «Modifica altezza»; la
+    /// cambia solo [`Core::set_character_size`].
+    pub sizes: BTreeMap<String, CharacterSize>,
 }
 
 impl Default for CompanionSettings {
@@ -73,6 +117,13 @@ impl Default for CompanionSettings {
             conversation_id: None,
             position: None,
             reviewed: BTreeMap::new(),
+            screen: ScreenSettings::default(),
+            screen_paused_until: None,
+            initiative: InitiativeSettings::default(),
+            quiet_until: None,
+            muted_until: None,
+            ghost_shortcut: String::new(),
+            sizes: BTreeMap::new(),
         }
     }
 }
@@ -91,7 +142,7 @@ impl Core {
             .unwrap_or_default()
     }
 
-    fn write_companion_settings(&self, settings: &CompanionSettings) -> Result<()> {
+    pub(crate) fn write_companion_settings(&self, settings: &CompanionSettings) -> Result<()> {
         self.store()
             .set_setting(SETTING_COMPANION, &serde_json::to_string(settings)?)
     }
@@ -108,15 +159,28 @@ impl Core {
         if settings.sleep_after_minutes > 240 {
             return Err(Error::msg("Al massimo 240 minuti prima di dormire."));
         }
-        if settings.shortcut.chars().count() > 40 {
+        if settings.shortcut.chars().count() > 40 || settings.ghost_shortcut.chars().count() > 40 {
             return Err(Error::msg("Scorciatoia non valida."));
         }
+        if !settings.ghost_shortcut.is_empty() && settings.ghost_shortcut == settings.shortcut {
+            return Err(Error::msg(
+                "La modalità fantasma ha bisogno di una scorciatoia diversa da quella per parlare.",
+            ));
+        }
         companion::manifest(&self.companions_dir(), &settings.character)?;
+        let screen = settings.screen.validated()?;
+        let initiative = settings.initiative.validated()?;
         let current = self.companion_settings();
         let saved = CompanionSettings {
             position: current.position,
             reviewed: current.reviewed,
             conversation_id: current.conversation_id,
+            screen_paused_until: current.screen_paused_until,
+            quiet_until: current.quiet_until,
+            muted_until: current.muted_until,
+            sizes: current.sizes,
+            screen,
+            initiative,
             ..settings.clone()
         };
         self.write_companion_settings(&saved)?;
@@ -127,6 +191,44 @@ impl Core {
         let mut settings = self.companion_settings();
         settings.position = Some(position);
         self.write_companion_settings(&settings)
+    }
+
+    /// Altezza e larghezza di un personaggio; `None` le rimette normali.
+    pub fn set_character_size(
+        &self,
+        id: &str,
+        size: Option<CharacterSize>,
+    ) -> Result<CompanionSettings> {
+        companion::manifest(&self.companions_dir(), id)?;
+        let mut settings = self.companion_settings();
+        match size {
+            Some(size)
+                if !CHARACTER_SIZE_RANGE.contains(&size.width)
+                    || !CHARACTER_SIZE_RANGE.contains(&size.height) =>
+            {
+                return Err(Error::msg(
+                    "Altezza e larghezza del personaggio vanno dal 50% al 200%.",
+                ));
+            }
+            Some(size) if size != CharacterSize::default() => {
+                settings.sizes.insert(id.to_string(), size);
+            }
+            _ => {
+                settings.sizes.remove(id);
+            }
+        }
+        self.write_companion_settings(&settings)?;
+        Ok(settings)
+    }
+
+    /// Altezza e larghezza del personaggio in uso.
+    pub fn active_character_size(&self) -> CharacterSize {
+        let id = self.active_companion();
+        self.companion_settings()
+            .sizes
+            .get(&id)
+            .copied()
+            .unwrap_or_default()
     }
 
     /// Il personaggio scelto, oppure Pino se quello scelto non si legge più.
@@ -152,13 +254,56 @@ impl Core {
             let mut settings = self.companion_settings();
             settings.reviewed.remove(&info.id);
             self.write_companion_settings(&settings)?;
+            self.take_package_memory(&info.id);
             log::info(format!("companion importato: {}", info.id));
         }
         Ok(outcome)
     }
 
-    pub fn export_companion(&self, id: &str, dest: &Path) -> Result<()> {
-        companion::export(&self.companions_dir(), id, dest)
+    /// Esporta il personaggio; con `with_memory` anche la sua memoria (ADR
+    /// 0036), che di base resta all'utente.
+    pub fn export_companion(&self, id: &str, dest: &Path, with_memory: bool) -> Result<()> {
+        let mut extra = Vec::new();
+        if with_memory {
+            let texts: Vec<String> = self
+                .store()
+                .memories(&memory::character_scope(id))?
+                .into_iter()
+                .rev()
+                .map(|m| m.text)
+                .collect();
+            extra.push((MEMORY_FILE, serde_json::to_vec_pretty(&texts)?));
+        }
+        companion::export(&self.companions_dir(), id, dest, &extra)
+    }
+
+    /// Un pacchetto con la memoria del personaggio: i ricordi entrano nella
+    /// sua memoria e il file si toglie.
+    fn take_package_memory(&self, id: &str) {
+        let Ok(dir) = companion::package_dir(&self.companions_dir(), id) else {
+            return;
+        };
+        let path = dir.join(MEMORY_FILE);
+        let Ok(bytes) = std::fs::read(&path) else {
+            return;
+        };
+        let _ = std::fs::remove_file(&path);
+        let texts: Vec<String> = match serde_json::from_slice(&bytes) {
+            Ok(texts) => texts,
+            Err(e) => {
+                log::error(format!("memoria del personaggio {id} non letta: {e}"));
+                return;
+            }
+        };
+        let scope = memory::character_scope(id);
+        let store = self.store();
+        let mut saved = 0;
+        for text in texts.iter().take(memory::MAX_CHARACTER) {
+            if store.add_memory(&scope, text, "import").is_ok() {
+                saved += 1;
+            }
+        }
+        log::info(format!("personaggio {id}: {saved} ricordi importati"));
     }
 
     /// Copia un personaggio per modificarlo. Il carattere visto resta visto.
@@ -176,10 +321,9 @@ impl Core {
 
     fn mark_reviewed(&self, id: &str, manifest: &Manifest) -> Result<()> {
         let mut settings = self.companion_settings();
-        settings.reviewed.insert(
-            id.to_string(),
-            companion::personality_hash(&manifest.personality),
-        );
+        settings
+            .reviewed
+            .insert(id.to_string(), companion::character_hash(manifest));
         self.write_companion_settings(&settings)
     }
 
@@ -208,8 +352,11 @@ impl Core {
     /// Cancella un personaggio; se era quello scelto torna Pino.
     pub fn delete_companion(&self, id: &str) -> Result<()> {
         companion::delete(&self.companions_dir(), id)?;
+        // La sua memoria se ne va con lui (ADR 0036).
+        self.store().clear_memories(&memory::character_scope(id))?;
         let mut settings = self.companion_settings();
         settings.reviewed.remove(id);
+        settings.sizes.remove(id);
         if settings.character == id {
             settings.character = companion::BUILTIN_ID.into();
         }
@@ -220,6 +367,34 @@ impl Core {
 
     pub fn companion_preview(&self, id: &str) -> Result<String> {
         companion::preview(&self.companions_dir(), id)
+    }
+
+    /// Le informazioni scritte nel modello VRM di un personaggio.
+    pub fn companion_vrm_info(&self, id: &str) -> Result<VrmInfo> {
+        companion::vrm_info(&self.companions_dir(), id)
+    }
+
+    /// Il modello VRM intero, per la finestra del companion.
+    pub fn companion_vrm_bytes(&self, id: &str) -> Result<Vec<u8>> {
+        companion::vrm_bytes(&self.companions_dir(), id)
+    }
+
+    pub fn set_companion_vrm(&self, id: &str, model: &Path) -> Result<Manifest> {
+        companion::set_vrm(&self.companions_dir(), id, model)
+    }
+
+    pub fn set_companion_vrm_emotion(
+        &self,
+        id: &str,
+        emotion: &str,
+        expression: Option<&str>,
+    ) -> Result<Manifest> {
+        companion::set_vrm_emotion(&self.companions_dir(), id, emotion, expression)
+    }
+
+    /// Il personaggio in uso ha un modello VRM: la sua finestra è più alta.
+    pub fn companion_is_vrm(&self) -> bool {
+        companion::is_vrm(&self.companions_dir(), &self.active_companion())
     }
 
     // ── La conversazione ────────────────────────────────────────────────
@@ -248,7 +423,7 @@ impl Core {
         Ok(conversation.id)
     }
 
-    fn english_interface(&self) -> bool {
+    pub(crate) fn english_interface(&self) -> bool {
         match self.language().ok().flatten() {
             Some(lang) => lang == "en",
             None => !system_language_is_italian(),
@@ -368,7 +543,119 @@ impl Core {
         Ok(Some((synth, rate)))
     }
 
-    pub fn companion_avatar(&self, id: &str) -> Result<AvatarImages> {
-        companion::avatar_images(&self.companions_dir(), id)
+    // ── La scheda del personaggio (fase 4, punto E) ─────────────────────
+
+    /// Il prompt di sistema che uscirebbe da questi testi (anteprima nella
+    /// pagina, prima di salvare).
+    pub fn companion_prompt_preview(&self, id: &str, text: &CompanionText) -> Result<String> {
+        let mut manifest = companion::manifest(&self.companions_dir(), id)?;
+        manifest.name = text.name.trim().to_string();
+        manifest.personality = text.personality.trim().to_string();
+        manifest.profile = text.profile.clone().map(companion::Profile::normalized);
+        Ok(companion::system_prompt(
+            &manifest,
+            true,
+            self.english_interface(),
+        ))
+    }
+
+    /// Una domanda al modello del companion fuori dalla sua conversazione:
+    /// per provare una scheda e per riempirla. Il costo cloud rispetta il
+    /// limite di spesa ma non si conta nei messaggi.
+    async fn companion_one_shot(
+        &self,
+        system: &str,
+        user: &str,
+        max_tokens: u32,
+    ) -> Result<String> {
+        let settings = self.companion_settings();
+        let model = settings.model.unwrap_or(ModelRef::Local { path: None });
+        let target = self.target(&model)?;
+        let sampling = SamplingParams {
+            temperature: 0.8,
+            max_tokens: Some(max_tokens),
+            ..Default::default()
+        };
+        let messages = vec![ChatMessage::new("user", user)];
+        let cancel = Arc::new(Notify::new());
+        let outcome = match &target {
+            Target::Local(loaded) => {
+                let mut all = vec![ChatMessage::new("system", system)];
+                all.extend(messages);
+                let mut body = chat::request_body(&all, &[], &sampling, None, chat::Flavor::Llama);
+                body["chat_template_kwargs"] = serde_json::json!({ "enable_thinking": false });
+                let url = format!("http://127.0.0.1:{}/v1/chat/completions", loaded.port);
+                let outcome = chat::stream_chat(
+                    &self.http,
+                    &url,
+                    Some(&loaded.api_key),
+                    &body,
+                    cancel,
+                    |_| {},
+                )
+                .await?;
+                self.touch_local_model(&loaded.model_path);
+                outcome
+            }
+            Target::Cloud(provider, key, id) => {
+                self.check_spend(self.companion_conversation()?)?;
+                providers::stream(
+                    &self.cloud_http,
+                    provider,
+                    key,
+                    id,
+                    &messages,
+                    &[],
+                    system,
+                    &sampling,
+                    cancel,
+                    |_| {},
+                )
+                .await?
+            }
+        };
+        let text = outcome.text.trim().to_string();
+        if text.is_empty() {
+            return Err(Error::msg("Il modello non ha risposto."));
+        }
+        Ok(text)
+    }
+
+    /// «Prova»: una domanda di esempio al modello scelto con la scheda non
+    /// ancora salvata, senza toccare la conversazione del companion.
+    pub async fn companion_try(
+        &self,
+        id: &str,
+        text: &CompanionText,
+        question: &str,
+    ) -> Result<String> {
+        let system = self.companion_prompt_preview(id, text)?;
+        let question = match question.trim() {
+            "" if self.english_interface() => "Hi! Tell me something about yourself.",
+            "" => "Ciao! Raccontami qualcosa di te.",
+            q => q,
+        };
+        self.companion_one_shot(&system, question, 400).await
+    }
+
+    /// «Riempi da una descrizione»: il modello compila la scheda da due righe.
+    /// Il risultato si rilegge nella pagina prima di salvarlo.
+    pub async fn companion_fill_profile(&self, description: &str) -> Result<companion::Profile> {
+        let description = description.trim();
+        if description.is_empty() {
+            return Err(Error::msg("Scrivi due righe sul personaggio."));
+        }
+        if description.chars().count() > 2000 {
+            return Err(Error::msg(
+                "La descrizione è troppo lunga: al massimo 2000 caratteri.",
+            ));
+        }
+        let system = crate::companion_profile::fill_prompt(self.english_interface());
+        let reply = self.companion_one_shot(&system, description, 1500).await?;
+        crate::companion_profile::parse_filled(&reply)
+    }
+
+    pub fn companion_avatar(&self, id: &str) -> Result<AvatarData> {
+        companion::avatar(&self.companions_dir(), id)
     }
 }

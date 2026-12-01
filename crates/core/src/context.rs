@@ -357,7 +357,9 @@ pub(crate) fn transcript(
 }
 
 /// Fa scrivere il riassunto al modello locale. `context` è il suo contesto:
-/// il testo si accorcia perché richiesta e riassunto ci stiano.
+/// il testo si accorcia perché richiesta e riassunto ci stiano. Con
+/// `remember` chiede anche le cose da ricordare (ADR 0036).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn summarize(
     http: &reqwest::Client,
     port: u16,
@@ -365,6 +367,7 @@ pub(crate) async fn summarize(
     context: u64,
     previous: Option<&str>,
     messages: &[ChatMessage],
+    remember: bool,
     cancel: Arc<Notify>,
 ) -> Result<String> {
     let max_tokens = SUMMARY_MAX_TOKENS.min(context / 4).max(128);
@@ -376,7 +379,14 @@ pub(crate) async fn summarize(
         ..Default::default()
     };
     let request = [
-        ChatMessage::new("system", SUMMARY_PROMPT),
+        ChatMessage::new(
+            "system",
+            if remember {
+                format!("{SUMMARY_PROMPT}{}", crate::memory::SUMMARY_MEMORY_IT)
+            } else {
+                SUMMARY_PROMPT.to_string()
+            },
+        ),
         ChatMessage::new("user", transcript(previous, messages, room)),
     ];
     let mut body = chat::request_body(&request, &[], &sampling, None, chat::Flavor::Llama);

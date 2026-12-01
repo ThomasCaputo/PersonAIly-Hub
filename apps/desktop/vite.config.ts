@@ -24,13 +24,17 @@ export default defineConfig(() => ({
 
   // Il pezzo più grande (Markdown con KaTeX e highlight.js, circa 600 kB) non è
   // nel file principale: si carica dopo l'apertura della finestra.
+  // three.js con three-vrm (circa 780 kB) sta in un pezzo che la finestra del
+  // companion carica solo con un personaggio VRM.
   build: {
-    chunkSizeWarningLimit: 700,
-    // Due pagine: la finestra principale e quella, leggera, del companion (ADR 0033).
+    chunkSizeWarningLimit: 800,
+    // La finestra principale e quelle, leggere, del companion e della scelta
+    // della zona da fargli guardare (ADR 0033).
     rollupOptions: {
       input: {
         main: "index.html",
         companion: "companion.html",
+        snip: "snip.html",
       },
     },
   },

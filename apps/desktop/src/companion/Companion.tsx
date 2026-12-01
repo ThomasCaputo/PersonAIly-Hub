@@ -1,14 +1,40 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Component,
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type HTMLAttributes,
+  type RefObject,
+  type ReactNode,
+} from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
 import {
+  BUILTIN_COMPANION,
+  CHARACTER,
+  CHARACTER_SIZE_MAX,
+  CHARACTER_SIZE_MIN,
+  characterSize,
   COMPANION_SPEECH_KEY,
   companionApi,
-  type AvatarImages,
+  PAUSE_FOREVER,
+  quietNow,
+  screenPaused,
+  VRM_TALL,
+  type AvatarData,
+  type CharacterSize,
   type CompanionSettings,
+  type CompanionStreamEvent,
   type CompanionVoiceEvent,
   type Ground,
   type HitArea,
+  type Occasion,
+  type ScreenArea,
+  type Snipped,
 } from "./api";
 import {
   bubbleText,
@@ -27,8 +53,9 @@ import {
 } from "./behavior";
 import { applyLanguage, isLang, t, tc } from "../i18n";
 
-/** Lato del personaggio, in pixel logici, a grandezza 1 (come nel guscio). */
-const CHARACTER = 180;
+/** Il personaggio VRM, con three.js: si scarica nella finestra solo se serve. */
+const VrmCharacter = lazy(() => import("./VrmCharacter"));
+
 /** Velocità del cammino, in pixel logici al secondo. */
 const WALK_SPEED = 42;
 const FRAME_MS = 33;
@@ -53,14 +80,38 @@ type Bubble = {
   error: string | null;
   notice: string | null;
   request: { id: string; summary: string } | null;
+  /** Parla di sua iniziativa (fase 4): sotto, «Meno spesso» e «Non ora». */
+  spontaneous: Occasion | null;
 };
 
-const CLOSED: Bubble = { open: false, status: "idle", heard: "", reply: "", error: null, notice: null, request: null };
+const CLOSED: Bubble = {
+  open: false,
+  status: "idle",
+  heard: "",
+  reply: "",
+  error: null,
+  notice: null,
+  request: null,
+  spontaneous: null,
+};
+
+/** «Modifica altezza»: le misure che stai provando e se restano in proporzione. */
+type Resize = CharacterSize & { lock: boolean };
+
+/** Il passo dei cursori di «Modifica altezza». */
+const SIZE_STEP = 0.05;
+
+function clampSize(value: number): number {
+  return Math.min(CHARACTER_SIZE_MAX, Math.max(CHARACTER_SIZE_MIN, Math.round(value * 100) / 100));
+}
+
+/** Una carezza: un tocco nella parte alta del personaggio. */
+const HEAD_SHARE = 0.25;
 
 /** La finestra del companion: il personaggio che vive sul desktop (ADR 0033). */
 export function Companion() {
   const [settings, setSettings] = useState<CompanionSettings | null>(null);
-  const [avatar, setAvatar] = useState<AvatarImages | null>(null);
+  const [avatar, setAvatar] = useState<AvatarData | null>(null);
   const [mood, setMood] = useState<Mood>(START_MOOD);
   /** Uno stato di un momento (felice dopo un clic, un'emozione) e fino a quando. */
   const [moment, setMoment] = useState<{ state: string; until: number } | null>(null);
@@ -70,15 +121,37 @@ export function Companion() {
   const [draft, setDraft] = useState("");
   const [speaking, setSpeaking] = useState(false);
   const [mouthOpen, setMouthOpen] = useState(false);
+  /** Modalità fantasma: trasparente ai clic e un po' alla vista (fase 4). */
+  const [ghost, setGhost] = useState(false);
+  /** «Modifica altezza» aperto, con le misure provate. */
+  const [resize, setResize] = useState<Resize | null>(null);
+  /** Le misure da provare sulla finestra (null = quelle salvate): una
+   * richiesta alla volta, sempre l'ultima, così non arrivano in disordine. */
+  const trial = useRef<{ next: CharacterSize | null | undefined; busy: boolean }>({ next: undefined, busy: false });
+  const trySize = useCallback(async (size: CharacterSize | null) => {
+    const q = trial.current;
+    q.next = size;
+    if (q.busy) return;
+    q.busy = true;
+    while (q.next !== undefined) {
+      const current = q.next;
+      q.next = undefined;
+      await companionApi.trySize(current).catch(() => {});
+    }
+    q.busy = false;
+  }, []);
+  const ghostRef = useRef(ghost);
+  ghostRef.current = ghost;
   const [, setLanguageTick] = useState(0);
   const imgRef = useRef<HTMLImageElement>(null);
+  /** Il rettangolo del personaggio VRM, calcolato da chi lo disegna. */
+  const vrmArea = useRef<HitArea | null>(null);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const ground = useRef<Ground | null>(null);
   /** La posizione chiesta dal cammino: uno spostamento diverso è dell'utente. */
   const expected = useRef<{ x: number; y: number } | null>(null);
   const dragTimer = useRef<number | undefined>(undefined);
-  const press = useRef<{ x: number; y: number } | null>(null);
   const moodRef = useRef(mood);
   moodRef.current = mood;
   const settingsRef = useRef(settings);
@@ -129,11 +202,13 @@ export function Companion() {
 
   // ── Parlare ──────────────────────────────────────────────────────────
 
-  const send = useCallback(async (message: string) => {
+  /** Manda un messaggio; con `look` prima guarda lo schermo, tutto o la zona
+   * scelta (il messaggio può mancare). */
+  const send = useCallback(async (message: string, look = false, area: ScreenArea | null = null) => {
     const text = message.trim();
-    if (!text || busyRef.current) return;
+    if ((!text && !look) || busyRef.current) return;
     setMood((m) => ({ ...m, walking: 0, calm: 0, sleeping: false }));
-    setBubble({ ...CLOSED, open: true, status: "thinking", heard: text });
+    setBubble({ ...CLOSED, open: true, status: "thinking", heard: text || t("Guarda lo schermo") });
     setDraft("");
     let raw = "";
     let emotion: string | null = null;
@@ -150,14 +225,15 @@ export function Companion() {
       if (speak) companionApi.speak(taken.text, done).catch((e) => setBubble((b) => ({ ...b, error: String(e) })));
     };
     try {
-      const notice = await companionApi.send(text, (event) => {
+      const onEvent = (event: CompanionStreamEvent) => {
         if (event.type === "text") {
           raw += event.text;
           show(false);
         } else if (event.type === "toolRequest") {
           setBubble((b) => ({ ...b, request: { id: event.id, summary: event.summary } }));
         }
-      });
+      };
+      const notice = look ? await companionApi.look(text, area, onEvent) : await companionApi.send(text, onEvent);
       show(true);
       if (notice) setBubble((b) => ({ ...b, notice }));
     } catch (e) {
@@ -165,6 +241,82 @@ export function Companion() {
     }
     // L'emozione resta ancora un po' dopo la risposta.
     if (emotion) setMoment({ state: emotion, until: Date.now() + EMOTION_MS });
+  }, []);
+
+  /**
+   * Parla di sua iniziativa (fase 4): il fumetto si apre solo quando c'è
+   * qualcosa da dire, senza prendere il fuoco. Se il modello sceglie il
+   * silenzio non compare nulla.
+   */
+  const speakUp = useCallback(async (occasion: Occasion) => {
+    const reminder = occasion.kind === "reminder";
+    // Mentre parlate non si intromette; un promemoria diventa una notifica.
+    if (busyRef.current || document.activeElement === inputRef.current) {
+      if (reminder) companionApi.reminderFallback(occasion.text).catch(() => {});
+      return;
+    }
+    if (occasion.kind === "greeting") setMoment({ state: "wave", until: Date.now() + 3500 });
+    if (reminder) setMoment({ state: "surprised", until: Date.now() + 2500 });
+    setMood((m) => ({ ...m, walking: 0, calm: 0, sleeping: false }));
+    let raw = "";
+    let emotion: string | null = null;
+    let shown = false;
+    const speak = settingsRef.current?.speak ?? false;
+    const extra = Object.keys(avatarRef.current?.emotions ?? {});
+    const show = (done: boolean) => {
+      const taken = takeEmotion(raw, extra);
+      const reply = bubbleText(taken.text);
+      // "[silenzio]" arriva a pezzi: finché può esserlo, non si mostra nulla.
+      if (!shown && (reply.trim() === "" || reply.trim().startsWith("["))) return;
+      shown = true;
+      if (taken.emotion && taken.emotion !== emotion) {
+        emotion = taken.emotion;
+        setMoment({ state: emotion, until: Date.now() + 60_000 });
+      }
+      setBubble((b) => ({
+        ...CLOSED,
+        request: b.request,
+        open: true,
+        status: done ? "idle" : "answering",
+        reply,
+        spontaneous: occasion,
+      }));
+      if (speak) companionApi.speak(taken.text, done).catch(() => {});
+    };
+    try {
+      const outcome = await companionApi.spontaneous(occasion, (event) => {
+        if (event.type === "text") {
+          raw += event.text;
+          show(false);
+        } else if (event.type === "toolRequest") {
+          setBubble((b) => ({ ...b, open: true, spontaneous: occasion, request: { id: event.id, summary: event.summary } }));
+        }
+      });
+      if (outcome.silent) {
+        if (shown) setBubble(CLOSED);
+      } else {
+        // Gli avvisi (per esempio "questo modello non usa strumenti") qui sarebbero
+        // solo rumore: si vedono quando gli scrivi tu.
+        show(true);
+      }
+    } catch (e) {
+      if (reminder) {
+        // Senza modello il promemoria arriva lo stesso, così com'è.
+        setBubble({ ...CLOSED, open: true, reply: `⏰ ${occasion.text}`, spontaneous: occasion });
+      } else {
+        console.warn("intervento spontaneo non riuscito:", e);
+      }
+    }
+    if (emotion) setMoment({ state: emotion, until: Date.now() + EMOTION_MS });
+  }, []);
+
+  /** Il messaggio scritto prima di «Guarda»: parte con la cattura. */
+  const lookDraft = useRef("");
+  /** «Guarda»: prima scegli la zona dello schermo da fargli vedere. */
+  const startLook = useCallback((message: string) => {
+    if (busyRef.current) return;
+    lookDraft.current = message;
+    companionApi.snip().catch((e) => setBubble((b) => ({ ...b, open: true, status: "idle", error: String(e) })));
   }, []);
 
   // Premi e parla: il guscio ascolta la scorciatoia anche con un'altra finestra davanti.
@@ -179,6 +331,23 @@ export function Companion() {
         }
       }),
       listen<string>("companion-heard", ({ payload }) => send(payload)),
+      // Un'occasione per parlare da solo, decisa dal nucleo (fase 4).
+      listen<Occasion>("companion-occasion", ({ payload }) => speakUp(payload)),
+      listen<boolean>("companion-ghost", ({ payload }) => setGhost(payload)),
+      // «Modifica altezza» dal menu del personaggio.
+      listen("companion-resize", () => {
+        const id = avatarRef.current?.id;
+        if (!id) return;
+        const saved = characterSize(settingsRef.current, id);
+        setMood((m) => ({ ...m, walking: 0, calm: 0, sleeping: false }));
+        setResize({ ...saved, lock: saved.width === saved.height });
+      }),
+      // "Guarda lo schermo" dal menu del personaggio o dell'area di notifica.
+      listen("companion-look", () => startLook("")),
+      // La zona scelta (o tutto lo schermo): ora guarda davvero.
+      listen<Snipped>("companion-snipped", ({ payload }) => {
+        if (!payload.cancelled) send(lookDraft.current, true, payload.area);
+      }),
       listen<string>("companion-error", ({ payload }) =>
         setBubble((b) => ({ ...b, open: true, status: "idle", error: payload })),
       ),
@@ -196,7 +365,7 @@ export function Companion() {
     return () => {
       offs.forEach((off) => off.then((f) => f()));
     };
-  }, [send]);
+  }, [send, startLook, speakUp]);
 
   const answer = (approval: "deny" | "once") => {
     const request = bubble.request;
@@ -251,7 +420,7 @@ export function Companion() {
 
   // ── Vita: un passo al secondo ────────────────────────────────────────
 
-  const engaged = bubble.open || speaking;
+  const engaged = bubble.open || speaking || resize !== null;
   useEffect(() => {
     if (!settings) return;
     let idle = 0;
@@ -301,7 +470,8 @@ export function Companion() {
       const dt = (now - last) / 1000;
       last = now;
       if (x === null) x = g.windowX;
-      const characterWidth = CHARACTER * settings.scale * g.scaleFactor;
+      const id = avatarRef.current?.id ?? "";
+      const characterWidth = CHARACTER * settings.scale * characterSize(settings, id).width * g.scaleFactor;
       const result = step(x, moodRef.current.direction, WALK_SPEED * g.scaleFactor * dt, walkBounds(g, characterWidth));
       x = result.x;
       if (result.direction !== moodRef.current.direction) {
@@ -335,12 +505,21 @@ export function Companion() {
   const reportHitAreas = useCallback(() => {
     const areas: HitArea[] = [];
     const img = imgRef.current;
-    if (img && img.naturalWidth && img.naturalHeight) {
+    if (ghostRef.current) {
+      // Modalità fantasma: il personaggio non prende i clic.
+    } else if (avatarRef.current?.type === "vrm") {
+      if (vrmArea.current) areas.push(vrmArea.current);
+    } else if (img && img.naturalWidth && img.naturalHeight) {
       const box = img.getBoundingClientRect();
-      const ratio = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
-      const width = img.naturalWidth * ratio;
-      const height = img.naturalHeight * ratio;
-      areas.push({ x: box.left + (box.width - width) / 2, y: box.bottom - height, width, height });
+      if (img.dataset.stretched) {
+        // Allungato: l'immagine riempie tutto il suo rettangolo.
+        areas.push(toArea(box));
+      } else {
+        const ratio = Math.min(box.width / img.naturalWidth, box.height / img.naturalHeight);
+        const width = img.naturalWidth * ratio;
+        const height = img.naturalHeight * ratio;
+        areas.push({ x: box.left + (box.width - width) / 2, y: box.bottom - height, width, height });
+      }
     }
     const card = bubbleRef.current?.getBoundingClientRect();
     if (card) areas.push({ x: card.left, y: card.top, width: card.width, height: card.height });
@@ -355,16 +534,78 @@ export function Companion() {
     reportHitAreas();
   });
 
+  // La modalità fantasma cambia le zone cliccabili.
+  useEffect(() => {
+    lastAreas.current = "";
+    reportHitAreas();
+  }, [ghost, reportHitAreas]);
+
   useEffect(() => {
     window.addEventListener("resize", reportHitAreas);
     return () => window.removeEventListener("resize", reportHitAreas);
   }, [reportHitAreas]);
 
+  /** Un VRM che non si disegna: si dice perché e torna Pino. */
+  const vrmFailed = useCallback((error: string) => {
+    console.error("VRM non disegnato:", error);
+    vrmArea.current = null;
+    setBubble((b) => ({
+      ...b,
+      open: true,
+      status: "idle",
+      error: t("Non riesco a disegnare il modello VRM ({error}): per ora c'è Pino.", { error }),
+    }));
+    companionApi
+      .avatar(BUILTIN_COMPANION)
+      .then(setAvatar)
+      .catch(() => {});
+  }, []);
+
+  const vrmMoved = useCallback(
+    (area: HitArea | null) => {
+      vrmArea.current = area;
+      reportHitAreas();
+    },
+    [reportHitAreas],
+  );
+
+  const openBubble = () => {
+    setMood((m) => ({ ...m, walking: 0, calm: 0, sleeping: false }));
+    setBubble((b) => ({ ...b, open: true }));
+    window.setTimeout(() => inputRef.current?.focus(), 0);
+  };
+
+  const pointer = usePointer(
+    () => {
+      setDragging(true);
+      setMood((m) => ({ ...m, walking: 0, calm: 0 }));
+    },
+    () => setDragging(false),
+    (clientY) => {
+      // Un tocco sulla testa è una carezza; altrove è contento e ti ascolta.
+      const box =
+        avatarRef.current?.type === "vrm" ? vrmArea.current : imgRef.current ? toArea(imgRef.current.getBoundingClientRect()) : null;
+      if (box && clientY < box.y + box.height * HEAD_SHARE) {
+        setMoment({ state: "pat", until: Date.now() + 2200 });
+        return;
+      }
+      setMoment({ state: "happy", until: Date.now() + 1600 });
+      openBubble();
+    },
+  );
+
   if (!settings || !avatar) return null;
 
-  const hasMouth = Boolean(avatar.states.mouthOpen && avatar.states.mouthClosed);
+  const vrm = avatar.type === "vrm";
+  const hasMouth = !vrm && Boolean(avatar.states.mouthOpen && avatar.states.mouthClosed);
   const talkState = hasMouth ? (mouthOpen ? "mouthOpen" : "mouthClosed") : "talk";
   const momentState = moment && moment.until > Date.now() ? moment.state : null;
+  const paused = screenPaused(settings);
+  const quiet = quietNow(settings);
+  const canLook = settings.screen.enabled && !paused;
+  // Con la vista in pausa, da fermo mostra che non guarda.
+  const resting = moodState(mood);
+  const restState = paused && resting === "idle" ? "noLook" : resting;
   const state = dragging
     ? "drag"
     : bubble.status === "listening"
@@ -373,23 +614,52 @@ export function Companion() {
         ? "think"
         : speaking
           ? talkState
-          : (momentState ?? (bubble.status === "answering" ? talkState : moodState(mood)));
+          : (momentState ?? (bubble.status === "answering" ? talkState : restState));
   const size = CHARACTER * settings.scale;
-  const flip = state === "walk" && mirrored(avatar.walkFacing, mood.direction);
-
-  const openBubble = () => {
-    setMood((m) => ({ ...m, walking: 0, calm: 0, sleeping: false }));
-    setBubble((b) => ({ ...b, open: true }));
-    window.setTimeout(() => inputRef.current?.focus(), 0);
-  };
+  // Altezza e larghezza del personaggio: quelle che stai provando, o le salvate.
+  const shape = resize ?? characterSize(settings, avatar.id);
+  const width = size * shape.width;
+  const height = (vrm ? size * VRM_TALL : size) * shape.height;
+  /** Altezza e larghezza cambiate in modo diverso: il personaggio si allunga. */
+  const stretched = shape.width !== shape.height;
+  const flip = !vrm && state === "walk" && mirrored(avatar.walkFacing, mood.direction);
 
   return (
-    <div className="companion-stage">
-      {bubble.open && (
+    <div className={ghost ? "companion-stage ghost" : "companion-stage"}>
+      {resize && (
+        <ResizePanel
+          panelRef={bubbleRef}
+          name={avatar.name}
+          bottom={height + 6}
+          value={resize}
+          onChange={(next) => {
+            setResize(next);
+            trySize({ width: next.width, height: next.height });
+          }}
+          onCancel={() => {
+            setResize(null);
+            trySize(null);
+          }}
+          onSave={() => {
+            companionApi
+              .setSize({ width: resize.width, height: resize.height })
+              .then((saved) => {
+                setSettings(saved);
+                setResize(null);
+              })
+              .catch((e) => {
+                setResize(null);
+                trySize(null);
+                setBubble((b) => ({ ...b, open: true, status: "idle", error: String(e) }));
+              });
+          }}
+        />
+      )}
+      {bubble.open && !resize && (
         <div
           ref={bubbleRef}
           className="companion-bubble"
-          style={{ bottom: size + 6 }}
+          style={{ bottom: height + 6 }}
           role="dialog"
           aria-label={t("Fumetto di {name}", { name: avatar.name })}
         >
@@ -418,7 +688,114 @@ export function Companion() {
             </div>
           )}
           {bubble.notice && <p className="companion-status">{tc(bubble.notice)}</p>}
+          {bubble.spontaneous && bubble.spontaneous.kind !== "reminder" && bubble.status === "idle" && (
+            <span className="companion-row">
+              <button
+                className="companion-btn"
+                title={t("Parla da solo un po' meno spesso")}
+                onClick={() => {
+                  companionApi.feedback(true).catch(() => {});
+                  setBubble(CLOSED);
+                }}
+              >
+                {t("Meno spesso")}
+              </button>
+              <button
+                className="companion-btn"
+                title={t("Non parla da solo per un'ora")}
+                onClick={() => {
+                  companionApi.feedback(false).catch(() => {});
+                  setBubble(CLOSED);
+                }}
+              >
+                {t("Non ora")}
+              </button>
+            </span>
+          )}
+          {settings.screen.enabled && !busy && bubble.status !== "listening" && (
+            <span className="companion-row">
+              {paused ? (
+                <>
+                  <span className="companion-status companion-grow">
+                    {settings.screenPausedUntil === PAUSE_FOREVER
+                      ? t("Non guardo lo schermo finché non me lo dici.")
+                      : t("Non guardo lo schermo fino alle {time}.", {
+                          time: new Date((settings.screenPausedUntil ?? 0) * 1000).toLocaleTimeString([], {
+                            hour: "2-digit",
+                            minute: "2-digit",
+                          }),
+                        })}
+                  </span>
+                  <button className="companion-btn" onClick={() => companionApi.resumeScreen().catch(() => {})}>
+                    {t("Riprendi")}
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    className="companion-btn"
+                    disabled={!canLook}
+                    title={t("Scegli la zona dello schermo (o tutto lo schermo) da mandare a {name}, con quello che hai scritto", {
+                      name: avatar.name,
+                    })}
+                    onClick={() => startLook(draft)}
+                  >
+                    {t("Guarda")}
+                  </button>
+                  <select
+                    className="companion-select"
+                    aria-label={t("Non guardare lo schermo")}
+                    value=""
+                    onChange={(e) => {
+                      const minutes = e.target.value === "forever" ? null : Number(e.target.value);
+                      companionApi.pauseScreen(minutes).catch(() => {});
+                    }}
+                  >
+                    <option value="" disabled>
+                      {t("Non guardare…")}
+                    </option>
+                    <option value="15">{t("per 15 minuti")}</option>
+                    <option value="60">{t("per un'ora")}</option>
+                    <option value="forever">{t("finché non lo dico")}</option>
+                  </select>
+                </>
+              )}
+            </span>
+          )}
           {bubble.error && <p className="companion-error">{tc(bubble.error)}</p>}
+          {!busy && bubble.status !== "listening" && !bubble.spontaneous && (
+            <span className="companion-row">
+              {quiet ? (
+                <>
+                  <span className="companion-status companion-grow">
+                    {t("Non disturbo fino alle {time}.", {
+                      time: new Date((settings.quietUntil ?? 0) * 1000).toLocaleTimeString([], {
+                        hour: "2-digit",
+                        minute: "2-digit",
+                      }),
+                    })}
+                  </span>
+                  <button className="companion-btn" onClick={() => companionApi.setQuiet(null).catch(() => {})}>
+                    {t("Riprendi")}
+                  </button>
+                </>
+              ) : (
+                <select
+                  className="companion-select"
+                  aria-label={t("Non disturbare")}
+                  value=""
+                  onChange={(e) => companionApi.setQuiet(Number(e.target.value)).catch(() => {})}
+                >
+                  <option value="" disabled>
+                    {t("Non disturbare…")}
+                  </option>
+                  <option value="30">{t("per 30 minuti")}</option>
+                  <option value="60">{t("per un'ora")}</option>
+                  <option value="120">{t("per 2 ore")}</option>
+                </select>
+              )}
+            </span>
+          )}
           <form
             className="companion-row"
             onSubmit={(e) => {
@@ -447,42 +824,202 @@ export function Companion() {
           </form>
         </div>
       )}
-      <img
-        ref={imgRef}
-        className="companion-character"
-        src={imageFor(avatar, state)}
-        alt={avatar.name}
-        title={avatar.name}
-        draggable={false}
-        style={{ width: size, height: size, transform: flip ? "scaleX(-1)" : undefined }}
-        onLoad={reportHitAreas}
-        onMouseDown={(e) => {
-          if (e.button === 0) press.current = { x: e.screenX, y: e.screenY };
-        }}
-        onMouseMove={(e) => {
-          const start = press.current;
-          if (!start || !(e.buttons & 1)) return;
-          if (Math.abs(e.screenX - start.x) + Math.abs(e.screenY - start.y) < DRAG_THRESHOLD) return;
-          press.current = null;
-          setDragging(true);
-          setMood((m) => ({ ...m, walking: 0, calm: 0 }));
-          getCurrentWindow()
-            .startDragging()
-            .catch(() => setDragging(false));
-        }}
-        onMouseUp={() => {
-          if (!press.current) return;
-          press.current = null;
-          // Un tocco: è contento e ti ascolta.
-          setMoment({ state: "happy", until: Date.now() + 1600 });
-          openBubble();
-        }}
-        onDoubleClick={() => companionApi.openApp().catch(() => {})}
-        onContextMenu={(e) => {
-          e.preventDefault();
-          companionApi.menu().catch(() => {});
-        }}
-      />
+      {vrm ? (
+        <VrmBoundary key={avatar.id} onError={vrmFailed}>
+          <Suspense fallback={null}>
+            <VrmCharacter
+              avatar={avatar}
+              state={state}
+              direction={mood.direction}
+              speaking={speaking}
+              width={width}
+              height={height}
+              renderWidth={size * shape.height}
+              onArea={vrmMoved}
+              onError={vrmFailed}
+              pointer={pointer}
+            />
+          </Suspense>
+        </VrmBoundary>
+      ) : (
+        <img
+          ref={imgRef}
+          className="companion-character"
+          src={imageFor(avatar, state)}
+          alt={avatar.name}
+          title={avatar.name}
+          draggable={false}
+          data-stretched={stretched ? "1" : undefined}
+          style={{
+            width,
+            height,
+            objectFit: stretched ? "fill" : undefined,
+            transform: flip ? "scaleX(-1)" : undefined,
+          }}
+          onLoad={reportHitAreas}
+          {...pointer}
+        />
+      )}
     </div>
   );
+}
+
+/**
+ * «Modifica altezza»: due cursori, altezza e larghezza del personaggio. Il
+ * personaggio cambia mentre li muovi; si salva solo con «Salva».
+ */
+function ResizePanel({
+  panelRef,
+  name,
+  bottom,
+  value,
+  onChange,
+  onCancel,
+  onSave,
+}: {
+  panelRef: RefObject<HTMLDivElement | null>;
+  name: string;
+  bottom: number;
+  value: Resize;
+  onChange: (next: Resize) => void;
+  onCancel: () => void;
+  onSave: () => void;
+}) {
+  /** Un cursore mosso: in proporzione, l'altro lo segue. */
+  const move = (side: "width" | "height", v: number) => {
+    const next = clampSize(v);
+    if (!value.lock) {
+      onChange({ ...value, [side]: next });
+      return;
+    }
+    const other = side === "width" ? "height" : "width";
+    // Lo stesso fattore per tutte e due, senza uscire dai limiti.
+    let k = next / value[side];
+    k = Math.min(k, CHARACTER_SIZE_MAX / value[other], CHARACTER_SIZE_MAX / value[side]);
+    k = Math.max(k, CHARACTER_SIZE_MIN / value[other], CHARACTER_SIZE_MIN / value[side]);
+    onChange({ ...value, [side]: clampSize(value[side] * k), [other]: clampSize(value[other] * k) });
+  };
+  const slider = (side: "width" | "height", label: string) => (
+    <label className="companion-row companion-size-row">
+      <span className="companion-size-label">{label}</span>
+      <input
+        type="range"
+        className="companion-grow"
+        min={CHARACTER_SIZE_MIN}
+        max={CHARACTER_SIZE_MAX}
+        step={SIZE_STEP}
+        value={value[side]}
+        onChange={(e) => move(side, Number(e.target.value))}
+      />
+      <span className="companion-size-value">{Math.round(value[side] * 100)}%</span>
+    </label>
+  );
+  const title = t("Altezza e larghezza di {name}", { name });
+  return (
+    <div
+      ref={panelRef}
+      className="companion-bubble"
+      style={{ bottom }}
+      role="dialog"
+      aria-label={title}
+      onKeyDown={(e) => {
+        if (e.key === "Escape") onCancel();
+      }}
+    >
+      <button className="companion-close" aria-label={t("Annulla")} title={t("Annulla")} onClick={onCancel}>
+        ×
+      </button>
+      <p className="companion-status">{title}</p>
+      {slider("height", t("Altezza"))}
+      {slider("width", t("Larghezza"))}
+      <label className="companion-row companion-size-row">
+        <input
+          type="checkbox"
+          checked={value.lock}
+          onChange={(e) => {
+            const lock = e.target.checked;
+            // Di nuovo in proporzione: la larghezza segue l'altezza.
+            onChange(lock ? { ...value, lock, width: value.height } : { ...value, lock });
+          }}
+        />
+        <span>{t("Mantieni le proporzioni")}</span>
+      </label>
+      <span className="companion-row">
+        <button
+          className="companion-btn"
+          title={t("Torna alla grandezza normale")}
+          onClick={() => onChange({ width: 1, height: 1, lock: true })}
+        >
+          {t("Normale")}
+        </button>
+        <span className="companion-grow" />
+        <button className="companion-btn" onClick={onCancel}>
+          {t("Annulla")}
+        </button>
+        <button className="companion-btn primary" onClick={onSave}>
+          {t("Salva")}
+        </button>
+      </span>
+    </div>
+  );
+}
+
+/**
+ * Un errore nel personaggio VRM (il pezzo con three.js che non si carica,
+ * un modello che rompe il disegno) non deve lasciare la finestra vuota:
+ * lo si dice e torna Pino.
+ */
+class VrmBoundary extends Component<{ onError: (error: string) => void; children: ReactNode }, { failed: boolean }> {
+  state = { failed: false };
+
+  static getDerivedStateFromError() {
+    return { failed: true };
+  }
+
+  componentDidCatch(error: unknown) {
+    this.props.onError(String(error));
+  }
+
+  render() {
+    return this.state.failed ? null : this.props.children;
+  }
+}
+
+/** Un rettangolo dello schermo come zona. */
+function toArea(rect: DOMRect): HitArea {
+  return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+}
+
+/** Clic, trascinamento, doppio clic e menu sul personaggio. */
+function usePointer(
+  onDragStart: () => void,
+  onDragFail: () => void,
+  onTap: (clientY: number) => void,
+): HTMLAttributes<HTMLElement> {
+  const press = useRef<{ x: number; y: number } | null>(null);
+  return {
+    onMouseDown: (e) => {
+      if (e.button === 0) press.current = { x: e.screenX, y: e.screenY };
+    },
+    onMouseMove: (e) => {
+      const start = press.current;
+      if (!start || !(e.buttons & 1)) return;
+      if (Math.abs(e.screenX - start.x) + Math.abs(e.screenY - start.y) < DRAG_THRESHOLD) return;
+      press.current = null;
+      onDragStart();
+      getCurrentWindow()
+        .startDragging()
+        .catch(onDragFail);
+    },
+    onMouseUp: (e) => {
+      if (!press.current) return;
+      press.current = null;
+      onTap(e.clientY);
+    },
+    onDoubleClick: () => companionApi.openApp().catch(() => {}),
+    onContextMenu: (e) => {
+      e.preventDefault();
+      companionApi.menu().catch(() => {});
+    },
+  };
 }

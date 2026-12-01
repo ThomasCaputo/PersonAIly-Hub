@@ -9,6 +9,7 @@ export function fallback(state: string): string | null {
   if (state === "idle") return null;
   if (state === "bored") return "sit";
   if (state === "drag") return "surprised";
+  if (state === "wave" || state === "pat") return "happy";
   return "idle";
 }
 

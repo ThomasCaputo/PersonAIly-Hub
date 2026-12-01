@@ -11,6 +11,7 @@ pub mod backup;
 pub mod bundle;
 pub mod chat;
 pub mod companion;
+pub mod companion_profile;
 pub mod context;
 pub mod error;
 mod export;
@@ -21,12 +22,14 @@ pub mod local;
 pub mod log;
 pub mod mcp;
 pub mod mcp_oauth;
+pub mod memory;
 pub mod models;
 pub mod named_presets;
 pub mod plugins;
 pub mod providers;
 pub mod rag;
 pub mod schedules;
+pub mod screen;
 pub mod secrets;
 pub mod skills;
 pub mod snapshots;
@@ -34,11 +37,18 @@ pub mod store;
 pub mod tools;
 pub mod transcription;
 pub mod voice;
+pub mod vrm;
 pub mod whisper;
 
 /// I metodi di [`Core`], divisi per argomento.
 mod ops;
-pub use ops::companion::{CompanionPosition, CompanionSettings};
+pub use ops::companion::{
+    CHARACTER_SIZE_RANGE, CharacterSize, CompanionPosition, CompanionSettings, ScreenSettings,
+};
+pub use ops::companion_initiative::{
+    Frequency, InitiativeSettings, Occasion, Reminder, SpontaneousOutcome, TickOutcome,
+};
+pub use ops::companion_screen::PAUSE_FOREVER;
 pub use ops::engine::model_file_name;
 pub use ops::plugins::PluginCommandInfo;
 
@@ -433,6 +443,10 @@ pub struct Core {
     /// `<ambito>:<identificatore della chiamata>` (`c12:…` in chat, `s3:…` in
     /// una sessione): due cicli in parallelo non si confondono.
     approvals: Mutex<HashMap<String, oneshot::Sender<Approval>>>,
+    /// Le catture dello schermo del companion: solo in memoria (ADR 0033).
+    screens: Mutex<screen::Memory>,
+    /// L'iniziativa del companion: solo in memoria (ADR 0033, fase 4).
+    initiative: Mutex<ops::companion_initiative::InitiativeState>,
     /// Ultima pulizia del registro delle azioni.
     last_action_prune: Mutex<std::time::Instant>,
     /// Dove stanno i valori delle variabili d'ambiente dei server MCP.
@@ -706,6 +720,8 @@ impl Core {
             download_cancel: Mutex::new(HashMap::new()),
             web_http: tools::web::client()?,
             approvals: Mutex::new(HashMap::new()),
+            screens: Mutex::new(screen::Memory::default()),
+            initiative: Mutex::new(Default::default()),
             last_action_prune: Mutex::new(std::time::Instant::now()),
             env_vault: Arc::new(secrets::KeyringVault),
             embedder: tokio::sync::Mutex::new(LocalRuntime::named(

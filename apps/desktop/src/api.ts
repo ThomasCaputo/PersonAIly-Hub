@@ -204,6 +204,20 @@ export type ToolSettings = {
   fallbackModels?: ModelRef[] | null;
   /** Solo in chat, con i modelli locali: che cosa fare a contesto pieno (ADR 0030). */
   contextPolicy?: ContextPolicy;
+  /** Memoria a lungo termine (ADR 0036); assente: accesa in chat, spenta negli agenti. */
+  memory?: boolean;
+};
+
+/** Un ricordo della memoria a lungo termine (ADR 0036). `scope`: "general" o "companion:<id>". */
+export type Memory = {
+  id: number;
+  scope: string;
+  text: string;
+  /** "user", "model", "summary" (dal riassunto) o "import". */
+  source: string;
+  createdAt: string;
+  updatedAt: string;
+  uses: number;
 };
 
 /** "dropOldest": il modello smette di leggere i turni più vecchi; "summarize": li riassume; "stop": si ferma. */
@@ -1027,6 +1041,11 @@ export const api = {
   /** Avvia l'indicizzazione in sottofondo; l'avanzamento si legge con `ragStatus`. */
   indexDocuments: () => invoke<void>("index_documents"),
   /** Brani trovati: [file, testo, somiglianza]. */
+  listMemories: (scope: string) => invoke<Memory[]>("list_memories", { scope }),
+  addMemory: (scope: string, content: string) => invoke<Memory>("add_memory", { scope, content }),
+  updateMemory: (id: number, content: string) => invoke<Memory>("update_memory", { id, content }),
+  deleteMemory: (id: number) => invoke<void>("delete_memory", { id }),
+  clearMemories: (scope: string) => invoke<number>("clear_memories", { scope }),
   searchDocuments: (query: string) => invoke<[string, string, number][]>("search_documents", { query }),
   setSpendLimits: (limits: SpendLimits) => invoke<void>("set_spend_limits", { limits }),
   fallbackModels: () => invoke<ModelRef[]>("fallback_models"),

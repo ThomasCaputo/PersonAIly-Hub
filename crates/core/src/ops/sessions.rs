@@ -438,6 +438,14 @@ Ultima risposta:
         }
         let (skill_defs, skill_prompt) = self.skill_offer(&settings);
         defs.extend(skill_defs);
+        // La memoria generale, solo se l'agente la usa (ADR 0036).
+        let memory_prompt = match self.memory_scopes(session.conversation_id, &settings, true) {
+            Some(scopes) => {
+                defs.extend(memory::tool_defs(false));
+                self.memory_prompt(&scopes)
+            }
+            None => String::new(),
+        };
 
         // I server MCP dell'agente partono con la sessione e si chiudono con lei.
         let mut servers = self.mcp_servers_for(&agent.mcp_servers)?;
@@ -485,6 +493,7 @@ Ultima risposta:
                 ""
             },
             &agent.instructions,
+            &memory_prompt,
             &self.language_instruction(),
             &tools::system_preamble(&defs, &folders),
             &skill_prompt,

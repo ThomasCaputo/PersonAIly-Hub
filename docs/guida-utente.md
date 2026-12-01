@@ -418,6 +418,31 @@ modello `.onnx` (con i metadati di sherpa-onnx), `tokens.txt` e, se vuoi, la car
 voce Piper "grezza" (`.onnx` con `.onnx.json`) va prima convertita con lo script di
 sherpa-onnx.
 
+### Personaggi 3D (VRM)
+
+Un modello **VRM** (il formato aperto degli avatar 3D; se ne fa uno gratis con VRoid
+Studio) diventa un personaggio 3D. **Importa un modello VRM** sceglie un file `.vrm` (VRM 0.x
+o 1.0, fino a 250 MB): l'app ne fa un pacchetto, con il nome e l'autore scritti nel modello;
+poi aggiungi carattere e voce come per ogni altro personaggio.
+
+- **Cosa fa:** respira e ondeggia appena, sbatte le palpebre, segue il mouse con la testa e
+  con gli occhi, si gira verso dove cammina, si siede e si addormenta, penzola quando lo
+  trascini, e capelli e vestiti si muovono con la fisica del modello (anche quando la
+  finestra si sposta). Mentre parla la bocca segue la voce; mentre pensa guarda in alto;
+  quando non guarda lo schermo chiude gli occhi e gira la testa.
+- **Emozioni:** felice, triste e sorpreso usano le espressioni del modello con lo stesso
+  nome, se le ha. In **Modifica** puoi sceglierne un'altra per ciascuna, o aggiungere
+  emozioni con il nome che vuoi legate a un'espressione del modello (il modello le userà
+  come `[arrabbiato]`). **Cambia il modello…** sostituisce il `.vrm` e tiene il resto.
+- **Condizioni d'uso:** quelle scritte dall'autore nel modello si leggono nella scheda (chi
+  può usarlo, uso commerciale, ridistribuzione e così via). L'app non le controlla:
+  rispettarle tocca a te.
+- In `companion.json` un personaggio VRM ha
+  `"avatar": {"type": "vrm", "file": "model.vrm", "emotions": {"arrabbiato": "angry"}}`.
+- Il modello lo disegna three.js, che si carica solo con un personaggio VRM. Un personaggio
+  3D usa più memoria e scheda video di uno a immagini; la sua finestra è più alta, perché il
+  personaggio è in piedi.
+
 ### Parlare con il companion
 
 - **Scrivergli:** clicca il personaggio: si apre il fumetto con la casella del messaggio.
@@ -436,6 +461,74 @@ sherpa-onnx.
 - **Emozioni:** il modello può iniziare la risposta con `[felice]`, `[triste]`, `[sorpreso]`
   o un'emozione in più del personaggio: l'app la toglie dal fumetto e la mostra sul
   personaggio. Nella Chat il segno resta visibile.
+
+### Fargli vedere lo schermo
+
+- **Su richiesta:** «Guarda» nel fumetto (manda anche quello che hai scritto) o «Guarda lo
+  schermo» nel suo menu: lo schermo si scurisce e **trascini un rettangolo** sulla zona da
+  fargli vedere; un clic o Invio manda tutto lo schermo, Esc annulla.
+- **A parole** («guarda qui»): guarda da solo **tutto lo schermo** dove sta lui.
+- **Serve un modello che vede le immagini**, per esempio un modello locale caricato con il
+  suo componente visivo (mmproj). Se il suo non le vede, scegli un modello «occhi» che
+  descrive lo schermo a parole. Di base lo schermo lo vedono solo i modelli locali: per un
+  modello cloud va permesso apposta, perché la schermata esce dal PC.
+- **Le catture non si salvano:** restano in memoria e nel contesto ci sono solo le ultime
+  (2 di base); nella conversazione resta «[Schermata delle 14:32]».
+- **Non guardare:** per 15 minuti, un'ora o finché non lo dici, dal fumetto, dal suo menu,
+  dall'area di notifica o chiedendoglielo. Finché dura l'app non cattura niente; se gli
+  chiedi di riprendere, l'app chiede a te la conferma.
+- **Programmi e titoli esclusi:** se una di quelle finestre è visibile, la cattura non si fa
+  (di base i gestori di password più comuni). Riduce il rischio ma non lo annulla: per le
+  cose delicate usa la pausa.
+
+### Quando parla da solo
+
+Nella pagina Companion, sezione **Iniziativa**:
+
+- **Quanto spesso** (mai, raramente, normale, spesso) e **quante volte al giorno** al massimo.
+  Sotto ogni intervento spontaneo ci sono **Meno spesso** e **Non ora** (zitto per un'ora).
+- **Ore di silenzio** (di base dalle 23 alle 8) e **non disturbare**: con un gioco, un video,
+  una presentazione o una videochiamata a schermo intero tace, non guarda e non legge; puoi
+  accenderlo anche a mano per 30 minuti, un'ora o due, dal fumetto, dal suo menu, dall'area
+  di notifica o dalla pagina.
+- **Di che cosa parla:** ti saluta quando torni dopo una pausa lunga, ti avvisa prima delle
+  pianificazioni e quando un agente pianificato ha finito, ti propone una pausa dopo un'ora o
+  due di uso continuo, commenta lo schermo ogni tanto (spento di base). Se lo permetti, sa il
+  **nome** del programma in primo piano, mai il titolo.
+- **Non carica mai un modello da solo:** se il suo modello locale non è caricato, aspetta. Con
+  un modello cloud ogni intervento conta nel limite di spesa. Se non ha niente da dire, non
+  compare nulla. Nella Chat questi messaggi sono segnati «Di sua iniziativa».
+- **Promemoria:** «ricordami tra 20 minuti di…», «alle 18:30…». All'ora giusta te lo dice lui;
+  se è nascosto o in «non disturbare», arriva una notifica di Windows. La pagina li elenca e li
+  cancella.
+
+### Memoria
+
+- **Memoria generale** (Impostazioni → Memoria): ciò che tutti i modelli ricordano di te da una
+  conversazione all'altra. La leggono e la scrivono da soli quando scoprono qualcosa di utile, o
+  quando glielo chiedi («ricordati che…», «che cosa ricordi di me?», «dimentica…»); ogni
+  ricordo salvato o tolto si vede nella conversazione, e la puoi scrivere e correggere tu. È
+  accesa per tutti i modelli, agenti compresi: si spegne per conversazione nella barra degli
+  strumenti, o per agente.
+- **Memoria del personaggio** (pagina Companion): ciò che quel personaggio ricorda del
+  rapporto con te. Ogni personaggio ha la sua e legge anche quella generale. Esportando un
+  personaggio la memoria resta a te, salvo sceglierla apposta.
+
+### Scheda del personaggio
+
+Modificando un personaggio, sotto il carattere c'è la **scheda**: chi è, temperamento e
+tratti, come parla (lunghezza delle risposte, emoji, lingua, esempi di battute), che rapporto
+ha con te, i suoi limiti e quanto è chiacchierone. Tutto facoltativo: l'app la trasforma nel
+prompt di sistema. **Mostra il prompt che ne esce**, **Prova** (una domanda al modello senza
+toccare la sua conversazione) e **Riempi da una descrizione** (la scrive il modello del
+companion da due righe; rileggila prima di salvare).
+
+### Modalità fantasma e grandezza
+
+- Una **scorciatoia** (nella pagina Companion) o la voce dell'area di notifica rendono il
+  personaggio trasparente ai clic e quasi invisibile, per lavorare sotto di lui.
+- La **grandezza** si sceglie con un cursore da 0,5 a 2.
+- Un tocco sulla testa è una carezza: un personaggio VRM chiude gli occhi contento.
 
 ## VS Code
 

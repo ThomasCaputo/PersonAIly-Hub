@@ -109,6 +109,15 @@ export function ToolsBar({ settings, folderCount, disabled, onChange, onOpenSett
         />
         {t("Skill")}
       </label>
+      <label title={t("Ricorda fatti e preferenze tra una conversazione e l'altra: Impostazioni → Memoria")}>
+        <input
+          type="checkbox"
+          checked={settings.memory ?? true}
+          disabled={disabled}
+          onChange={(e) => onChange({ ...settings, memory: e.target.checked })}
+        />
+        {t("Memoria")}
+      </label>
       <McpPicker settings={settings} disabled={disabled} onChange={onChange} />
       {fallback && (
         <FallbackPicker

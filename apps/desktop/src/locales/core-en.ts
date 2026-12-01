@@ -18,6 +18,36 @@ export const TOOL_LINES_EN: Record<string, string> = {
 
 /** Testi esatti. */
 export const CORE_EN: Record<string, string> = {
+  // Vista dello schermo del companion (ADR 0033)
+  "Il modello del companion non vede le immagini: caricalo con il suo componente visivo (mmproj), oppure scegli un modello «occhi» nella pagina Companion.":
+    "The companion's model can't see images: load it with its vision component (mmproj), or choose an “eyes” model on the Companion page.",
+  "Neanche il modello «occhi» del companion vede le immagini: caricalo con il suo componente visivo (mmproj) o scegline un altro.":
+    "The companion's “eyes” model can't see images either: load it with its vision component (mmproj) or choose another one.",
+  "Lo schermo lo vedono solo i modelli locali: per mandarlo a un modello cloud permettilo nella pagina Companion (la schermata esce dal PC).":
+    "Only local models see the screen: to send it to a cloud model allow it on the Companion page (the screenshot leaves the PC).",
+  "La vista dello schermo è spenta nella pagina Companion.":
+    "The screen view is turned off on the Companion page.",
+  "Il modello «occhi» non ha descritto lo schermo.":
+    "The “eyes” model did not describe the screen.",
+  "Una voce delle esclusioni è troppo lunga.":
+    "An exclusion entry is too long.",
+  "Al massimo 200 voci per elenco di esclusioni.":
+    "At most 200 entries per exclusion list.",
+  "Su questo sistema il companion non sa ancora guardare lo schermo.":
+    "On this system the companion can't look at the screen yet.",
+  "Lo schermo non si può leggere.":
+    "The screen can't be read.",
+  "Schermo non trovato.":
+    "Screen not found.",
+  "Niente da catturare.":
+    "Nothing to capture.",
+  "Memoria per la cattura non disponibile.":
+    "Memory for the capture is not available.",
+  "Riprendere a guardare lo schermo":
+    "Look at the screen again",
+  "La zona scelta non è valida.": "The chosen area is not valid.",
+  "Lo schermo è in pausa: l'utente ha chiesto di non guardare finché non dice di riprendere.":
+    "The screen is paused: you asked it not to look until you say so.",
   // Risultati degli strumenti
   "Il server non offre risorse.": "The server offers no resources.",
   "(risorsa vuota)": "(empty resource)",
@@ -297,8 +327,15 @@ export const CORE_EN: Record<string, string> = {
   "Il carattere è troppo lungo: al massimo 8000 caratteri.": "The personality is too long: at most 8000 characters.",
   "Manca l'immagine dello stato «idle» (fermo), l'unica obbligatoria.": "The image of the “idle” state, the only required one, is missing.",
   "Al massimo 20 emozioni in più.": "At most 20 extra emotions.",
-  "Gli avatar VRM arrivano in una prossima versione: per ora solo avatar a immagini.":
-    "VRM avatars come in a future version: for now only image avatars.",
+  "Il file non è un modello VRM.": "The file is not a VRM model.",
+  "Non riesco ad aprire il modello VRM.": "I can't open the VRM model.",
+  "Il modello VRM è troppo grande (al massimo 250 MB).": "The VRM model is too big (at most 250 MB).",
+  "Il file è un modello 3D ma non un VRM: servono le informazioni del personaggio (per esempio un file esportato da VRoid Studio).":
+    "The file is a 3D model but not a VRM: it needs the character information (for example a file exported by VRoid Studio).",
+  "Il modello VRM non ha una miniatura.": "The VRM model has no thumbnail.",
+  "Il personaggio di base non ha un modello VRM.": "The built-in character has no VRM model.",
+  "Questo personaggio non ha un modello VRM.": "This character has no VRM model.",
+  "Scegli un modello .vrm.": "Choose a .vrm model.",
   "Voce del personaggio non valida.": "Invalid character voice.",
   "Personaggio sconosciuto.": "Unknown character.",
   "Questo personaggio non ha un avatar a immagini.": "This character has no image avatar.",
@@ -307,6 +344,7 @@ export const CORE_EN: Record<string, string> = {
   "Scegli un'immagine PNG, GIF, WebP, SVG o JPEG.": "Choose a PNG, GIF, WebP, SVG or JPEG image.",
   "L'immagine è troppo grande (al massimo 20 MB).": "The image is too big (at most 20 MB).",
   "La grandezza del companion va da 0,5 a 2.": "The companion's size goes from 0.5 to 2.",
+  "Altezza e larghezza del personaggio vanno dal 50% al 200%.": "The character's height and width go from 50% to 200%.",
   "Al massimo 240 minuti prima di dormire.": "At most 240 minutes before sleeping.",
   "La voce Piper del personaggio è un modello .onnx con il suo tokens.txt.":
     "The character's Piper voice is an .onnx model with its tokens.txt.",
@@ -315,6 +353,25 @@ export const CORE_EN: Record<string, string> = {
   "La voce del personaggio ha bisogno dei dati di espeak-ng: scarica una voce Piper in Impostazioni → Voce, oppure mettili nel personaggio.":
     "The character's voice needs the espeak-ng data: download a Piper voice in Settings → Voice, or put them in the character.",
   "Il personaggio di base non ha file sul disco.": "The built-in character has no files on disk.",
+  // Memoria a lungo termine (ADR 0036)
+  "Il ricordo è vuoto.": "The memory is empty.",
+  "Memoria sconosciuta.": "Unknown memory.",
+  "Un ricordo è una frase breve: al massimo 300 caratteri.": "A memory is a short sentence: at most 300 characters.",
+  // Iniziativa e scheda del companion (ADR 0033, fase 4)
+  "Gli interventi spontanei al giorno vanno da 1 a 200.": "Spontaneous messages per day go from 1 to 200.",
+  "Orario di silenzio non valido.": "Invalid quiet hours.",
+  "I commenti sullo schermo vanno da 5 a 240 minuti.": "Screen comments go from 5 to 240 minutes.",
+  "Le pause vanno da 15 a 240 minuti.": "Breaks go from 15 to 240 minutes.",
+  "La modalità fantasma ha bisogno di una scorciatoia diversa da quella per parlare.": "Ghost mode needs a shortcut different from the one for talking.",
+  "Al massimo 8 tratti nella scheda.": "At most 8 traits in the sheet.",
+  "Al massimo 5 esempi di battute.": "At most 5 example lines.",
+  "Quanto è chiacchierone va da -1 a 1.": "Chattiness goes from -1 to 1.",
+  "Un campo della scheda è troppo lungo: al massimo 600 caratteri.": "A field of the sheet is too long: at most 600 characters.",
+  "La scheda è troppo lunga: al massimo 8000 caratteri in tutto.": "The sheet is too long: at most 8000 characters in all.",
+  "Il modello non ha scritto una scheda valida: riprova o compilala a mano.": "The model didn't write a valid sheet: try again or fill it in by hand.",
+  "Il modello non ha risposto.": "The model didn't answer.",
+  "Scrivi due righe sul personaggio.": "Write a couple of lines about the character.",
+  "La descrizione è troppo lunga: al massimo 2000 caratteri.": "The description is too long: at most 2000 characters.",
 };
 
 /** Testi con parti variabili: espressione → sostituzione, provate in ordine. */
@@ -594,9 +651,17 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
   [/^L'immagine di «(.*)» \((.*)\) non è PNG, GIF, WebP, SVG o JPEG\.$/s, "The image of “$1” ($2) is not PNG, GIF, WebP, SVG or JPEG."],
   [/^L'immagine (.*) è troppo grande \(al massimo 20 MB\)\.$/s, "The image $1 is too big (at most 20 MB)."],
   [/^Stato sconosciuto: «(.*)»\.$/s, "Unknown state: “$1”."],
+  [/^Il modello 3D del personaggio \((.*)\) non è un file \.vrm\.$/s, "The character's 3D model ($1) is not a .vrm file."],
+  [/^Espressione del modello non valida per «(.*)»\.$/s, "Invalid model expression for “$1”."],
   [/^Nome di emozione non valido: «(.*)» \(lettere, cifre, - e _, fino a 24\)\.$/s, "Invalid emotion name: “$1” (letters, digits, - and _, up to 24)."],
   [/^companion\.json non valido: (.*)$/s, "Invalid companion.json: $1"],
   [/^esportazione non riuscita: (.*)$/s, "export failed: $1"],
   [/^Manca la cartella (.*)\.$/s, "The folder $1 is missing."],
   [/^La scorciatoia «(.*)» non si può usare: forse la usa già un altro programma\.$/s, "The shortcut “$1” cannot be used: maybe another program already uses it."],
+  [/^Le catture nel contesto vanno da 1 a (\d+)\.$/s, "Captures in the context go from 1 to $1."],
+  [/^Lo schermo è in pausa fino alle (.*): l'utente ha chiesto di non guardare\.$/s, "The screen is paused until $1: you asked it not to look."],
+  [/^Cattura non fatta: sullo schermo c'è un programma escluso \((.*)\)\.$/s, "No capture made: an excluded program is on the screen ($1)."],
+  [/^Cattura non fatta: una finestra sullo schermo ha nel titolo una parola esclusa \((.*)\)\.$/s, "No capture made: a window on the screen has an excluded word in its title ($1)."],
+  [/^La memoria è piena \((\d+) ricordi\): dimentica qualcosa prima di ricordare altro\.$/s, "The memory is full ($1 memories): forget something before remembering more."],
+  [/^Non c'è nessun ricordo #(\d+)\.$/s, "There is no memory #$1."],
 ];

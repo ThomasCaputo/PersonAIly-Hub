@@ -879,6 +879,8 @@ fn spawn_schedule_notifications(app: AppHandle, core: Arc<Core>) {
                 Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             };
+            // Il companion annuncia i risultati, se glielo si è chiesto (ADR 0033).
+            core.companion_note_schedule(&event);
             if event.notify {
                 let english = matches!(core.language().ok().flatten().as_deref(), Some("en"));
                 let (title, body) = schedule_notice(english, &event);
@@ -1278,6 +1280,41 @@ fn set_rag_settings(core: CoreState<'_>, settings: app_core::rag::RagSettings) -
     core.set_rag_settings(&settings).map_err(text)
 }
 
+// ── Memoria a lungo termine (ADR 0036) ─────────────────────────────────
+
+#[tauri::command(async)]
+fn list_memories(core: CoreState<'_>, scope: String) -> CmdResult<Vec<app_core::memory::Memory>> {
+    core.list_memories(&scope).map_err(text)
+}
+
+#[tauri::command(async)]
+fn add_memory(
+    core: CoreState<'_>,
+    scope: String,
+    content: String,
+) -> CmdResult<app_core::memory::Memory> {
+    core.add_memory(&scope, &content).map_err(text)
+}
+
+#[tauri::command(async)]
+fn update_memory(
+    core: CoreState<'_>,
+    id: i64,
+    content: String,
+) -> CmdResult<app_core::memory::Memory> {
+    core.update_memory(id, &content).map_err(text)
+}
+
+#[tauri::command(async)]
+fn delete_memory(core: CoreState<'_>, id: i64) -> CmdResult<()> {
+    core.delete_memory(id).map_err(text)
+}
+
+#[tauri::command(async)]
+fn clear_memories(core: CoreState<'_>, scope: String) -> CmdResult<usize> {
+    core.clear_memories(&scope).map_err(text)
+}
+
 /// Avvia l'indicizzazione e torna subito: l'avanzamento si legge con `rag_status`.
 #[tauri::command]
 fn index_documents(core: CoreState<'_>) {
@@ -1633,7 +1670,18 @@ fn tray_menu(app: &AppHandle, core: &Core) -> tauri::Result<Menu<tauri::Wry>> {
         None::<&str>,
     )?;
     let exit = MenuItem::with_id(app, "quit", exit, true, None::<&str>)?;
-    Menu::with_items(app, &[&open, &buddy, &exit])
+    // Con il companion sul desktop, anche "non guardare" e "riprendi" (ADR 0033).
+    let screen = if companion::is_open(app) {
+        companion::screen_menu_items(app, core, english)?
+    } else {
+        Vec::new()
+    };
+    let mut items: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> = vec![&open, &buddy];
+    for item in &screen {
+        items.push(item);
+    }
+    items.push(&exit);
+    Menu::with_items(app, &items)
 }
 
 /// La voce del menu che mostra o nasconde il companion (ADR 0033).
@@ -1675,7 +1723,9 @@ fn create_tray(app: &AppHandle, core: &Core) -> tauri::Result<()> {
             "open" => show_main(app),
             "tray-companion" => companion::set_shown(app, !companion::is_open(app)),
             "quit" => quit(app),
-            _ => {}
+            other => {
+                companion::screen_menu_action(app, other);
+            }
         })
         .on_tray_icon_event(|tray, event| {
             if let TrayIconEvent::Click {
@@ -1721,8 +1771,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, _shortcut, event| {
-                    companion::shortcut_event(app, event.state());
+                .with_handler(|app, shortcut, event| {
+                    companion::global_shortcut(app, shortcut, event.state());
                 })
                 .build(),
         )
@@ -1760,6 +1810,7 @@ pub fn run() {
             let tray = create_tray(app.handle(), &core).is_ok();
             lifecycle.tray.store(tray, Ordering::Relaxed);
             spawn_schedule_notifications(app.handle().clone(), core.clone());
+            companion::spawn_initiative(app.handle().clone(), core.clone());
             spawn_voice_events(app.handle().clone(), core.clone());
             // Avviata da Windows all'accesso: niente finestra, solo l'icona.
             // Senza icona, o se chiudere la finestra chiude tutto, la finestra resta.
@@ -1946,6 +1997,11 @@ pub fn run() {
             set_rag_settings,
             index_documents,
             search_documents,
+            list_memories,
+            add_memory,
+            update_memory,
+            delete_memory,
+            clear_memories,
             set_spend_limits,
             fallback_models,
             set_fallback_models,
@@ -1963,6 +2019,15 @@ pub fn run() {
             install_update,
             companion::companion_settings,
             companion::set_companion_settings,
+            companion::companion_spontaneous,
+            companion::companion_reminder_fallback,
+            companion::set_companion_quiet,
+            companion::companion_initiative_feedback,
+            companion::list_reminders,
+            companion::delete_reminder,
+            companion::companion_prompt_preview,
+            companion::companion_try,
+            companion::companion_fill_profile,
             companion::list_companions,
             companion::import_companion,
             companion::export_companion,
@@ -1973,9 +2038,16 @@ pub fn run() {
             companion::delete_companion,
             companion::companion_avatar,
             companion::companion_preview,
+            companion::companion_vrm,
+            companion::companion_vrm_info,
+            companion::set_companion_vrm,
+            companion::set_companion_vrm_emotion,
+            companion::companion_cursor,
             companion::active_companion,
             companion::companion_hit_areas,
             companion::companion_menu,
+            companion::companion_try_size,
+            companion::set_companion_size,
             companion::companion_ground,
             companion::companion_idle_seconds,
             companion::open_main_window,
@@ -1985,6 +2057,11 @@ pub fn run() {
             companion::companion_speak,
             companion::companion_stop,
             companion::companion_conversation,
+            companion::companion_look,
+            companion::companion_snip,
+            companion::companion_snip_done,
+            companion::companion_pause_screen,
+            companion::companion_resume_screen,
         ])
         .build(tauri::generate_context!())
         .expect("errore durante l'avvio dell'app");

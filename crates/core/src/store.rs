@@ -202,6 +202,31 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE conversations ADD COLUMN context_cut INTEGER;
     ALTER TABLE conversations ADD COLUMN context_summary TEXT;
     ",
+    // 15 — memoria a lungo termine (ADR 0036): `scope` è `general` oppure
+    //      `companion:<id>`; e i promemoria del companion (ADR 0033, fase 4),
+    //      con l'ora in secondi Unix e quella in cui sono arrivati
+    "
+    CREATE TABLE memories (
+        id          INTEGER PRIMARY KEY,
+        scope       TEXT    NOT NULL,
+        text        TEXT    NOT NULL,
+        source      TEXT    NOT NULL DEFAULT '',
+        created_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+        updated_at  TEXT    NOT NULL DEFAULT (datetime('now')),
+        uses        INTEGER NOT NULL DEFAULT 0,
+        last_used   TEXT
+    );
+    CREATE INDEX memories_scope ON memories(scope, id);
+
+    CREATE TABLE reminders (
+        id            INTEGER PRIMARY KEY,
+        due_at        INTEGER NOT NULL,
+        text          TEXT    NOT NULL,
+        created_at    TEXT    NOT NULL DEFAULT (datetime('now')),
+        delivered_at  INTEGER
+    );
+    CREATE INDEX reminders_due ON reminders(delivered_at, due_at);
+    ",
 ];
 
 /// Caratteri del risultato conservati nel registro delle azioni.
@@ -460,6 +485,11 @@ impl Store {
             conn.pragma_update(None, "user_version", index as i64 + 1)?;
         }
         Ok(conn)
+    }
+
+    /// La connessione, per i moduli che hanno tabelle loro (memoria, promemoria).
+    pub(crate) fn conn(&self) -> &Connection {
+        &self.conn
     }
 
     /// Numero dell'ultimo passo di aggiornamento applicato.

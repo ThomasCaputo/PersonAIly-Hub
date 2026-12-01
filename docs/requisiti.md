@@ -123,8 +123,10 @@ Un personaggio che vive sul desktop e usa i modelli dell'app (ADR 0033).
 |---|---|---|
 | CO-1 | Finestra trasparente sempre in primo piano con un avatar 3D (VRM) o 2D a immagini, scelto dall'utente, che si muove e si trascina; personaggi importabili ed esportabili come pacchetti, modificabili dall'app | F |
 | CO-2 | Una conversazione continua dal carattere configurabile, scritta o a voce (ADR 0032, scorciatoia globale), con gli strumenti e le conferme della chat, letta con la voce del personaggio | F |
-| CO-3 | Vista dello schermo su richiesta e a intervalli, con le catture vecchie tolte dal contesto, pausa decisa dall'utente e app in cui non guarda mai | F |
-| CO-4 | Iniziativa: parla da solo con frequenza regolabile, promemoria, orari di silenzio e "non disturbare" con le app a schermo intero | F |
+| CO-3 | Vista dello schermo su richiesta e a intervalli, con le catture vecchie tolte dal contesto, pausa decisa dall'utente e app in cui non guarda mai (fatta: su richiesta nella fase 3, a intervalli nella fase 4) | F |
+| CO-4 | Iniziativa: parla da solo con frequenza regolabile, promemoria, orari di silenzio e "non disturbare" con le app a schermo intero (fatta, fase 4) | F |
+| CO-5 | Memoria a lungo termine: una generale per tutti i modelli e una per ogni personaggio; il companion le legge tutte e due, i modelli normali solo la generale; tutto visibile e modificabile | F |
+| CO-6 | Scheda del personaggio: chi è, carattere, come parla, rapporto con l'utente, limiti e iniziativa, trasformata nel prompt, con anteprima, prova e compilazione da una descrizione | F |
 
 ## Fuori dal perimetro
 

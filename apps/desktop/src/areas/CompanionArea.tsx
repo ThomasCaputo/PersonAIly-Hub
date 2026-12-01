@@ -8,10 +8,17 @@ import {
   type CompanionManifest,
   type CompanionSettings,
   type CompanionText,
+  type ScreenSettings,
+  type VrmInfo,
+  PAUSE_FOREVER,
+  screenPaused,
 } from "../companion/api";
 import { msg, t, tc } from "../i18n";
 import { confirmAction } from "../dialogs";
-import type { ModelRef, ProviderInfo, RuntimeStatus } from "../api";
+import { api, type ModelRef, type ProviderInfo, type RuntimeStatus } from "../api";
+import { MemorySection } from "../components/MemorySection";
+import { InitiativeSection } from "./CompanionInitiative";
+import { ProfileEditor } from "./CompanionProfile";
 import { ModelPicker } from "./ChatArea";
 import { shortcutFromEvent, shortcutLabel } from "../voice";
 
@@ -32,13 +39,7 @@ const STATES: { id: string; label: string }[] = [
   { id: "sad", label: msg("Triste") },
   { id: "surprised", label: msg("Sorpreso") },
   { id: "noLook", label: msg("Non guardo") },
-];
-
-const SIZES: { value: number; label: string }[] = [
-  { value: 0.75, label: msg("Piccolo") },
-  { value: 1, label: msg("Normale") },
-  { value: 1.25, label: msg("Grande") },
-  { value: 1.5, label: msg("Molto grande") },
+  { id: "wave", label: msg("Saluta") },
 ];
 
 const SLEEP: { value: number; label: string }[] = [
@@ -53,6 +54,76 @@ const SLEEP: { value: number; label: string }[] = [
 const BUILTIN_DESCRIPTION = msg("Un piccolo pino ghiacciato che vive sul desktop.");
 
 const IMAGE_FILTER = [{ name: "PNG, GIF, WebP, SVG, JPEG", extensions: ["png", "apng", "gif", "webp", "svg", "jpg", "jpeg"] }];
+const VRM_FILTER = [{ name: "VRM", extensions: ["vrm"] }];
+
+/** Le emozioni di sempre di un personaggio VRM, con il loro nome. */
+const VRM_BASE_EMOTIONS: { id: string; label: string }[] = [
+  { id: "happy", label: msg("Felice") },
+  { id: "sad", label: msg("Triste") },
+  { id: "surprised", label: msg("Sorpreso") },
+];
+
+/** Le condizioni d'uso scritte in un VRM (0.x e 1.0), con il loro nome. */
+const VRM_TERMS: Record<string, string> = {
+  licenseUrl: msg("Licenza"),
+  licenseName: msg("Licenza"),
+  avatarPermission: msg("Chi può usare l'avatar"),
+  allowedUserName: msg("Chi può usare l'avatar"),
+  commercialUsage: msg("Uso commerciale"),
+  commercialUssageName: msg("Uso commerciale"),
+  allowExcessivelyViolentUsage: msg("Usi violenti"),
+  violentUssageName: msg("Usi violenti"),
+  allowExcessivelySexualUsage: msg("Usi sessuali"),
+  sexualUssageName: msg("Usi sessuali"),
+  allowPoliticalOrReligiousUsage: msg("Usi politici o religiosi"),
+  allowAntisocialOrHateUsage: msg("Usi antisociali o d'odio"),
+  creditNotation: msg("Citare l'autore"),
+  allowRedistribution: msg("Ridistribuirlo"),
+  modification: msg("Modificarlo"),
+  otherLicenseUrl: msg("Altre condizioni"),
+  otherPermissionUrl: msg("Altri permessi"),
+  copyrightInformation: msg("Copyright"),
+  thirdPartyLicenses: msg("Licenze di terzi"),
+};
+
+/** I valori delle condizioni d'uso di un VRM, con il loro significato. */
+const VRM_VALUES: Record<string, string> = {
+  true: msg("permesso"),
+  Allow: msg("permesso"),
+  false: msg("non permesso"),
+  Disallow: msg("non permesso"),
+  onlyAuthor: msg("solo l'autore"),
+  OnlyAuthor: msg("solo l'autore"),
+  onlySeparatelyLicensedPerson: msg("solo chi ha un permesso dell'autore"),
+  ExplicitlyLicensedPerson: msg("solo chi ha un permesso dell'autore"),
+  everyone: msg("tutti"),
+  Everyone: msg("tutti"),
+  personalNonProfit: msg("solo personale, senza guadagno"),
+  personalProfit: msg("personale, anche con guadagno"),
+  corporation: msg("anche per le aziende"),
+  required: msg("obbligatorio"),
+  unnecessary: msg("non serve"),
+  prohibited: msg("non permesso"),
+  allowModification: msg("permesso"),
+  allowModificationRedistribution: msg("permesso, anche ridistribuire la versione modificata"),
+  Redistribution_Prohibited: msg("ridistribuzione non permessa"),
+  Other: msg("altra (vedi sotto)"),
+};
+
+/** Le condizioni d'uso scritte nel modello, tradotte quando si conoscono. */
+function VrmTerms({ info }: { info: VrmInfo }) {
+  if (info.terms.length === 0) return <p className="dim">{t("Il modello non scrive condizioni d'uso.")}</p>;
+  return (
+    <dl className="companion-terms">
+      {info.terms.map((term) => (
+        <div key={term.key}>
+          <dt>{VRM_TERMS[term.key] ? t(VRM_TERMS[term.key]) : term.key}</dt>
+          <dd>{VRM_VALUES[term.value] ? t(VRM_VALUES[term.value]) : term.value}</dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
 
 /** Il companion sul desktop (ADR 0033): mostrarlo, sceglierlo, farselo su misura. */
 export function CompanionArea({ status, providers }: { status: RuntimeStatus | null; providers: ProviderInfo[] }) {
@@ -60,6 +131,8 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
   const [companions, setCompanions] = useState<CompanionInfo[]>([]);
   /** L'immagine "fermo" di ogni personaggio, per le schede. */
   const [previews, setPreviews] = useState<Record<string, string>>({});
+  /** Quello che è scritto nel modello di ogni personaggio VRM. */
+  const [vrmInfos, setVrmInfos] = useState<Record<string, VrmInfo>>({});
   /** Tutte le immagini del personaggio in modifica. */
   const [images, setImages] = useState<AvatarImages | undefined>(undefined);
   const [editing, setEditing] = useState<string | null>(null);
@@ -72,10 +145,18 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
       setSettings(s);
       setCompanions(list);
       const loaded: Record<string, string> = {};
+      const infos: Record<string, VrmInfo> = {};
       await Promise.all(
         list
           .filter((c) => c.manifest)
           .map(async (c) => {
+            if (c.manifest?.avatar.type === "vrm") {
+              try {
+                infos[c.id] = await companionApi.vrmInfo(c.id);
+              } catch {
+                // Il modello si mostra comunque; l'errore esce usandolo.
+              }
+            }
             try {
               loaded[c.id] = await companionApi.preview(c.id);
             } catch {
@@ -84,6 +165,7 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
           }),
       );
       setPreviews(loaded);
+      setVrmInfos(infos);
     } catch (e) {
       setError(String(e));
     }
@@ -94,7 +176,10 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
   useEffect(() => {
     setImages(undefined);
     if (!editing) return;
-    companionApi.avatar(editing).then(setImages).catch(() => {});
+    companionApi
+      .avatar(editing)
+      .then((a) => setImages(a.type === "images" ? a : undefined))
+      .catch(() => {});
   }, [editing, version]);
 
   useEffect(() => {
@@ -136,12 +221,14 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
     change({ character: c.id });
   };
 
-  const importFrom = (directory: boolean) =>
+  const importFrom = (kind: "folder" | "zip" | "vrm") =>
     run(async () => {
       const picked = await open(
-        directory
+        kind === "folder"
           ? { directory: true, title: t("Cartella del personaggio (con companion.json)") }
-          : { title: t("Personaggio in un file .zip"), filters: [{ name: "Zip", extensions: ["zip"] }] },
+          : kind === "zip"
+            ? { title: t("Personaggio in un file .zip"), filters: [{ name: "Zip", extensions: ["zip"] }] }
+            : { title: t("Modello 3D VRM"), filters: VRM_FILTER },
       );
       if (typeof picked !== "string") return;
       let outcome = await companionApi.import(picked, false);
@@ -163,7 +250,18 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
         filters: [{ name: "Zip", extensions: ["zip"] }],
       });
       if (!path) return;
-      await companionApi.export(c.id, path);
+      // La memoria è dell'utente, non del personaggio: si include solo se lo sceglie (ADR 0036).
+      const memories = await api.listMemories(`companion:${c.id}`).catch(() => []);
+      const withMemory =
+        memories.length > 0 &&
+        (await confirmAction(
+          t(
+            "Includere anche la memoria del personaggio ({n} ricordi)? Chi riceve il file leggerà ciò che il personaggio ricorda di te. Scegli «No» per esportarlo senza.",
+            { n: memories.length },
+          ),
+          false,
+        ));
+      await companionApi.export(c.id, path, withMemory);
       setNotice(t("Personaggio esportato."));
     });
 
@@ -210,16 +308,7 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
           <input type="checkbox" checked={settings.walk} onChange={(e) => change({ walk: e.target.checked })} />
           <span>{t("Passeggia da solo lungo il bordo basso dello schermo")}</span>
         </label>
-        <div className="field">
-          <label htmlFor="companion-size">{t("Grandezza")}</label>
-          <select id="companion-size" value={settings.scale} onChange={(e) => change({ scale: Number(e.target.value) })}>
-            {SIZES.map((s) => (
-              <option key={s.value} value={s.value}>
-                {t(s.label)}
-              </option>
-            ))}
-          </select>
-        </div>
+        <SizeField scale={settings.scale} onChange={(scale) => change({ scale })} />
         <div className="field">
           <label htmlFor="companion-sleep">{t("Si addormenta")}</label>
           <select
@@ -238,21 +327,33 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
 
       <BrainSection settings={settings} status={status} providers={providers} onChange={change} />
 
+      <InitiativeSection settings={settings} onChange={change} />
+
+      <ScreenSection settings={settings} status={status} providers={providers} onChange={change} run={run} />
+
       <section className="section">
         <div className="section-head">
           <h2>{t("Personaggi")}</h2>
           <span className="row">
-            <button className="btn" onClick={() => importFrom(true)}>
+            <button className="btn" onClick={() => importFrom("vrm")}>
+              {t("Importa un modello VRM")}
+            </button>
+            <button className="btn" onClick={() => importFrom("folder")}>
               {t("Importa una cartella")}
             </button>
-            <button className="btn" onClick={() => importFrom(false)}>
+            <button className="btn" onClick={() => importFrom("zip")}>
               {t("Importa un .zip")}
             </button>
           </span>
         </div>
         <p className="dim note">
           {t(
-            "Ogni personaggio è un pacchetto con companion.json: nome, carattere, un'immagine (anche animata) per ogni stato e, se vuoi, una voce. Duplica Pino per partire da lui, oppure importa un personaggio fatto da altri: dell'autore si mostrano le condizioni d'uso.",
+            "Ogni personaggio è un pacchetto con companion.json: nome, carattere, un'immagine (anche animata) per ogni stato oppure un modello 3D VRM e, se vuoi, una voce. Duplica Pino per partire da lui, oppure importa un personaggio fatto da altri: dell'autore si mostrano le condizioni d'uso.",
+          )}
+        </p>
+        <p className="dim note">
+          {t(
+            "Un modello VRM (per esempio fatto gratis con VRoid Studio) diventa un personaggio 3D: respira, sbatte le palpebre, segue il mouse con lo sguardo, muove la bocca con la voce e cambia espressione con le emozioni. Le condizioni d'uso scritte nel modello si mostrano qui: rispettarle tocca a te.",
           )}
         </p>
         {companions.map((c) => (
@@ -260,6 +361,7 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
             key={c.id}
             info={c}
             preview={previews[c.id]}
+            vrm={vrmInfos[c.id]}
             active={settings.character === c.id}
             onUse={() => use(c)}
             onEdit={() => setEditing(editing === c.id ? null : c.id)}
@@ -270,12 +372,27 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
         ))}
       </section>
 
+      <section className="section">
+        <h2>
+          {t("Memoria di «{name}»", {
+            name: companions.find((c) => c.id === settings.character)?.manifest?.name ?? settings.character,
+          })}
+        </h2>
+        <p className="dim note">
+          {t(
+            "Ciò che il personaggio in uso ricorda del rapporto con te. Ogni personaggio ha la sua; in più legge la memoria generale (Impostazioni → Memoria). Esportando un personaggio la memoria resta qui, salvo che tu scelga di includerla.",
+          )}
+        </p>
+        <MemorySection scope={`companion:${settings.character}`} />
+      </section>
+
       {edited?.manifest && (
         <CompanionEditor
           key={edited.id}
           id={edited.id}
           manifest={edited.manifest}
           images={images}
+          vrm={vrmInfos[edited.id]}
           run={run}
           onClose={() => setEditing(null)}
         />
@@ -291,6 +408,83 @@ export function CompanionArea({ status, providers }: { status: RuntimeStatus | n
           {tc(error)}
         </p>
       )}
+    </div>
+  );
+}
+
+/** La grandezza del personaggio, da 0,5 a 2: si salva quando lasci il cursore. */
+function SizeField({ scale, onChange }: { scale: number; onChange: (scale: number) => void }) {
+  const [value, setValue] = useState(scale);
+  useEffect(() => setValue(scale), [scale]);
+  const commit = () => {
+    if (value !== scale) onChange(value);
+  };
+  return (
+    <div className="field">
+      <label htmlFor="companion-size">
+        {t("Grandezza")} <span className="dim">×{value.toFixed(2)}</span>
+      </label>
+      <input
+        id="companion-size"
+        type="range"
+        min={0.5}
+        max={2}
+        step={0.05}
+        value={value}
+        onChange={(e) => setValue(Number(e.target.value))}
+        onMouseUp={commit}
+        onKeyUp={commit}
+        onBlur={commit}
+      />
+    </div>
+  );
+}
+
+/** Un campo che registra una scorciatoia premendola. */
+function ShortcutField({
+  id,
+  label,
+  value,
+  onChange,
+  note,
+}: {
+  id: string;
+  label: string;
+  value: string;
+  onChange: (shortcut: string) => void;
+  note: string;
+}) {
+  const [capturing, setCapturing] = useState(false);
+  return (
+    <div className="field">
+      <label htmlFor={id}>{label}</label>
+      <div className="row">
+        <input
+          id={id}
+          readOnly
+          value={capturing ? t("Premi il tasto o la combinazione…") : value ? shortcutLabel(value, t("Spazio")) : t("Nessuna")}
+          onFocus={() => setCapturing(true)}
+          onBlur={() => setCapturing(false)}
+          onKeyDown={(e) => {
+            if (!capturing || e.key === "Tab") return;
+            e.preventDefault();
+            if (e.key === "Escape") {
+              setCapturing(false);
+              e.currentTarget.blur();
+              return;
+            }
+            const shortcut = shortcutFromEvent(e);
+            if (!shortcut) return;
+            setCapturing(false);
+            e.currentTarget.blur();
+            onChange(shortcut);
+          }}
+        />
+        <button className="btn" disabled={!value} onClick={() => onChange("")}>
+          {t("Nessuna")}
+        </button>
+      </div>
+      <p className="dim note">{note}</p>
     </div>
   );
 }
@@ -387,6 +581,194 @@ function BrainSection({
           </p>
         </div>
       )}
+      <ShortcutField
+        id="companion-ghost"
+        label={t("Scorciatoia della modalità fantasma")}
+        value={settings.ghostShortcut}
+        onChange={(ghostShortcut) => onChange({ ghostShortcut })}
+        note={t(
+          "Rende il personaggio trasparente ai clic e quasi invisibile, per lavorare sotto di lui; la stessa scorciatoia lo riporta. C'è anche nel menu dell'area di notifica.",
+        )}
+      />
+    </section>
+  );
+}
+
+const KEEP: number[] = [1, 2, 3, 4, 5];
+
+/** Un elenco da una riga per voce. */
+const lines = (text: string) =>
+  text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(Boolean);
+
+const clock = (seconds: number) =>
+  new Date(seconds * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+/** La vista dello schermo: su richiesta, con pausa ed esclusioni (ADR 0033, fase 3). */
+function ScreenSection({
+  settings,
+  status,
+  providers,
+  onChange,
+  run,
+}: {
+  settings: CompanionSettings;
+  status: RuntimeStatus | null;
+  providers: ProviderInfo[];
+  onChange: (patch: Partial<CompanionSettings>) => void;
+  run: (action: () => Promise<unknown>) => Promise<void>;
+}) {
+  const screen = settings.screen;
+  const [apps, setApps] = useState(screen.exclusions.apps.join("\n"));
+  const [titles, setTitles] = useState(screen.exclusions.titles.join("\n"));
+  // Solo quando le esclusioni cambiano davvero: un'altra scelta salvata
+  // mentre scrivi non deve cancellare quello che stai scrivendo.
+  const saved = JSON.stringify(screen.exclusions);
+  useEffect(() => {
+    const { apps, titles } = JSON.parse(saved) as ScreenSettings["exclusions"];
+    setApps(apps.join("\n"));
+    setTitles(titles.join("\n"));
+  }, [saved]);
+  const set = (patch: Partial<ScreenSettings>) => onChange({ screen: { ...screen, ...patch } });
+  const saveExclusions = () => {
+    const next = { apps: lines(apps), titles: lines(titles) };
+    if (JSON.stringify(next) !== JSON.stringify(screen.exclusions)) set({ exclusions: next });
+  };
+  const allowCloud = async (allow: boolean) => {
+    if (
+      allow &&
+      !(await confirmAction(
+        t(
+          "Con un modello cloud la schermata esce dal PC e la legge il servizio scelto, con tutto ciò che c'è sullo schermo in quel momento. Permetterlo?",
+        ),
+      ))
+    )
+      return;
+    set({ cloud: allow });
+  };
+  const paused = screenPaused(settings);
+  const until = settings.screenPausedUntil ?? 0;
+
+  return (
+    <section className="section">
+      <h2>{t("Vista dello schermo")}</h2>
+      <p className="dim note">
+        {t(
+          "Guarda lo schermo solo quando glielo chiedi. Con «Guarda» nel fumetto o dal suo menu scegli tu la zona da fargli vedere (trascina un rettangolo; un clic o Invio: tutto lo schermo); se glielo chiedi a parole («guarda qui») guarda tutto lo schermo dove sta lui. La cattura resta in memoria, mai su disco; nel contesto restano solo le ultime, le altre diventano una riga di testo. La finestra del companion non compare nelle catture.",
+        )}
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={screen.enabled} onChange={(e) => set({ enabled: e.target.checked })} />
+        <span>{t("Può guardare lo schermo quando glielo chiedi")}</span>
+      </label>
+      {screen.enabled && (
+        <>
+          <div className="field">
+            <span className="label">{t("Pausa")}</span>
+            {paused ? (
+              <div className="row">
+                <span>
+                  {until === PAUSE_FOREVER
+                    ? t("Non guarda finché non lo riprendi.")
+                    : t("Non guarda fino alle {time}.", { time: clock(until) })}
+                </span>
+                <button className="btn" onClick={() => run(() => companionApi.resumeScreen())}>
+                  {t("Riprendi")}
+                </button>
+              </div>
+            ) : (
+              <div className="row">
+                <button className="btn" onClick={() => run(() => companionApi.pauseScreen(15))}>
+                  {t("Non guardare per 15 minuti")}
+                </button>
+                <button className="btn" onClick={() => run(() => companionApi.pauseScreen(60))}>
+                  {t("Per un'ora")}
+                </button>
+                <button className="btn" onClick={() => run(() => companionApi.pauseScreen(null))}>
+                  {t("Finché non lo dico")}
+                </button>
+              </div>
+            )}
+            <p className="dim note">
+              {t(
+                "La pausa la fa rispettare l'app: finché dura non si cattura niente. Lui può metterla da solo se glielo chiedi, ma per riprendere serve sempre il tuo sì.",
+              )}
+            </p>
+          </div>
+          <div className="field">
+            <label htmlFor="companion-screen-keep">{t("Catture che restano nel contesto")}</label>
+            <select id="companion-screen-keep" value={screen.keep} onChange={(e) => set({ keep: Number(e.target.value) })}>
+              {KEEP.map((n) => (
+                <option key={n} value={n}>
+                  {n}
+                </option>
+              ))}
+            </select>
+          </div>
+          <label className="check">
+            <input
+              type="checkbox"
+              checked={screen.eyesModel !== null}
+              onChange={(e) => set({ eyesModel: e.target.checked ? { kind: "local" } : null })}
+            />
+            <span>
+              {t("Usa un modello «occhi» se il suo modello non vede le immagini")}
+              <span className="dim block">
+                {t(
+                  "Descrive lo schermo a parole al modello del companion. Va caricato prima, con il suo componente visivo: il companion non carica modelli da solo.",
+                )}
+              </span>
+            </span>
+          </label>
+          {screen.eyesModel && (
+            <ModelPicker
+              id="companion-eyes-model"
+              providers={providers}
+              loadedName={status?.loaded?.modelName ?? null}
+              localModels={status?.models}
+              value={screen.eyesModel as ModelRef}
+              disabled={false}
+              onChange={(m) => set({ eyesModel: m })}
+            />
+          )}
+          <label className="check">
+            <input type="checkbox" checked={screen.cloud} onChange={(e) => allowCloud(e.target.checked)} />
+            <span>
+              {t("Permetti di mandare lo schermo a un modello cloud")}
+              <span className="dim block">{t("Spento, lo schermo lo vedono solo i modelli locali e non esce dal PC.")}</span>
+            </span>
+          </label>
+          <div className="field">
+            <label htmlFor="companion-screen-apps">{t("Programmi in cui non guarda mai (uno per riga)")}</label>
+            <textarea
+              id="companion-screen-apps"
+              rows={3}
+              value={apps}
+              placeholder="KeePassXC"
+              onChange={(e) => setApps(e.target.value)}
+              onBlur={saveExclusions}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="companion-screen-titles">{t("Parole nel titolo delle finestre in cui non guarda mai (una per riga)")}</label>
+            <textarea
+              id="companion-screen-titles"
+              rows={3}
+              value={titles}
+              placeholder={t("il nome della tua banca")}
+              onChange={(e) => setTitles(e.target.value)}
+              onBlur={saveExclusions}
+            />
+            <p className="dim note">
+              {t(
+                "Se una di queste finestre è visibile nella zona da catturare, la cattura non si fa. Riduce il rischio ma non lo annulla: la pausa resta la difesa principale.",
+              )}
+            </p>
+          </div>
+        </>
+      )}
     </section>
   );
 }
@@ -394,6 +776,7 @@ function BrainSection({
 function CompanionCard({
   info,
   preview,
+  vrm,
   active,
   onUse,
   onEdit,
@@ -403,6 +786,7 @@ function CompanionCard({
 }: {
   info: CompanionInfo;
   preview: string | undefined;
+  vrm: VrmInfo | undefined;
   active: boolean;
   onUse: () => void;
   onEdit: () => void;
@@ -421,6 +805,7 @@ function CompanionCard({
             <strong>{name}</strong>
             {active && <span className="badge">{t("In uso")}</span>}
             {info.builtin && <span className="badge">{t("Di base")}</span>}
+            {m?.avatar.type === "vrm" && <span className="badge">{t("3D VRM")}</span>}
           </div>
           {info.error ? (
             <p className="error">{tc(info.error)}</p>
@@ -434,6 +819,19 @@ function CompanionCard({
                 <details>
                   <summary>{t("Condizioni d'uso dell'autore")}</summary>
                   <p className="pre dim">{m.license}</p>
+                </details>
+              )}
+              {vrm && (
+                <details>
+                  <summary>
+                    {t("Condizioni d'uso scritte nel modello (VRM {version})", { version: vrm.version })}
+                  </summary>
+                  {(vrm.title || vrm.authors.length > 0) && (
+                    <p className="dim">
+                      {[vrm.title, vrm.authors.join(", ")].filter(Boolean).join(" · ")}
+                    </p>
+                  )}
+                  <VrmTerms info={vrm} />
                 </details>
               )}
               {!info.personalityReviewed && <p className="dim">{t("Carattere da leggere prima di usarlo.")}</p>}
@@ -476,12 +874,14 @@ function CompanionEditor({
   id,
   manifest,
   images,
+  vrm,
   run,
   onClose,
 }: {
   id: string;
   manifest: CompanionManifest;
   images: AvatarImages | undefined;
+  vrm: VrmInfo | undefined;
   run: (action: () => Promise<unknown>) => Promise<void>;
   onClose: () => void;
 }) {
@@ -491,6 +891,7 @@ function CompanionEditor({
     author: manifest.author,
     license: manifest.license,
     personality: manifest.personality,
+    profile: manifest.profile ?? null,
   });
   const [emotion, setEmotion] = useState("");
   const emotions = manifest.avatar.type === "images" ? Object.keys(manifest.avatar.emotions ?? {}) : [];
@@ -553,42 +954,145 @@ function CompanionEditor({
           onChange={(e) => set({ personality: e.target.value })}
         />
       </div>
+      <ProfileEditor id={id} text={text} onChange={(profile) => set({ profile })} />
       <button className="btn primary" onClick={() => run(() => companionApi.saveText(id, text))}>
         {t("Salva")}
       </button>
 
-      <h3>{t("Immagini")}</h3>
+      {manifest.avatar.type === "vrm" ? (
+        <VrmEditor id={id} emotions={manifest.avatar.emotions ?? {}} info={vrm} run={run} />
+      ) : (
+        <>
+          <h3>{t("Immagini")}</h3>
+          <p className="dim note">
+            {t(
+              "PNG, GIF, WebP, SVG o JPEG, anche animate, fino a 20 MB l'una. Gli stati senza immagine usano quella di uno stato vicino (di solito «Fermo»). Con «Bocca aperta» e «Bocca chiusa» la bocca seguirà la voce.",
+            )}
+          </p>
+          <div className="companion-states">
+            {STATES.map((s) => (
+              <ImageRow
+                key={s.id}
+                label={t(s.label)}
+                image={images?.states[s.id]}
+                canClear={s.id !== "idle"}
+                onPick={() => pickImage({ kind: "state", name: s.id })}
+                onClear={() => clearImage({ kind: "state", name: s.id })}
+              />
+            ))}
+          </div>
+
+          <h3>{t("Emozioni in più")}</h3>
+          <p className="dim note">
+            {t("Oltre a felice, triste e sorpreso: il modello potrà usarle con il loro nome, per esempio [arrabbiato].")}
+          </p>
+          <div className="companion-states">
+            {emotions.map((name) => (
+              <ImageRow
+                key={name}
+                label={name}
+                image={images?.emotions[name]}
+                canClear
+                onPick={() => pickImage({ kind: "emotion", name })}
+                onClear={() => clearImage({ kind: "emotion", name })}
+              />
+            ))}
+          </div>
+          <div className="row">
+            <input
+              aria-label={t("Nome della nuova emozione")}
+              placeholder={t("nome, per esempio arrabbiato")}
+              value={emotion}
+              maxLength={24}
+              onChange={(e) => setEmotion(e.target.value.trim())}
+            />
+            <button className="btn" disabled={!emotion} onClick={() => pickImage({ kind: "emotion", name: emotion })}>
+              {t("Aggiungi con un'immagine…")}
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+/** Il modello 3D di un personaggio VRM e le espressioni delle sue emozioni. */
+function VrmEditor({
+  id,
+  emotions,
+  info,
+  run,
+}: {
+  id: string;
+  emotions: Record<string, string>;
+  info: VrmInfo | undefined;
+  run: (action: () => Promise<unknown>) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+  const [expression, setExpression] = useState("");
+  const expressions = info?.expressions ?? [];
+  const extra = Object.keys(emotions).filter((e) => !VRM_BASE_EMOTIONS.some((b) => b.id === e));
+
+  const replace = () =>
+    run(async () => {
+      const picked = await open({ title: t("Modello 3D VRM"), filters: VRM_FILTER });
+      if (typeof picked !== "string") return;
+      await companionApi.setVrm(id, picked);
+    });
+
+  const bind = (emotion: string, value: string | null) => run(() => companionApi.setVrmEmotion(id, emotion, value));
+
+  /** Le espressioni del modello, più quella scelta se il modello non l'ha più. */
+  const options = (current: string | undefined) =>
+    current && !expressions.includes(current) ? [...expressions, current] : expressions;
+
+  return (
+    <>
+      <h3>{t("Modello 3D")}</h3>
+      {info ? (
+        <p className="dim note">
+          {t("VRM {version}", { version: info.version })}
+          {info.title && ` · ${info.title}`}
+          {info.authors.length > 0 && ` · ${info.authors.join(", ")}`}
+        </p>
+      ) : (
+        <p className="dim note">{t("Non riesco a leggere il modello.")}</p>
+      )}
+      <button className="btn" onClick={replace}>
+        {t("Cambia il modello…")}
+      </button>
+      {info && (
+        <details>
+          <summary>{t("Condizioni d'uso scritte nel modello")}</summary>
+          <VrmTerms info={info} />
+        </details>
+      )}
+
+      <h3>{t("Espressioni delle emozioni")}</h3>
       <p className="dim note">
         {t(
-          "PNG, GIF, WebP, SVG o JPEG, anche animate, fino a 20 MB l'una. Gli stati senza immagine usano quella di uno stato vicino (di solito «Fermo»). Con «Bocca aperta» e «Bocca chiusa» la bocca seguirà la voce.",
+          "Felice, triste e sorpreso usano da sole le espressioni del modello con lo stesso nome, se ci sono: qui puoi sceglierne altre. Le emozioni in più il modello potrà usarle con il loro nome, per esempio [arrabbiato].",
         )}
       </p>
       <div className="companion-states">
-        {STATES.map((s) => (
-          <ImageRow
-            key={s.id}
-            label={t(s.label)}
-            image={images?.states[s.id]}
-            canClear={s.id !== "idle"}
-            onPick={() => pickImage({ kind: "state", name: s.id })}
-            onClear={() => clearImage({ kind: "state", name: s.id })}
+        {VRM_BASE_EMOTIONS.map((e) => (
+          <ExpressionRow
+            key={e.id}
+            label={t(e.label)}
+            value={emotions[e.id]}
+            options={options(emotions[e.id])}
+            emptyLabel={t("quella del modello")}
+            onChange={(value) => bind(e.id, value)}
           />
         ))}
-      </div>
-
-      <h3>{t("Emozioni in più")}</h3>
-      <p className="dim note">
-        {t("Oltre a felice, triste e sorpreso: il modello potrà usarle con il loro nome, per esempio [arrabbiato].")}
-      </p>
-      <div className="companion-states">
-        {emotions.map((name) => (
-          <ImageRow
-            key={name}
-            label={name}
-            image={images?.emotions[name]}
-            canClear
-            onPick={() => pickImage({ kind: "emotion", name })}
-            onClear={() => clearImage({ kind: "emotion", name })}
+        {extra.map((e) => (
+          <ExpressionRow
+            key={e}
+            label={e}
+            value={emotions[e]}
+            options={options(emotions[e])}
+            emptyLabel={t("togli l'emozione")}
+            onChange={(value) => bind(e, value)}
           />
         ))}
       </div>
@@ -596,15 +1100,68 @@ function CompanionEditor({
         <input
           aria-label={t("Nome della nuova emozione")}
           placeholder={t("nome, per esempio arrabbiato")}
-          value={emotion}
+          value={name}
           maxLength={24}
-          onChange={(e) => setEmotion(e.target.value.trim())}
+          onChange={(e) => setName(e.target.value.trim())}
         />
-        <button className="btn" disabled={!emotion} onClick={() => pickImage({ kind: "emotion", name: emotion })}>
-          {t("Aggiungi con un'immagine…")}
+        <select
+          aria-label={t("Espressione del modello")}
+          value={expression}
+          onChange={(e) => setExpression(e.target.value)}
+        >
+          <option value="">{t("Scegli l'espressione…")}</option>
+          {expressions.map((x) => (
+            <option key={x} value={x}>
+              {x}
+            </option>
+          ))}
+        </select>
+        <button
+          className="btn"
+          disabled={!name || !expression}
+          onClick={() =>
+            bind(name, expression).then(() => {
+              setName("");
+              setExpression("");
+            })
+          }
+        >
+          {t("Aggiungi")}
         </button>
       </div>
-    </section>
+    </>
+  );
+}
+
+function ExpressionRow({
+  label,
+  value,
+  options,
+  emptyLabel,
+  onChange,
+}: {
+  label: string;
+  value: string | undefined;
+  options: string[];
+  emptyLabel: string;
+  onChange: (value: string | null) => void;
+}) {
+  return (
+    <div className="companion-state">
+      <span>{label}</span>
+      <select
+        aria-label={t("Espressione per {emotion}", { emotion: label })}
+        value={value ?? ""}
+        onChange={(e) => onChange(e.target.value || null)}
+      >
+        <option value="">{emptyLabel}</option>
+        {options.map((x) => (
+          <option key={x} value={x}>
+            {x}
+          </option>
+        ))}
+      </select>
+    </div>
   );
 }
 

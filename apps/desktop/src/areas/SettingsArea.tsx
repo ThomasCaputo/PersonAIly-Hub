@@ -11,6 +11,7 @@ import { DocumentsSection } from "../components/DocumentsSection";
 import { DataSection } from "../components/DataSection";
 import { UpdateSection } from "../components/UpdateSection";
 import { VoiceSection } from "../components/VoiceSection";
+import { MemorySection } from "../components/MemorySection";
 import { ToolsBar } from "../components/ToolsBar";
 import { LANGUAGES, msg, t, tc, type Lang } from "../i18n";
 import { useLanguage } from "../LanguageProvider";
@@ -217,6 +218,16 @@ export function SettingsArea() {
             </label>
           </>
         )}
+      </section>
+
+      <section className="section">
+        <h2>{t("Memoria")}</h2>
+        <p className="dim note">
+          {t(
+            "Ciò che tutti i modelli ricordano da una conversazione all'altra: fatti su di te, preferenze, progetti. La leggono e la scrivono da soli quando scoprono qualcosa di utile, o quando glielo chiedi («ricordati che…», «che cosa ricordi di me?», «dimentica…»); ogni ricordo salvato o tolto si vede nella conversazione. La puoi scrivere e correggere anche tu, qui. Resta sul PC. Il companion ha in più una memoria per ogni personaggio, nella pagina Companion.",
+          )}
+        </p>
+        <MemorySection scope="general" />
       </section>
 
       <VoiceSection />

@@ -410,6 +410,31 @@ folder (`"espeakData"`); without it, the app uses the one of a downloaded Piper 
 "raw" Piper voice (`.onnx` with `.onnx.json`) must first be converted with the sherpa-onnx
 script.
 
+### 3D characters (VRM)
+
+A **VRM** model (the open format of 3D avatars; you can make one for free with VRoid
+Studio) becomes a 3D character. **Import a VRM model** picks a `.vrm` file (VRM 0.x or 1.0,
+up to 250 MB): the app wraps it in a package, with the name and author written in the
+model; then add the personality and the voice as for any other character.
+
+- **What it does:** it breathes and sways a little, blinks, follows the mouse with its head
+  and eyes, turns toward where it walks, sits and falls asleep, dangles when you drag it,
+  and its hair and clothes move with the model's physics (also when the window moves). While
+  it speaks its mouth follows the voice; while it thinks it looks up; when it doesn't look at
+  the screen it closes its eyes and turns its head.
+- **Emotions:** happy, sad and surprised use the model's expressions with the same name, if
+  it has them. In **Edit** you can choose another expression for each, or add emotions with
+  the name you like tied to one of the model's expressions (the model will use them as
+  `[angry]`). **Change the model…** replaces the `.vrm` and keeps the rest.
+- **Terms of use:** the ones written by the author in the model are shown in the card
+  (who may use it, commercial use, redistribution, and so on). The app doesn't check them:
+  following them is up to you.
+- In `companion.json` a VRM character has
+  `"avatar": {"type": "vrm", "file": "model.vrm", "emotions": {"angry": "angry"}}`.
+- The model is drawn with three.js, which is loaded only with a VRM character. A 3D
+  character uses more memory and graphics card than an image one; its window is taller,
+  because the character is standing.
+
 ### Talking to the companion
 
 - **Writing:** click the character: the speech bubble opens with the message box.
@@ -428,6 +453,74 @@ script.
 - **Emotions:** the model can start the reply with `[happy]`, `[sad]`, `[surprised]` or one
   of the character's extra emotions: the app removes it from the bubble and shows it on the
   character. In the Chat the mark stays visible.
+
+### Letting it see the screen
+
+- **On request:** “Look” in the bubble (it also sends what you wrote) or “Look at the
+  screen” in its menu: the screen dims and you **drag a rectangle** over the area to show
+  it; a click or Enter sends the whole screen, Esc cancels.
+- **In words** (“look here”): it looks by itself at **the whole screen** it is on.
+- **It needs a model that sees images**, for example a local model loaded with its vision
+  component (mmproj). If its model can't, choose an “eyes” model that describes the screen
+  in words. By default only local models see the screen: a cloud model must be allowed on
+  purpose, because the screenshot leaves the PC.
+- **Captures are not saved:** they stay in memory and only the latest ones (2 by default)
+  are in the context; the conversation keeps “[Screenshot taken at 14:32]”.
+- **Don't look:** for 15 minutes, an hour or until you say so, from the bubble, its menu,
+  the notification area or by asking it. While it lasts the app captures nothing; if you ask
+  it to resume, the app asks you to confirm.
+- **Excluded programs and titles:** if one of those windows is visible, no capture is made
+  (the most common password managers by default). This lowers the risk but doesn't remove
+  it: for sensitive things use the pause.
+
+### When it speaks on its own
+
+On the Companion page, **Initiative** section:
+
+- **How often** (never, rarely, normal, often) and **how many times a day** at most. Under
+  every spontaneous message there are **Less often** and **Not now** (quiet for an hour).
+- **Quiet hours** (23:00 to 8:00 by default) and **do not disturb**: with a full-screen game,
+  video, presentation or video call it stays quiet, doesn't look and doesn't read; you can
+  also turn it on by hand for 30 minutes, one or two hours, from the bubble, its menu, the
+  notification area or the page.
+- **What it talks about:** it greets you when you come back after a long break, warns you
+  before schedules and when a scheduled agent has finished, suggests a break after an hour or
+  two of continuous use, comments on the screen now and then (off by default). If you allow
+  it, it knows the **name** of the program in the foreground, never the title.
+- **It never loads a model by itself:** if its local model isn't loaded, it waits. With a
+  cloud model every message counts towards the spending limit. If it has nothing to say,
+  nothing appears. In the Chat these messages are marked “On its own initiative”.
+- **Reminders:** “remind me in 20 minutes to…”, “at 18:30…”. At the right time it tells you
+  itself; if it's hidden or in “do not disturb”, a Windows notification arrives. The page lists
+  and deletes them.
+
+### Memory
+
+- **General memory** (Settings → Memory): what every model remembers about you from one
+  conversation to the next. They read and write it on their own when they notice something
+  useful, or when you ask (“remember that…”, “what do you remember about me?”, “forget…”);
+  every memory saved or removed shows in the conversation, and you can write and correct it
+  too. It's on for every model, agents included: switch it off per conversation in the tools
+  bar, or per agent.
+- **Character memory** (Companion page): what that character remembers about its relationship
+  with you. Each character has its own and also reads the general one. When you export a
+  character, the memory stays with you unless you include it on purpose.
+
+### Character sheet
+
+When editing a character, below the personality there is the **sheet**: who it is,
+temperament and traits, how it talks (reply length, emoji, language, example lines), its
+relationship with you, its own limits and how chatty it is. All optional: the app turns it
+into the system prompt. **Show the resulting prompt**, **Try** (a question to the model
+without touching its conversation) and **Fill in from a description** (the companion's model
+writes it from a couple of lines; read it again before saving).
+
+### Ghost mode and size
+
+- A **shortcut** (on the Companion page) or the notification area item make the character
+  click-through and almost invisible, to work under it.
+- The **size** is a slider from 0.5 to 2.
+- A tap on the head is a pat: a VRM character closes its eyes, happy.
 
 ## VS Code
 

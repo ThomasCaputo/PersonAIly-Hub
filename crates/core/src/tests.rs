@@ -2496,3 +2496,51 @@ fn la_conversazione_ricorda_modello_e_prompt() {
     drop(core);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// «Modifica altezza»: ogni personaggio ha le sue misure, che le altre
+/// impostazioni non toccano e che se ne vanno con lui.
+#[test]
+fn ogni_personaggio_ha_altezza_e_larghezza_sue() {
+    let dir = std::env::temp_dir().join(format!("core-misure-companion-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = Core::new(&dir).unwrap();
+    let pino = core.active_companion();
+    let copy = core.duplicate_companion(&pino, " (copia)").unwrap();
+    assert_eq!(core.active_character_size(), CharacterSize::default());
+
+    let tall = CharacterSize {
+        width: 0.8,
+        height: 1.5,
+    };
+    core.set_character_size(&pino, Some(tall)).unwrap();
+    assert_eq!(core.active_character_size(), tall);
+    // L'altro personaggio resta com'era.
+    assert!(!core.companion_settings().sizes.contains_key(&copy));
+
+    // Le scelte dell'app, mandate senza le misure, non le cancellano.
+    let mut settings = core.companion_settings();
+    settings.sizes.clear();
+    settings.walk = false;
+    core.set_companion_settings(&settings).unwrap();
+    assert_eq!(core.active_character_size(), tall);
+
+    // Fuori dai limiti o un personaggio che non c'è: no.
+    let huge = CharacterSize {
+        width: 3.0,
+        height: 1.0,
+    };
+    assert!(core.set_character_size(&pino, Some(huge)).is_err());
+    assert!(core.set_character_size("non-esiste", Some(tall)).is_err());
+    assert_eq!(core.active_character_size(), tall);
+
+    // Le misure normali non si salvano: tornano quelle di base.
+    core.set_character_size(&pino, Some(CharacterSize::default()))
+        .unwrap();
+    assert!(core.companion_settings().sizes.is_empty());
+
+    // Un personaggio cancellato si porta via le sue misure.
+    core.set_character_size(&copy, Some(tall)).unwrap();
+    core.delete_companion(&copy).unwrap();
+    assert!(core.companion_settings().sizes.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}

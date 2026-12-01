@@ -121,6 +121,8 @@ const extras = {
   tear: `<path class="tear" d="M${EYE_R + 6} ${EYE_Y + 10} q4 7 0 10 q-4 -3 0 -10 Z" fill="${GLACIER}"/>`,
   bang: `<g class="bang"><rect x="160" y="40" width="7" height="22" rx="3.5" fill="#d9534f"/><circle cx="163.5" cy="70" r="4" fill="#d9534f"/></g>`,
   puff: `<g class="puff" fill="${ICE}" opacity="0.9"><circle cx="128" cy="160" r="5"/><circle cx="138" cy="156" r="6.5"/><circle cx="150" cy="152" r="8"/></g>`,
+  // Un rametto che saluta (fase 4: quando torni al PC).
+  hand: `<g class="wave-hand"><path d="M150 150 Q166 136 170 116" fill="none" stroke="#1d5444" stroke-width="7" stroke-linecap="round"/><path d="M170 116 l-8 -6 M170 116 l2 -10 M170 116 l9 -4" stroke="url(#pine)" stroke-width="5" stroke-linecap="round"/></g>`,
   blindfold: `<g><path d="M58 124 Q100 116 142 124 L142 144 Q100 136 58 144 Z" fill="${ICE}" stroke="${GLACIER}" stroke-width="2"/><g stroke="#3f9cc2" stroke-width="2" stroke-linecap="round"><path d="M100 124 v14 M94 128 l12 6 M106 128 l-12 6"/></g></g>`,
 };
 
@@ -149,6 +151,7 @@ const css = `
 .tear{animation:drop 2.4s ease-in infinite}
 .bang{animation:pulse .6s ease-in-out infinite}
 .puff{animation:puff 4s ease-out infinite}
+.wave-hand{transform-origin:150px 150px;transform-box:view-box;animation:wave .45s ease-in-out infinite alternate}
 @keyframes breathe{0%,100%{transform:scale(1,1)}50%{transform:scale(1.02,.975)}}
 @keyframes bob{0%,100%{transform:translateY(0)}50%{transform:translateY(-4px)}}
 @keyframes bounce{0%,100%{transform:translateY(0) scale(1,1)}30%{transform:translateY(-10px) scale(.98,1.03)}60%{transform:translateY(0) scale(1.04,.96)}}
@@ -164,6 +167,7 @@ const css = `
 @keyframes dot{0%,100%{opacity:.25}50%{opacity:1}}
 @keyframes pulse{0%,100%{opacity:.35}50%{opacity:1}}
 @keyframes drop{0%{transform:translateY(0);opacity:1}80%{opacity:1}100%{transform:translateY(16px);opacity:0}}
+@keyframes wave{from{transform:rotate(-14deg)}to{transform:rotate(12deg)}}
 @keyframes puff{0%{transform:translateX(0);opacity:0}20%{opacity:.9}100%{transform:translateX(14px);opacity:0}}
 @media (prefers-reduced-motion: reduce){*{animation:none!important}}`;
 
@@ -200,6 +204,7 @@ const STATES = {
   sad: { motion: "sag", eyesKind: "sad", mouthKind: "frown", extra: ["tear"] },
   surprised: { motion: "jump", eyesKind: "wide", mouthKind: "o", extra: ["bang"] },
   noLook: { mouthKind: "small", extra: ["blindfold"] },
+  wave: { motion: "bob", eyesKind: "happy", mouthKind: "big", extra: ["hand"] },
 };
 
 const states = {};

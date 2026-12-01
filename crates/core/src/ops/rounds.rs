@@ -1,5 +1,6 @@
 //! Il ciclo modello → strumenti → modello, con conferme e registro delle azioni.
 
+use super::{companion_initiative, companion_screen};
 use crate::*;
 
 /// Numera le richieste di conferma: l'identificatore di una chiamata lo sceglie
@@ -19,7 +20,10 @@ pub(crate) fn known_urls(chat: &[ChatMessage]) -> Vec<String> {
         .collect();
     chat.iter()
         .filter(|m| {
-            m.role == "user"
+            // Il testo di una schermata non l'ha scritto l'utente.
+            (m.role == "user"
+                && !companion_screen::is_screen_text(&m.content)
+                && !companion_initiative::is_occasion_text(&m.content))
                 || (m.role == "tool"
                     && m.tool_call_id
                         .as_deref()
@@ -55,6 +59,9 @@ pub(crate) fn remember_always(
 
 /// Descrizione breve di una chiamata, per la conferma e il registro.
 pub(crate) fn summary_of(run: &RunScope<'_>, call: &ToolCall) -> String {
+    if call.name == companion_screen::RESUME_SCREEN {
+        return "Riprendere a guardare lo schermo".to_string();
+    }
     if call.name == rag::DOCUMENTS_TOOL {
         let query = call
             .arguments
@@ -102,6 +109,9 @@ struct Permission {
     allowed_always: bool,
     /// "Consenti sempre" varrà solo per questo strumento.
     only_this: bool,
+    /// Si chiede sempre, e "Consenti sempre" vale una volta sola: riprendere
+    /// a guardare lo schermo deve deciderlo l'utente ogni volta (ADR 0033).
+    always_ask: bool,
 }
 
 /// Aspetta tutti i futuri insieme e ne restituisce i risultati in ordine.
@@ -182,7 +192,22 @@ impl Core {
         // Le skill installate dall'utente (ADR 0023): sola lettura.
         let skill = settings.skills
             && (call.name == skills::LOAD_SKILL || call.name == skills::READ_SKILL_FILE);
-        let risk = if documents || skill {
+        // La vista dello schermo, solo nella conversazione del companion.
+        let screen = run.session_id.is_none()
+            && companion_screen::SCREEN_TOOLS.contains(&call.name.as_str())
+            && self.is_companion_conversation(run.conversation_id)
+            && self.companion_settings().screen.enabled;
+        // La memoria a lungo termine, se la conversazione la usa (ADR 0036).
+        let memory_scopes = memory::MEMORY_TOOLS
+            .contains(&call.name.as_str())
+            .then(|| self.memory_scopes(run.conversation_id, settings, run.session_id.is_some()))
+            .flatten();
+        // I promemoria del companion: nessun effetto fuori dall'app.
+        let remind = run.session_id.is_none()
+            && call.name == companion_initiative::REMIND_ME
+            && self.is_companion_conversation(run.conversation_id)
+            && self.companion_settings().initiative.reminders;
+        let risk = if documents || skill || screen || remind || memory_scopes.is_some() {
             Risk::Read
         } else if delegation.is_some() {
             Risk::Execute
@@ -234,6 +259,7 @@ impl Core {
                     mcp_in_chat,
                     allowed_always,
                     only_this,
+                    always_ask: screen && call.name == companion_screen::RESUME_SCREEN,
                 },
                 settings,
                 on_event,
@@ -250,6 +276,26 @@ impl Core {
         };
         if let Some(delegation) = delegation {
             let output = self.delegate(run, delegation, call).await;
+            return CallResult { output, approval };
+        }
+        if remind {
+            return CallResult {
+                output: Some(self.run_remind_tool(call)),
+                approval,
+            };
+        }
+        if let Some(scopes) = &memory_scopes {
+            let output = tokio::select! {
+                output = self.run_memory_tool(call, scopes) => Some(output),
+                _ = run.control.cancel.notified() => None,
+            };
+            return CallResult { output, approval };
+        }
+        if screen {
+            let output = tokio::select! {
+                output = self.run_screen_tool(run.conversation_id, call, run.control.cancel.clone()) => Some(output),
+                _ = run.control.cancel.notified() => None,
+            };
             return CallResult { output, approval };
         }
         self.run_approved(
@@ -275,9 +321,11 @@ impl Core {
             mcp_in_chat,
             allowed_always,
             only_this,
+            always_ask,
         } = permission;
         let cancel = &run.control.cancel;
         if guarded
+            || always_ask
             || (!allowed_always
                 && (mcp_in_chat || tools::decide(settings.permission, risk) == Decision::Ask))
         {
@@ -323,6 +371,7 @@ impl Core {
                     });
                 }
                 Approval::Once => {}
+                Approval::Always if always_ask => {}
                 Approval::Always => {
                     // Vale per il resto della conversazione (o della sessione),
                     // anche dopo il riavvio.
@@ -427,6 +476,7 @@ impl Core {
                 mcp_in_chat: false,
                 allowed_always: settings.allowed_tools.contains(&call.name),
                 only_this: true,
+                always_ask: false,
             };
             match self
                 .authorize(run, call, permission, settings, &mut *on_event)
@@ -780,6 +830,10 @@ impl Core {
                     is_error: output.is_error,
                     ..ChatMessage::new("tool", output.content)
                 });
+                on_event(ChatEvent::Saved);
+            }
+            // Le catture dello schermo prese in questo giro (ADR 0033).
+            if self.add_pending_screens(conversation_id, &mut chat, cancelled)? {
                 on_event(ChatEvent::Saved);
             }
             if cancelled {

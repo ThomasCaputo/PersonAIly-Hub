@@ -417,7 +417,12 @@ fallbackModels?: Array<ModelRef>,
  * Solo in chat, con i modelli locali: che cosa fare quando la
  * conversazione non entra più nel contesto (ADR 0030).
  */
-contextPolicy: ContextPolicy, };
+contextPolicy: ContextPolicy, 
+/**
+ * La memoria a lungo termine (ADR 0036). `None` = la scelta di base:
+ * accesa, per tutti i modelli (chat, agenti, pianificazioni, companion).
+ */
+memory?: boolean, };
 
 export type PermissionLevel = "ask" | "edits" | "all";
 

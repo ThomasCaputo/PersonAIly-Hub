@@ -442,7 +442,24 @@ impl Core {
         }
         let (skill_defs, skill_prompt) = self.skill_offer(&settings);
         defs.extend(skill_defs);
-        let (chat, title) = {
+        // Il companion guarda lo schermo con i suoi strumenti (ADR 0033).
+        let companion = self.is_companion_conversation(conversation_id);
+        if companion && self.companion_settings().screen.enabled {
+            defs.extend(super::companion_screen::screen_tool_defs());
+        }
+        if companion && self.companion_settings().initiative.reminders {
+            defs.push(super::companion_initiative::remind_tool_def());
+        }
+        // La memoria a lungo termine (ADR 0036).
+        let memory_scopes = self.memory_scopes(conversation_id, &settings, false);
+        let memory_prompt = match &memory_scopes {
+            Some(scopes) => {
+                defs.extend(memory::tool_defs(companion));
+                self.memory_prompt(scopes)
+            }
+            None => String::new(),
+        };
+        let (mut chat, title) = {
             let store = self.store();
             match replace {
                 Replace::None => {}
@@ -468,6 +485,10 @@ impl Core {
                 store.conversation(conversation_id)?.title,
             )
         };
+        // Le ultime catture dello schermo stanno solo in memoria.
+        if companion {
+            self.apply_screens(&mut chat);
+        }
 
         // I server MCP della conversazione (ADR 0022): partono dopo il messaggio,
         // così intanto si vede l'attesa, e «Interrompi» ferma anche l'avvio.
@@ -498,6 +519,7 @@ impl Core {
         }
         let system = join_prompt(&[
             system_prompt,
+            &memory_prompt,
             &self.language_instruction(),
             &tools::system_preamble(&defs, &folders),
             &skill_prompt,
@@ -518,6 +540,7 @@ impl Core {
                         settings.context_policy,
                         reads_images,
                         &control,
+                        memory_scopes.as_ref().map(|s| s[0].as_str()),
                     )
                     .await?;
                 let Some(fitted) = fitted else {
@@ -598,6 +621,7 @@ impl Core {
         policy: ContextPolicy,
         reads_images: bool,
         control: &RunControl,
+        memory_scope: Option<&str>,
     ) -> Result<Option<(Vec<ChatMessage>, String, Option<String>)>> {
         let summarize = policy == ContextPolicy::Summarize;
         let (cut, saved_summary) = self.store().context_state(conversation_id)?;
@@ -683,11 +707,17 @@ impl Core {
                     u64::from(loaded.params.context_length),
                     summary.as_deref(),
                     &old,
+                    memory_scope.is_some(),
                     control.cancel.clone(),
                 )
                 .await
                 {
                     Ok(text) => {
+                        // Le cose da ricordare vanno nella memoria (ADR 0036).
+                        let (text, items) = memory::parse_summary_memories(&text);
+                        if let Some(scope) = memory_scope {
+                            self.save_summary_memories(scope, &items);
+                        }
                         summary = Some(text);
                         summarized = true;
                     }

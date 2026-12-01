@@ -1,7 +1,8 @@
 //! I personaggi del companion sul desktop (ADR 0033).
 //!
 //! Un personaggio è un **pacchetto**: una cartella con `companion.json` e i
-//! suoi file (immagini per ogni stato, più avanti un VRM e una voce Piper).
+//! suoi file: un'immagine per ogni stato oppure un modello 3D VRM, e se
+//! vuole una voce Piper.
 //! L'utente li importa da una cartella o da un `.zip`, li modifica dall'app e
 //! li esporta per condividerli. Un pacchetto è solo dati: niente script né
 //! HTML, ogni percorso resta dentro la cartella, le immagini hanno un limite
@@ -16,8 +17,10 @@ use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 
 use crate::bundle;
+pub use crate::companion_profile::Profile;
 use crate::error::{Error, Result};
 use crate::voice::{self, VoiceEngine, VoiceRef};
+use crate::vrm::{self, VrmInfo};
 
 pub const COMPANIONS_DIR: &str = "companions";
 pub const MANIFEST: &str = "companion.json";
@@ -44,6 +47,8 @@ pub const STATES: &[&str] = &[
     "sad",
     "surprised",
     "noLook",
+    // Fase 4: saluta quando torni.
+    "wave",
 ];
 
 /// Lo stato da usare quando un pacchetto non ha `state`.
@@ -51,6 +56,7 @@ pub fn fallback(state: &str) -> Option<&'static str> {
     Some(match state {
         "bored" => "sit",
         "drag" => "surprised",
+        "wave" | "pat" => "happy",
         "idle" => return None,
         _ => "idle",
     })
@@ -92,6 +98,9 @@ pub struct Manifest {
     pub avatar: Avatar,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice: Option<PackVoice>,
+    /// La scheda del personaggio (fase 4): diventa prompt accanto al carattere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub profile: Option<Profile>,
 }
 
 /// L'aspetto del personaggio.
@@ -111,9 +120,20 @@ pub enum Avatar {
         #[serde(default)]
         walk_facing: Facing,
     },
-    /// Un modello 3D VRM (arriva con la fase 5 dell'ADR 0033).
-    Vrm { file: String },
+    /// Un modello 3D VRM (fase 5 dell'ADR 0033), disegnato con three-vrm.
+    #[serde(rename_all = "camelCase")]
+    Vrm {
+        file: String,
+        /// Emozione → espressione del modello. Felice, triste e sorpreso
+        /// usano da sole `happy`, `sad` e `surprised` se il modello le ha;
+        /// qui si cambiano e se ne aggiungono altre.
+        #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+        emotions: BTreeMap<String, String>,
+    },
 }
+
+/// Le emozioni di sempre, con lo stesso nome dello stato che disegnano.
+const BASE_EMOTIONS: &[&str] = &["happy", "sad", "surprised"];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -182,6 +202,25 @@ pub struct AvatarImages {
     pub emotions: BTreeMap<String, String>,
 }
 
+/// Un personaggio VRM, per la finestra del companion: il modello si chiede a
+/// parte con [`vrm_bytes`], perché è grande e binario.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AvatarVrm {
+    pub id: String,
+    pub name: String,
+    /// Emozione → espressione del modello (solo quelle scelte nel pacchetto).
+    pub emotions: BTreeMap<String, String>,
+}
+
+/// L'aspetto di un personaggio, pronto per la finestra del companion.
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AvatarData {
+    Images(AvatarImages),
+    Vrm(AvatarVrm),
+}
+
 // ── Il personaggio di base ──────────────────────────────────────────────
 
 macro_rules! pino {
@@ -207,6 +246,7 @@ const BUILTIN_FILES: &[(&str, &[u8])] = pino!(
     "sad.svg",
     "surprised.svg",
     "no-look.svg",
+    "wave.svg",
 );
 
 /// Da dove si leggono i file di un personaggio.
@@ -333,6 +373,12 @@ fn valid_emotion(name: &str) -> bool {
             .all(|c| c.is_alphanumeric() || c == '-' || c == '_')
 }
 
+/// Il nome di un'espressione di un VRM: testo semplice, senza a capo.
+fn valid_expression(name: &str) -> bool {
+    let len = name.chars().count();
+    (1..=64).contains(&len) && !name.chars().any(char::is_control)
+}
+
 fn check_image(source: &Source, what: &str, file: &str) -> Result<()> {
     if image_mime(file).is_none() {
         return Err(Error::msg(format!(
@@ -379,6 +425,9 @@ fn validate(source: &Source, manifest: &Manifest) -> Result<()> {
             "Il carattere è troppo lungo: al massimo 8000 caratteri.",
         ));
     }
+    if let Some(profile) = &manifest.profile {
+        profile.validate()?;
+    }
     match &manifest.avatar {
         Avatar::Images {
             states, emotions, ..
@@ -403,10 +452,33 @@ fn validate(source: &Source, manifest: &Manifest) -> Result<()> {
                 check_image(source, what, file)?;
             }
         }
-        Avatar::Vrm { .. } => {
-            return Err(Error::msg(
-                "Gli avatar VRM arrivano in una prossima versione: per ora solo avatar a immagini.",
-            ));
+        Avatar::Vrm { file, emotions } => {
+            if extension(file) != "vrm" {
+                return Err(Error::msg(format!(
+                    "Il modello 3D del personaggio ({file}) non è un file .vrm."
+                )));
+            }
+            if let Source::Dir(dir) = source {
+                inside(dir, file)?;
+            }
+            if !source.exists(file) {
+                return Err(Error::msg(format!("Manca il file {file}.")));
+            }
+            if emotions.len() > MAX_EMOTIONS + BASE_EMOTIONS.len() {
+                return Err(Error::msg("Al massimo 20 emozioni in più."));
+            }
+            for (name, expression) in emotions {
+                if !valid_emotion(name) {
+                    return Err(Error::msg(format!(
+                        "Nome di emozione non valido: «{name}» (lettere, cifre, - e _, fino a 24)."
+                    )));
+                }
+                if !valid_expression(expression) {
+                    return Err(Error::msg(format!(
+                        "Espressione del modello non valida per «{name}»."
+                    )));
+                }
+            }
         }
     }
     if let Some(voice) = &manifest.voice {
@@ -466,6 +538,24 @@ pub fn personality_hash(personality: &str) -> String {
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+/// Il personaggio ha una scheda non vuota.
+fn has_profile(manifest: &Manifest) -> bool {
+    manifest.profile.as_ref().is_some_and(|p| !p.is_empty())
+}
+
+/// L'impronta di tutto ciò che diventa prompt: il carattere e la scheda. Senza
+/// scheda è quella del solo carattere, così i personaggi già visti restano visti.
+pub fn character_hash(manifest: &Manifest) -> String {
+    match manifest.profile.as_ref().filter(|p| !p.is_empty()) {
+        None => personality_hash(&manifest.personality),
+        Some(profile) => personality_hash(&format!(
+            "{}\n\u{0}{}",
+            manifest.personality.trim(),
+            serde_json::to_string(profile).unwrap_or_default()
+        )),
+    }
+}
+
 // ── I personaggi installati ─────────────────────────────────────────────
 
 /// Un identificatore valido: il nome di una cartella in `companions/`.
@@ -501,8 +591,8 @@ pub fn list(dir: &Path, reviewed: &BTreeMap<String, String>) -> Vec<CompanionInf
         };
         let personality_reviewed = builtin
             || manifest.as_ref().is_some_and(|m| {
-                m.personality.trim().is_empty()
-                    || reviewed.get(&id) == Some(&personality_hash(&m.personality))
+                (m.personality.trim().is_empty() && !has_profile(m))
+                    || reviewed.get(&id) == Some(&character_hash(m))
             });
         CompanionInfo {
             id,
@@ -549,15 +639,63 @@ fn data_url(source: &Source, file: &str) -> Result<String> {
 
 /// Solo l'immagine "fermo", per l'anteprima nell'elenco: le altre possono
 /// essere GIF di qualche MB e servono solo modificando il personaggio.
+/// Per un VRM, la miniatura scritta nel modello.
 pub fn preview(dir: &Path, id: &str) -> Result<String> {
     let source = source_of(dir, id)?;
     let manifest = read_manifest(&source)?;
     match &manifest.avatar {
         Avatar::Images { states, .. } => data_url(&source, &states["idle"]),
-        Avatar::Vrm { .. } => Err(Error::msg(
-            "Questo personaggio non ha un avatar a immagini.",
-        )),
+        Avatar::Vrm { file, .. } => {
+            let path = vrm_path(&source, file)?;
+            vrm::thumbnail_data_url(&path, &vrm::inspect(&path)?)
+        }
     }
+}
+
+/// Il percorso del VRM di un personaggio installato.
+fn vrm_path(source: &Source, file: &str) -> Result<PathBuf> {
+    match source {
+        Source::Dir(dir) => inside(dir, file),
+        Source::Builtin => Err(Error::msg("Il personaggio di base non ha un modello VRM.")),
+    }
+}
+
+/// Il VRM di un personaggio: le informazioni scritte nel modello.
+pub fn vrm_info(dir: &Path, id: &str) -> Result<VrmInfo> {
+    let source = source_of(dir, id)?;
+    let manifest = read_manifest(&source)?;
+    let Avatar::Vrm { file, .. } = &manifest.avatar else {
+        return Err(Error::msg("Questo personaggio non ha un modello VRM."));
+    };
+    vrm::inspect(&vrm_path(&source, file)?)
+}
+
+/// Il file VRM intero, per disegnarlo nella finestra del companion.
+pub fn vrm_bytes(dir: &Path, id: &str) -> Result<Vec<u8>> {
+    let source = source_of(dir, id)?;
+    let manifest = read_manifest(&source)?;
+    let Avatar::Vrm { file, .. } = &manifest.avatar else {
+        return Err(Error::msg("Questo personaggio non ha un modello VRM."));
+    };
+    source.read(file, vrm::MAX_VRM_BYTES)
+}
+
+/// L'aspetto del personaggio per la finestra: immagini o VRM.
+pub fn avatar(dir: &Path, id: &str) -> Result<AvatarData> {
+    let manifest = manifest(dir, id)?;
+    match manifest.avatar {
+        Avatar::Images { .. } => avatar_images(dir, id).map(AvatarData::Images),
+        Avatar::Vrm { emotions, .. } => Ok(AvatarData::Vrm(AvatarVrm {
+            id: id.to_string(),
+            name: manifest.name,
+            emotions,
+        })),
+    }
+}
+
+/// Il personaggio ha un modello VRM (la sua finestra è più alta).
+pub fn is_vrm(dir: &Path, id: &str) -> bool {
+    manifest(dir, id).is_ok_and(|m| matches!(m.avatar, Avatar::Vrm { .. }))
 }
 
 /// Le immagini di un personaggio, come indirizzi `data:`.
@@ -649,15 +787,20 @@ fn same_name(dir: &Path, name: &str) -> Option<String> {
 /// Importa un personaggio da una cartella o da un `.zip`. Con `replace`
 /// prende il posto di quello con lo stesso nome (che mantiene l'identificatore).
 pub fn import(dir: &Path, source: &Path, replace: bool) -> Result<ImportOutcome> {
-    let is_zip = source
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("zip"));
-    if !is_zip && !source.join(MANIFEST).is_file() {
+    let has_extension = |ext: &str| {
+        source
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    };
+    let (is_zip, is_vrm) = (has_extension("zip"), has_extension("vrm"));
+    if !is_zip && !is_vrm && !source.join(MANIFEST).is_file() {
         return Err(Error::msg(NO_COMPANION));
     }
     let staged = bundle::staging_dir(dir)?;
     let result = (|| {
-        if is_zip {
+        if is_vrm {
+            stage_vrm(source, &staged)?;
+        } else if is_zip {
             bundle::extract_zip(
                 source,
                 &staged,
@@ -670,6 +813,11 @@ pub fn import(dir: &Path, source: &Path, replace: bool) -> Result<ImportOutcome>
             bundle::copy_folder(source, &staged, &LIMITS)?;
         }
         let manifest = read_manifest(&Source::Dir(staged.clone()))?;
+        // Il modello di un pacchetto si legge tutto una volta, qui: dopo
+        // basta controllare che il file ci sia.
+        if let Avatar::Vrm { file, .. } = &manifest.avatar {
+            vrm::inspect(&inside(&staged, file)?)?;
+        }
         let existing = same_name(dir, &manifest.name);
         let id = match (&existing, replace) {
             (Some(id), true) => {
@@ -700,8 +848,128 @@ pub fn import(dir: &Path, source: &Path, replace: bool) -> Result<ImportOutcome>
     result
 }
 
+/// Il nome del modello dentro un pacchetto fatto da un `.vrm`.
+const VRM_FILE: &str = "model.vrm";
+
+/// Un pacchetto nuovo intorno a un `.vrm`: nome e autore presi dal modello,
+/// carattere vuoto (lo scrive l'utente). Le condizioni d'uso restano nel
+/// modello e l'app le mostra da lì.
+fn stage_vrm(source: &Path, staged: &Path) -> Result<()> {
+    let info = vrm::inspect(source)?;
+    let stem = source
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("VRM")
+        .trim()
+        .to_string();
+    let mut name = if info.title.is_empty() {
+        stem
+    } else {
+        info.title.clone()
+    };
+    if name.is_empty() {
+        name = "VRM".into();
+    }
+    name = name.chars().take(MAX_NAME_CHARS).collect();
+    std::fs::copy(source, staged.join(VRM_FILE))?;
+    let manifest = Manifest {
+        format: FORMAT,
+        name,
+        description: String::new(),
+        author: info.authors.join(", ").chars().take(100).collect(),
+        license: String::new(),
+        personality: String::new(),
+        profile: None,
+        avatar: Avatar::Vrm {
+            file: VRM_FILE.into(),
+            emotions: BTreeMap::new(),
+        },
+        voice: None,
+    };
+    write_manifest(staged, &manifest)
+}
+
+/// Mette un altro `.vrm` al posto del modello di un personaggio VRM. Le
+/// emozioni scelte restano (quelle che il modello nuovo non ha non fanno niente).
+pub fn set_vrm(dir: &Path, id: &str, model: &Path) -> Result<Manifest> {
+    let path = user_dir(dir, id)?;
+    let source = Source::Dir(path.clone());
+    let mut manifest = read_manifest(&source)?;
+    let Avatar::Vrm { file, .. } = &mut manifest.avatar else {
+        return Err(Error::msg("Questo personaggio non ha un modello VRM."));
+    };
+    if !model
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("vrm"))
+    {
+        return Err(Error::msg("Scegli un modello .vrm."));
+    }
+    vrm::inspect(model)?;
+    let old = file.clone();
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    let new = format!("model-{stamp}.vrm");
+    std::fs::copy(model, path.join(&new))?;
+    *file = new.clone();
+    if let Err(e) = validate(&source, &manifest).and_then(|_| write_manifest(&path, &manifest)) {
+        let _ = std::fs::remove_file(path.join(&new));
+        return Err(e);
+    }
+    if old != new
+        && let Ok(old_path) = inside(&path, &old)
+    {
+        let _ = std::fs::remove_file(old_path);
+    }
+    Ok(manifest)
+}
+
+/// Lega un'emozione a un'espressione del modello VRM, o la toglie (`None`).
+pub fn set_vrm_emotion(
+    dir: &Path,
+    id: &str,
+    emotion: &str,
+    expression: Option<&str>,
+) -> Result<Manifest> {
+    let path = user_dir(dir, id)?;
+    let source = Source::Dir(path.clone());
+    let mut manifest = read_manifest(&source)?;
+    let Avatar::Vrm { emotions, .. } = &mut manifest.avatar else {
+        return Err(Error::msg("Questo personaggio non ha un modello VRM."));
+    };
+    if !valid_emotion(emotion) {
+        return Err(Error::msg(format!(
+            "Nome di emozione non valido: «{emotion}» (lettere, cifre, - e _, fino a 24)."
+        )));
+    }
+    match expression.map(str::trim).filter(|e| !e.is_empty()) {
+        Some(expression) => {
+            let extra = emotions
+                .keys()
+                .filter(|k| !BASE_EMOTIONS.contains(&k.as_str()))
+                .count();
+            if !emotions.contains_key(emotion)
+                && !BASE_EMOTIONS.contains(&emotion)
+                && extra >= MAX_EMOTIONS
+            {
+                return Err(Error::msg("Al massimo 20 emozioni in più."));
+            }
+            emotions.insert(emotion.to_string(), expression.to_string());
+        }
+        None => {
+            emotions.remove(emotion);
+        }
+    }
+    validate(&source, &manifest)?;
+    write_manifest(&path, &manifest)?;
+    Ok(manifest)
+}
+
 /// Scrive il personaggio in un `.zip`, dentro una cartella con il suo nome.
-pub fn export(dir: &Path, id: &str, dest: &Path) -> Result<()> {
+/// `extra` sono file in più da mettere nel pacchetto (la memoria, se
+/// l'utente sceglie di includerla).
+pub fn export(dir: &Path, id: &str, dest: &Path, extra: &[(&str, Vec<u8>)]) -> Result<()> {
     let source = source_of(dir, id)?;
     read_manifest(&source)?;
     let partial = dest.with_extension("zip.part");
@@ -712,13 +980,20 @@ pub fn export(dir: &Path, id: &str, dest: &Path) -> Result<()> {
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         for file in source.files() {
-            if file.split('/').any(|part| part.starts_with(".import-")) {
+            if file.split('/').any(|part| part.starts_with(".import-"))
+                || extra.iter().any(|(name, _)| *name == file)
+            {
                 continue;
             }
             let bytes = source.read(&file, LIMITS.bytes)?;
             zip.start_file(format!("{id}/{file}"), options)
                 .map_err(zip_error)?;
             zip.write_all(&bytes)?;
+        }
+        for (name, bytes) in extra {
+            zip.start_file(format!("{id}/{name}"), options)
+                .map_err(zip_error)?;
+            zip.write_all(bytes)?;
         }
         zip.finish().map_err(zip_error)?;
         std::fs::rename(&partial, dest)?;
@@ -788,9 +1063,12 @@ pub struct CompanionText {
     pub author: String,
     pub license: String,
     pub personality: String,
+    /// La scheda; vuota o assente = nessuna.
+    #[serde(default)]
+    pub profile: Option<Profile>,
 }
 
-/// Cambia nome, descrizione, autore, condizioni e carattere.
+/// Cambia nome, descrizione, autore, condizioni, carattere e scheda.
 pub fn save_text(dir: &Path, id: &str, text: &CompanionText) -> Result<Manifest> {
     let path = user_dir(dir, id)?;
     let source = Source::Dir(path.clone());
@@ -800,6 +1078,11 @@ pub fn save_text(dir: &Path, id: &str, text: &CompanionText) -> Result<Manifest>
     manifest.author = text.author.trim().to_string();
     manifest.license = text.license.trim().to_string();
     manifest.personality = text.personality.trim().to_string();
+    manifest.profile = text
+        .profile
+        .clone()
+        .map(Profile::normalized)
+        .filter(|p| !p.is_empty());
     validate(&source, &manifest)?;
     write_manifest(&path, &manifest)?;
     Ok(manifest)
@@ -960,9 +1243,14 @@ pub fn emotion_tags(manifest: &Manifest, english: bool) -> Vec<String> {
     } else {
         vec!["felice".into(), "triste".into(), "sorpreso".into()]
     };
-    if let Avatar::Images { emotions, .. } = &manifest.avatar {
-        tags.extend(emotions.keys().cloned());
-    }
+    let extra = match &manifest.avatar {
+        Avatar::Images { emotions, .. } | Avatar::Vrm { emotions, .. } => emotions.keys(),
+    };
+    tags.extend(
+        extra
+            .filter(|k| !BASE_EMOTIONS.contains(&k.as_str()))
+            .cloned(),
+    );
     tags
 }
 
@@ -970,9 +1258,32 @@ pub fn emotion_tags(manifest: &Manifest, english: bool) -> Vec<String> {
 /// visto) e come mostrare le emozioni e parlare nel fumetto.
 pub fn system_prompt(manifest: &Manifest, reviewed: bool, english: bool) -> String {
     let mut out = String::new();
-    if reviewed && !manifest.personality.trim().is_empty() {
-        out.push_str(manifest.personality.trim());
-        out.push_str("\n\n");
+    let profile = manifest
+        .profile
+        .as_ref()
+        .map(|p| p.prompt(manifest.name.trim(), english))
+        .unwrap_or_default();
+    if reviewed && (!manifest.personality.trim().is_empty() || !profile.is_empty()) {
+        if manifest.personality.trim().is_empty() {
+            out.push_str(&if english {
+                format!(
+                    "You are {}, a companion that lives on the user's desktop.\n\n",
+                    manifest.name.trim()
+                )
+            } else {
+                format!(
+                    "Sei {}, un companion che vive sul desktop dell'utente.\n\n",
+                    manifest.name.trim()
+                )
+            });
+        } else {
+            out.push_str(manifest.personality.trim());
+            out.push_str("\n\n");
+        }
+        if !profile.is_empty() {
+            out.push_str(&profile);
+            out.push_str("\n\n");
+        }
     } else if english {
         out.push_str(&format!(
             "You are {}, a companion that lives on the user's desktop.\n\n",
@@ -1181,19 +1492,20 @@ mod tests {
             author: "io".into(),
             license: String::new(),
             personality: "Sei Neve, ma più allegra.".into(),
+            profile: None,
         };
         assert_eq!(save_text(&dir, "neve", &text).unwrap().name, "Neve 2");
         assert!(save_text(&dir, BUILTIN_ID, &text).is_err());
 
         // Esportato e reimportato: lo stesso personaggio.
         let zip = root.join("neve.zip");
-        export(&dir, "neve", &zip).unwrap();
+        export(&dir, "neve", &zip, &[]).unwrap();
         delete(&dir, "neve").unwrap();
         let back = import(&dir, &zip, false).unwrap().installed.unwrap();
         assert_eq!(back.manifest.unwrap().name, "Neve 2");
 
         // Anche Pino si esporta e si duplica.
-        export(&dir, BUILTIN_ID, &root.join("pino.zip")).unwrap();
+        export(&dir, BUILTIN_ID, &root.join("pino.zip"), &[]).unwrap();
         let copy = duplicate(&dir, BUILTIN_ID, "(copia)").unwrap();
         assert_eq!(copy, "pino-copia");
         assert!(manifest(&dir, &copy).is_ok());
@@ -1214,6 +1526,84 @@ mod tests {
         let unseen = system_prompt(&manifest, false, true);
         assert!(unseen.starts_with("You are Neve,"));
         assert!(unseen.contains("[happy]"));
+    }
+
+    #[test]
+    fn personaggi_vrm_importati_modificati_ed_esportati() {
+        use crate::vrm::tests::{VRM1, glb};
+        let root = temp_dir("vrm");
+        let dir = root.join(COMPANIONS_DIR);
+        let model = root.join("Neve.vrm");
+        std::fs::write(&model, glb(VRM1, b"xxxx\x89PNGfake")).unwrap();
+
+        // Un .vrm da solo diventa un pacchetto, con nome e autore dal modello.
+        let info = import(&dir, &model, false).unwrap().installed.unwrap();
+        assert_eq!(info.id, "neve");
+        let manifest = info.manifest.unwrap();
+        assert_eq!(
+            (manifest.name.as_str(), manifest.author.as_str()),
+            ("Neve", "Io")
+        );
+        assert!(matches!(&manifest.avatar, Avatar::Vrm { file, .. } if file == VRM_FILE));
+        assert!(is_vrm(&dir, "neve") && !is_vrm(&dir, BUILTIN_ID));
+        assert_eq!(
+            vrm_bytes(&dir, "neve").unwrap(),
+            std::fs::read(&model).unwrap()
+        );
+        assert_eq!(vrm_info(&dir, "neve").unwrap().expressions.len(), 4);
+        assert!(
+            preview(&dir, "neve")
+                .unwrap()
+                .starts_with("data:image/png;base64,")
+        );
+        assert!(matches!(avatar(&dir, "neve").unwrap(), AvatarData::Vrm(_)));
+        assert!(matches!(
+            avatar(&dir, BUILTIN_ID).unwrap(),
+            AvatarData::Images(_)
+        ));
+
+        // Emozioni legate alle espressioni, anche nel prompt.
+        set_vrm_emotion(&dir, "neve", "arrabbiata", Some("arrabbiata")).unwrap();
+        let changed = set_vrm_emotion(&dir, "neve", "surprised", Some("aa")).unwrap();
+        assert_eq!(
+            emotion_tags(&changed, false),
+            vec!["felice", "triste", "sorpreso", "arrabbiata"]
+        );
+        assert!(set_vrm_emotion(&dir, "neve", "no spazi", Some("aa")).is_err());
+        assert!(set_vrm_emotion(&dir, "neve", "x", Some("a\nb")).is_err());
+        let removed = set_vrm_emotion(&dir, "neve", "surprised", None).unwrap();
+        let Avatar::Vrm { emotions, .. } = &removed.avatar else {
+            panic!()
+        };
+        assert_eq!(emotions.keys().collect::<Vec<_>>(), vec!["arrabbiata"]);
+
+        // Un altro modello al posto del primo; un file che non è VRM no.
+        let replaced = set_vrm(&dir, "neve", &model).unwrap();
+        let Avatar::Vrm { file, .. } = &replaced.avatar else {
+            panic!()
+        };
+        assert!(file.starts_with("model-") && !dir.join("neve").join(VRM_FILE).exists());
+        let fake = root.join("finto.vrm");
+        std::fs::write(&fake, b"niente").unwrap();
+        assert!(set_vrm(&dir, "neve", &fake).is_err());
+        assert!(import(&dir, &fake, false).is_err());
+
+        // Esportato e reimportato con lo zip.
+        let zip = root.join("neve.zip");
+        export(&dir, "neve", &zip, &[]).unwrap();
+        delete(&dir, "neve").unwrap();
+        let back = import(&dir, &zip, false).unwrap().installed.unwrap();
+        assert!(matches!(back.manifest.unwrap().avatar, Avatar::Vrm { .. }));
+        // Uno zip con un "VRM" rotto non entra.
+        let pack = root.join("rotto");
+        std::fs::create_dir_all(&pack).unwrap();
+        std::fs::write(pack.join("a.vrm"), b"rotto").unwrap();
+        std::fs::write(
+            pack.join(MANIFEST),
+            r#"{"format":1,"name":"Rotto","avatar":{"type":"vrm","file":"a.vrm"}}"#,
+        )
+        .unwrap();
+        assert!(import(&dir, &pack, false).is_err());
     }
 
     #[test]

@@ -2,6 +2,8 @@
 //! aggiunge un blocco `impl Core`.
 
 pub(crate) mod companion;
+pub(crate) mod companion_initiative;
+pub(crate) mod companion_screen;
 pub(crate) mod conversation;
 pub(crate) mod diagnostics;
 pub(crate) mod documents;
@@ -9,6 +11,7 @@ pub(crate) mod engine;
 pub(crate) mod library;
 pub(crate) mod mcp_oauth;
 pub(crate) mod mcp_servers;
+pub(crate) mod memory;
 pub(crate) mod plugins;
 pub(crate) mod providers;
 pub(crate) mod rounds;

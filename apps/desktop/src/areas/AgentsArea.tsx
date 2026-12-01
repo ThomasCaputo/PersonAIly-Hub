@@ -900,6 +900,18 @@ function AgentEditor({
             />
             {t("Skill")}
           </label>
+          <label
+            title={t(
+              "Legge e scrive la memoria generale (Impostazioni → Memoria), come gli altri modelli. Spegnila se un agente pianificato deve fare sempre esattamente la stessa cosa.",
+            )}
+          >
+            <input
+              type="checkbox"
+              checked={agent.tools.memory ?? true}
+              onChange={(e) => setTools({ memory: e.target.checked })}
+            />
+            {t("Memoria")}
+          </label>
           <select
             aria-label={t("Permessi")}
             value={agent.tools.permission}

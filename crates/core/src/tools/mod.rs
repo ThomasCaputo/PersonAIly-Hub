@@ -164,6 +164,11 @@ pub struct ToolSettings {
     /// Solo in chat, con i modelli locali: che cosa fare quando la
     /// conversazione non entra più nel contesto (ADR 0030).
     pub context_policy: crate::context::ContextPolicy,
+    /// La memoria a lungo termine (ADR 0036). `None` = la scelta di base:
+    /// accesa, per tutti i modelli (chat, agenti, pianificazioni, companion).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub memory: Option<bool>,
 }
 
 impl Default for ToolSettings {
@@ -179,6 +184,7 @@ impl Default for ToolSettings {
             mcp_servers: Vec::new(),
             fallback_models: None,
             context_policy: Default::default(),
+            memory: None,
         }
     }
 }

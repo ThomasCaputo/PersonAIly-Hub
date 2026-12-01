@@ -2634,3 +2634,77 @@ details > summary {
   display: grid;
   place-items: center;
 }
+
+/* Le condizioni d'uso scritte in un modello VRM (ADR 0033, fase 5) */
+.companion-terms {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0;
+}
+
+.companion-terms div {
+  display: grid;
+  grid-template-columns: minmax(140px, 30%) 1fr;
+  gap: 8px;
+}
+
+.companion-terms dt {
+  color: var(--md-on-surface-variant);
+}
+
+.companion-terms dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+/* ── Memoria a lungo termine (ADR 0036) ── */
+.memory .row {
+  margin: 8px 0;
+}
+.memory input.grow {
+  flex: 1 1 240px;
+  min-width: 0;
+}
+.memory-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.memory-list li {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--md-outline-variant);
+  overflow-wrap: anywhere;
+}
+.memory-text {
+  flex: 1;
+}
+
+/* Il messaggio con cui l'app fa parlare il companion da solo (ADR 0033, fase 4). */
+.message.user.occasion {
+  opacity: 0.7;
+  font-style: italic;
+}
+
+/* La scheda del personaggio. */
+.companion-profile-group {
+  border: 1px solid var(--md-outline-variant);
+  border-radius: 12px;
+  padding: 8px 14px;
+  margin: 12px 0;
+}
+.companion-profile-group legend {
+  font-weight: 600;
+  padding: 0 6px;
+}
+.companion-profile .row input.grow {
+  flex: 1 1 200px;
+  min-width: 0;
+}
+.companion-try {
+  border-left: 3px solid var(--md-primary);
+  padding: 6px 12px;
+  white-space: pre-wrap;
+}

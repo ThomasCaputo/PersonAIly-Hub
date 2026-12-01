@@ -38,12 +38,6 @@ const CATALOG: CatalogEntry[] = [
     todo: msg("Sostituisci l'ultimo argomento con la cartella da usare. Serve Node.js."),
   },
   {
-    name: "Memory",
-    what: msg("Una memoria a grafo che l'agente conserva tra una sessione e l'altra."),
-    server: { command: "npx", args: ["-y", "@modelcontextprotocol/server-memory"] },
-    todo: msg("Serve Node.js."),
-  },
-  {
     name: "Sequential thinking",
     what: msg("Aiuta il modello a ragionare per passi sui problemi complessi."),
     server: { command: "npx", args: ["-y", "@modelcontextprotocol/server-sequential-thinking"] },

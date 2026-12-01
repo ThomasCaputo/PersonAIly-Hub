@@ -901,12 +901,12 @@ export function ChatArea({
             ) : (
               <div
                 key={m.key}
-                className={`message ${m.role}`}
+                className={`message ${m.role}${isOccasion(m) ? " occasion" : ""}`}
                 role="article"
-                aria-label={m.role === "user" ? t("Tu") : (m.model ?? t("Modello"))}
+                aria-label={roleLabel(m)}
               >
                 <div className="message-role">
-                  {m.role === "user" ? t("Tu") : (m.model ?? t("Modello"))}
+                  {roleLabel(m)}
                   {m.saved?.interrupted && <span className="dim"> · {t("risposta interrotta")}</span>}
                 </div>
                 {m.key === "streaming" && reasoning && !m.content && <div className="reasoning">{reasoning}</div>}
@@ -1245,7 +1245,26 @@ export const TOOL_LABELS: Record<string, string> = {
   search_documents: msg("Ricerca nei documenti"),
   load_skill: msg("Skill caricata"),
   read_skill_file: msg("File di una skill"),
+  remember: msg("Ricordo salvato"),
+  forget: msg("Ricordo tolto"),
+  recall: msg("Ricerca nella memoria"),
+  remind_me: msg("Promemoria preso"),
+  look_at_screen: msg("Occhiata allo schermo"),
 };
+
+/**
+ * Il messaggio con cui l'app fa parlare il companion di sua iniziativa
+ * (ADR 0033, fase 4): non l'ha scritto l'utente.
+ */
+function isOccasion(m: { role: string; content: string }): boolean {
+  return m.role === "user" && (m.content.startsWith("[Di sua iniziativa · ") || m.content.startsWith("[On its own initiative · "));
+}
+
+/** Chi ha scritto un messaggio. */
+function roleLabel(m: { role: string; content: string; model?: string | null }): string {
+  if (isOccasion(m)) return t("Di sua iniziativa");
+  return m.role === "user" ? t("Tu") : (m.model ?? t("Modello"));
+}
 
 /** Nome leggibile di uno strumento dell'app o di un server MCP. */
 export function toolLabel(name: string): string {

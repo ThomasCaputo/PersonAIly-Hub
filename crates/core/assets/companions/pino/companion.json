@@ -23,7 +23,8 @@
       "happy": "happy.svg",
       "sad": "sad.svg",
       "surprised": "surprised.svg",
-      "noLook": "no-look.svg"
+      "noLook": "no-look.svg",
+      "wave": "wave.svg"
     }
   }
 }
