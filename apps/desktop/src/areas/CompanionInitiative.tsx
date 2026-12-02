@@ -237,6 +237,22 @@ export function InitiativeSection({
           )}
         </p>
       </div>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={initiative.screenNotice}
+          disabled={!settings.screen.enabled}
+          onChange={(e) => change({ screenNotice: e.target.checked })}
+        />
+        <span>
+          {t("Si accorge quando sullo schermo cambia qualcosa e lo commenta, se è interessante")}
+          <span className="dim block">
+            {t(
+              "Ogni minuto dà un colpo d'occhio: una miniatura in grigi che resta nel PC e serve solo a capire se lo schermo è cambiato. Se è cambiato parecchio guarda davvero (con le stesse regole) e commenta solo se c'è qualcosa di interessante; tra un commento e l'altro passano almeno 12 minuti. Usa il modello che guarda lo schermo, quindi la scheda video lavora un po' di più.",
+            )}
+          </span>
+        </span>
+      </label>
 
       <h3>{t("Promemoria")}</h3>
       <label className="check">

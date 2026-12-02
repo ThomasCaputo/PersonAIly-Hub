@@ -45,6 +45,8 @@ export type InitiativeSettings = {
   reminders: boolean;
   /** 0 = mai. */
   screenMinutes: number;
+  /** Si accorge quando lo schermo cambia e lo commenta se c'è qualcosa di interessante. */
+  screenNotice: boolean;
   /** 0 = mai. */
   breakMinutes: number;
   schedules: boolean;
@@ -57,6 +59,7 @@ export type Occasion =
   | { kind: "reminder"; id: number; text: string }
   | { kind: "chatter" }
   | { kind: "screen" }
+  | { kind: "noticed" }
   | { kind: "break"; minutes: number }
   | { kind: "scheduleSoon"; agent: string; minutes: number }
   | { kind: "scheduleDone"; agent: string; summary: string; ok: boolean; sessionId: number | null };
@@ -133,7 +136,7 @@ export type CharacterSize = { width: number; height: number };
 
 /** I limiti di altezza e larghezza (come nel nucleo). */
 export const CHARACTER_SIZE_MIN = 0.5;
-export const CHARACTER_SIZE_MAX = 2;
+export const CHARACTER_SIZE_MAX = 3;
 export const NORMAL_SIZE: CharacterSize = { width: 1, height: 1 };
 
 /** Altezza e larghezza scelte per un personaggio, o quelle normali. */

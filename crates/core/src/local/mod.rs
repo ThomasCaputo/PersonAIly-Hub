@@ -7,6 +7,7 @@ pub mod install;
 pub mod pool;
 pub mod runtime;
 pub mod sysmon;
+pub mod update;
 
 use serde::{Deserialize, Serialize};
 
@@ -86,6 +87,22 @@ pub struct LoadParams {
     /// [`YARN_MAX_FACTOR`] volte, applicando YaRN (ADR 0030). Conta solo se
     /// `context_length` supera il nativo e il modello non è già esteso.
     pub extend_context: bool,
+    /// Usa la testa di previsione di più token abbinata al modello, se ce
+    /// n'è una (ADR 0037). Accesa di base.
+    pub mtp: bool,
+    /// Modello bozza per la decodifica speculativa (percorso); `None` =
+    /// nessuno. Con la testa MTP accesa non si usa.
+    pub draft_model: Option<String>,
+    /// Adattatori LoRA accesi, con la loro forza.
+    pub loras: Vec<LoraChoice>,
+}
+
+/// Un adattatore LoRA acceso e quanto pesa (1 = come è stato addestrato).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct LoraChoice {
+    pub path: String,
+    pub scale: f32,
 }
 
 /// Fino a quante volte il contesto nativo si estende con YaRN. Senza un
@@ -124,6 +141,9 @@ impl Default for LoadParams {
             gpu_layers: None,
             thinking: true,
             extend_context: false,
+            mtp: true,
+            draft_model: None,
+            loras: Vec::new(),
         }
     }
 }
@@ -286,6 +306,69 @@ pub fn build_args(
     args
 }
 
+/// I file di supporto da caricare insieme al modello (ADR 0037).
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Support<'a> {
+    /// Componente visivo.
+    pub mmproj: Option<&'a str>,
+    /// Testa di previsione di più token: ha la precedenza sul modello bozza.
+    pub mtp: Option<&'a str>,
+    /// Modello bozza.
+    pub draft: Option<&'a str>,
+    pub loras: &'a [LoraChoice],
+}
+
+/// Argomenti di `llama-server` per testa MTP, modello bozza e LoRA (il
+/// componente visivo lo mette [`build_args`]). Verificati con la b12110 e la
+/// b12774 (v1.1.0).
+pub fn support_args(params: &LoadParams, support: &Support) -> crate::error::Result<Vec<String>> {
+    let mut args = Vec::new();
+    let speculative = match (support.mtp, support.draft) {
+        (Some(mtp), _) => Some(("draft-mtp", mtp)),
+        (None, Some(draft)) => Some(("draft-simple", draft)),
+        (None, None) => None,
+    };
+    if let Some((kind, path)) = speculative {
+        args.extend(["--spec-type", kind, "--spec-draft-model", path].map(String::from));
+        // La bozza sta nella stessa memoria del modello (ADR 0003).
+        let placement: &[&str] = match params.placement {
+            Placement::Ram => &["--spec-draft-device", "none", "--spec-draft-ngl", "0"],
+            Placement::Vram | Placement::Hybrid => &["--spec-draft-ngl", "all"],
+        };
+        args.extend(placement.iter().map(|s| s.to_string()));
+        let kv = params.kv_cache_type.arg();
+        args.extend(["--spec-draft-type-k", kv, "--spec-draft-type-v", kv].map(String::from));
+    }
+    if !support.loras.is_empty() {
+        // `--lora-scaled` vuole `FILE:FORZA` e si confonde con i due punti di
+        // `C:\`: si caricano con `--lora`, separati da virgole, e la forza si
+        // imposta dopo l'avvio (vedi [`lora_scales`]).
+        if support.loras.iter().any(|l| l.path.contains(',')) {
+            return Err(crate::error::Error::msg(
+                "Il percorso di un adattatore LoRA contiene una virgola: llama.cpp non lo sa leggere. Rinomina la cartella o il file.",
+            ));
+        }
+        let paths: Vec<&str> = support.loras.iter().map(|l| l.path.as_str()).collect();
+        args.extend(["--lora".to_string(), paths.join(",")]);
+    }
+    Ok(args)
+}
+
+/// La forza dei LoRA da mandare a `POST /lora-adapters` dopo l'avvio, se
+/// qualcuno non è a 1 (la forza con cui `--lora` li carica).
+pub fn lora_scales(loras: &[LoraChoice]) -> Option<serde_json::Value> {
+    loras
+        .iter()
+        .any(|l| (l.scale - 1.0).abs() > f32::EPSILON)
+        .then(|| {
+            loras
+                .iter()
+                .enumerate()
+                .map(|(id, l)| serde_json::json!({ "id": id, "scale": l.scale }))
+                .collect()
+        })
+}
+
 /// Memoria condivisa che un processo CUDA usa anche quando tutto sta in VRAM,
 /// oltre ai pesi che llama.cpp tiene in RAM: buffer di scambio con la scheda.
 /// Misurati 80-120 MiB (Qwen2.5 7B, Gemma 3 1B, Gemma 4 E4B).
@@ -336,6 +419,12 @@ fn kv_cache_bytes(model: &ModelInfo, params: &LoadParams) -> Option<u64> {
 
     let values: u64 = (0..own_kv)
         .map(|i| {
+            let heads_kv = layout
+                .head_count_kv_layers
+                .as_ref()
+                .and_then(|h| h.get(i as usize))
+                .copied()
+                .unwrap_or(heads_kv);
             let swa = layout
                 .swa_layers
                 .as_ref()
@@ -382,13 +471,25 @@ const OVERHEAD_RATIO: f64 = 0.03;
 const HYBRID_HOST_BASE: u64 = 750 * 1024 * 1024;
 
 pub fn estimate_memory(model: &ModelInfo, params: &LoadParams) -> MemoryEstimate {
-    // Il componente visivo si carica accanto ai pesi, nella stessa memoria.
+    // Componente visivo, testa MTP e LoRA si caricano accanto ai pesi, nella
+    // stessa memoria (ADR 0037). Il modello bozza lo aggiunge `add_draft`.
     let vision_bytes = if params.vision {
         model.mmproj_bytes.unwrap_or(0)
     } else {
         0
     };
-    let all_weights = model.size_bytes + vision_bytes;
+    let mtp_bytes = if params.mtp {
+        model.mtp_bytes.unwrap_or(0)
+    } else {
+        0
+    };
+    let lora_bytes: u64 = model
+        .loras
+        .iter()
+        .filter(|l| params.loras.iter().any(|c| c.path == l.path))
+        .map(|l| l.size_bytes)
+        .sum();
+    let all_weights = model.size_bytes + vision_bytes + mtp_bytes + lora_bytes;
 
     // Cache KV: per ogni layer e ogni token si conservano una chiave e un
     // valore, ciascuno grande (dimensione di una testa) × (numero di teste
@@ -437,6 +538,43 @@ pub fn estimate_memory(model: &ModelInfo, params: &LoadParams) -> MemoryEstimate
         vram_bytes,
         ram_bytes,
         kv_cache_known: kv.is_some(),
+    }
+}
+
+/// La stima con il modello bozza accanto: i suoi pesi e la sua cache KV,
+/// con lo stesso contesto, nella memoria del modello (con la collocazione
+/// ibrida la bozza va tutta sulla GPU). I buffer di calcolo fissi si
+/// contano una volta sola.
+pub fn add_draft(
+    estimate: MemoryEstimate,
+    draft: &ModelInfo,
+    params: &LoadParams,
+) -> MemoryEstimate {
+    let draft_params = LoadParams {
+        placement: match params.placement {
+            Placement::Hybrid => Placement::Vram,
+            other => other,
+        },
+        vision: false,
+        mtp: false,
+        draft_model: None,
+        loras: Vec::new(),
+        ..params.clone()
+    };
+    let d = estimate_memory(draft, &draft_params);
+    let (vram, ram) = match draft_params.placement {
+        Placement::Ram => (d.vram_bytes, d.ram_bytes.saturating_sub(OVERHEAD_FIXED)),
+        _ => (d.vram_bytes.saturating_sub(OVERHEAD_FIXED), d.ram_bytes),
+    };
+    MemoryEstimate {
+        weights_bytes: estimate.weights_bytes + d.weights_bytes,
+        host_weights_bytes: estimate.host_weights_bytes + d.host_weights_bytes,
+        kv_cache_bytes: estimate.kv_cache_bytes + d.kv_cache_bytes,
+        overhead_bytes: estimate.overhead_bytes + d.overhead_bytes.saturating_sub(OVERHEAD_FIXED),
+        total_bytes: estimate.total_bytes + vram + ram,
+        vram_bytes: estimate.vram_bytes + vram,
+        ram_bytes: estimate.ram_bytes + ram,
+        kv_cache_known: estimate.kv_cache_known && d.kv_cache_known,
     }
 }
 
@@ -565,6 +703,99 @@ mod tests {
     }
 
     #[test]
+    fn mtp_bozza_e_lora_negli_argomenti() {
+        let params = LoadParams::default();
+        // Senza file di supporto: niente.
+        assert!(
+            support_args(&params, &Support::default())
+                .unwrap()
+                .is_empty()
+        );
+
+        // La testa MTP ha la precedenza sul modello bozza (provato con Gemma 4
+        // 12B sulla b12110 e la b12774: da 37 a 63-75 token/s).
+        let both = Support {
+            mtp: Some("C:\\m\\mtp.gguf"),
+            draft: Some("C:\\m\\piccolo.gguf"),
+            ..Default::default()
+        };
+        let args = support_args(&params, &both).unwrap();
+        assert!(has_pair(&args, "--spec-type", "draft-mtp"));
+        assert!(has_pair(&args, "--spec-draft-model", "C:\\m\\mtp.gguf"));
+        assert!(has_pair(&args, "--spec-draft-ngl", "all"));
+        assert!(has_pair(&args, "--spec-draft-type-k", "q8_0"));
+
+        let draft = Support {
+            draft: Some("C:\\m\\piccolo.gguf"),
+            ..Default::default()
+        };
+        let ram = LoadParams {
+            placement: Placement::Ram,
+            ..Default::default()
+        };
+        let args = support_args(&ram, &draft).unwrap();
+        assert!(has_pair(&args, "--spec-type", "draft-simple"));
+        assert!(has_pair(&args, "--spec-draft-device", "none"));
+        assert!(has_pair(&args, "--spec-draft-ngl", "0"));
+
+        // I LoRA con `--lora`: `--lora-scaled` non regge i due punti di `C:\`.
+        let loras = [
+            LoraChoice {
+                path: "C:\\m\\a.gguf".into(),
+                scale: 1.0,
+            },
+            LoraChoice {
+                path: "C:\\m\\b.gguf".into(),
+                scale: 0.5,
+            },
+        ];
+        let with_loras = Support {
+            loras: &loras,
+            ..Default::default()
+        };
+        let args = support_args(&params, &with_loras).unwrap();
+        assert!(has_pair(&args, "--lora", "C:\\m\\a.gguf,C:\\m\\b.gguf"));
+        assert!(!has(&args, "--lora-scaled"));
+        assert_eq!(
+            lora_scales(&loras).unwrap(),
+            serde_json::json!([{ "id": 0, "scale": 1.0 }, { "id": 1, "scale": 0.5 }])
+        );
+        assert_eq!(lora_scales(&loras[..1]), None);
+        let comma = [LoraChoice {
+            path: "C:\\a,b\\x.gguf".into(),
+            scale: 1.0,
+        }];
+        let bad = Support {
+            loras: &comma,
+            ..Default::default()
+        };
+        assert!(support_args(&params, &bad).is_err());
+    }
+
+    #[test]
+    fn la_stima_conta_mtp_lora_e_bozza() {
+        const MIB: u64 = 1024 * 1024;
+        let mut m = model(4000 * MIB);
+        m.mtp = Some("mtp.gguf".into());
+        m.mtp_bytes = Some(400 * MIB);
+        let params = LoadParams::default();
+        let off = LoadParams {
+            mtp: false,
+            ..Default::default()
+        };
+        let with = estimate_memory(&m, &params);
+        let without = estimate_memory(&m, &off);
+        assert_eq!(with.weights_bytes - without.weights_bytes, 400 * MIB);
+
+        let draft = model(500 * MIB);
+        let added = add_draft(without, &draft, &off);
+        assert!(added.vram_bytes > without.vram_bytes + 500 * MIB);
+        assert_eq!(added.vram_bytes + added.ram_bytes, added.total_bytes);
+        // I buffer fissi si contano una volta.
+        assert!(added.overhead_bytes < without.overhead_bytes + OVERHEAD_FIXED);
+    }
+
+    #[test]
     fn lo_sconfinamento_si_riconosce_dalla_memoria_condivisa() {
         const MIB: u64 = 1024 * 1024;
         // Qwen2.5 7B (292 MiB di embedding in RAM): 410 MiB in condizioni
@@ -592,6 +823,12 @@ mod tests {
             head_count_kv: None,
             mmproj: None,
             mmproj_bytes: None,
+            mtp: None,
+            mtp_bytes: None,
+            loras: Vec::new(),
+            draft_candidates: Vec::new(),
+            tokenizer_model: None,
+            vocab_size: None,
             parts: 1,
             error: None,
             thinking: Default::default(),
@@ -656,6 +893,7 @@ mod tests {
                 sliding_window: Some(512),
                 swa_layers: Some(pattern),
                 shared_kv_layers: Some(18),
+                head_count_kv_layers: None,
                 token_embd_bytes: 680 * MIB,
                 per_layer_embd_bytes: 2205 * MIB,
                 tied_output: true,
@@ -678,6 +916,43 @@ mod tests {
         assert_eq!(e.vram_bytes + e.ram_bytes, e.total_bytes);
         // Prima la stima diceva 9,6 GB di VRAM: ora poco più di 5,5.
         assert!(e.vram_bytes < 6 * 1024 * MIB);
+    }
+
+    #[test]
+    fn gemma4_12b_conta_le_teste_kv_layer_per_layer() {
+        // Dati di Gemma4-12B-QAT: 8 teste KV nei layer a finestra, 1 in
+        // quelli globali (uno ogni sei).
+        let pattern: Vec<bool> = (0..48).map(|i| (i + 1) % 6 != 0).collect();
+        let heads: Vec<u64> = pattern.iter().map(|&swa| if swa { 8 } else { 1 }).collect();
+        let model = ModelInfo {
+            block_count: Some(48),
+            embedding_length: Some(3840),
+            head_count: Some(16),
+            head_count_kv: Some(8),
+            layout: crate::gguf::Layout {
+                key_length: Some(512),
+                value_length: Some(512),
+                key_length_swa: Some(256),
+                value_length_swa: Some(256),
+                sliding_window: Some(1024),
+                swa_layers: Some(pattern),
+                shared_kv_layers: Some(0),
+                head_count_kv_layers: Some(heads),
+                ..Default::default()
+            },
+            ..model(7_000_000_000)
+        };
+        let params = LoadParams {
+            context_length: 112128,
+            vision: false,
+            ..Default::default()
+        };
+        // 8 layer globali × 112128 × 1 × 1024 più 40 a finestra × 1536 × 8 × 512,
+        // a 34/32 byte (q8_0). Prima la stima diceva 15 GB.
+        assert_eq!(
+            estimate_memory(&model, &params).kv_cache_bytes,
+            1_243_348_992
+        );
     }
 
     #[test]

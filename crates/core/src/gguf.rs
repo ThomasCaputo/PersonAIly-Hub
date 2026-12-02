@@ -31,6 +31,46 @@ pub struct GgufMeta {
     pub layout: Layout,
     /// Se il contesto si può estendere con YaRN al caricamento.
     pub context_extension: ContextExtension,
+    /// Tipo di vocabolario (`tokenizer.ggml.model`: `gpt2`, `llama`…) e
+    /// numero di token: un modello bozza deve avere lo stesso (ADR 0037).
+    pub tokenizer_model: Option<String>,
+    pub vocab_size: Option<u64>,
+}
+
+/// Che cosa è un file GGUF, letto dalla sola intestazione: serve a separare
+/// i modelli dai loro file di supporto (ADR 0037).
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Brief {
+    pub architecture: Option<String>,
+    /// `general.type`: `model`, `adapter` (LoRA), `mmproj`, `imatrix`…
+    pub general_type: Option<String>,
+    pub embedding_length: Option<u64>,
+    /// Le teste MTP dichiarano la larghezza del modello che aiutano.
+    pub embedding_length_out: Option<u64>,
+}
+
+/// Legge solo le coppie chiave-valore dell'intestazione che servono, senza i
+/// tensori. Si ferma al vocabolario (`tokenizer.…`, scritto dopo i dati del
+/// modello): in un modello grande sono centinaia di migliaia di voci, e la
+/// stima della memoria legge così tutti i file accanto al modello.
+pub fn read_brief(path: &Path) -> Result<Brief> {
+    let (_, _, values) = read_header_until(path, |key| key.starts_with("tokenizer."))?;
+    let text = |key: &str| match values.get(key) {
+        Some(Value::Text(s)) => Some(s.clone()),
+        _ => None,
+    };
+    let architecture = text("general.architecture");
+    let arch = architecture.clone().unwrap_or_default();
+    let arch_int = |suffix: &str| match values.get(&format!("{arch}.{suffix}")) {
+        Some(Value::Int(n)) => Some(*n),
+        _ => None,
+    };
+    Ok(Brief {
+        general_type: text("general.type"),
+        embedding_length: arch_int("embedding_length"),
+        embedding_length_out: arch_int("embedding_length_out"),
+        architecture,
+    })
 }
 
 /// Se e come si può allungare il contesto di un modello oltre quello con cui
@@ -124,6 +164,9 @@ pub struct Layout {
     pub swa_layers: Option<Vec<bool>>,
     /// Gli ultimi N layer riusano la cache KV di quelli precedenti (Gemma 3n/4).
     pub shared_kv_layers: Option<u64>,
+    /// Teste KV layer per layer, quando il file le scrive così (Gemma 4 12B:
+    /// 8 nei layer a finestra, 1 in quelli globali).
+    pub head_count_kv_layers: Option<Vec<u64>>,
     /// Tabella degli embedding d'ingresso (`token_embd`): llama.cpp la tiene
     /// sempre in RAM.
     pub token_embd_bytes: u64,
@@ -146,12 +189,21 @@ enum Value {
     Int(u64),
     Text(String),
     Bools(Vec<bool>),
+    /// Array di interi non negativi, come le teste KV per layer.
+    Ints(Vec<u64>),
+    /// Un array saltato, di cui si conosce solo la lunghezza (il vocabolario).
+    Len(u64),
     Other,
 }
 
-/// Oltre questo numero di elementi un array di booleani non è uno schema di
-/// layer: lo si salta.
-const MAX_BOOL_ARRAY: u64 = 4096;
+/// Oltre questo numero di elementi un array di booleani o di interi non è un
+/// valore per layer (è il vocabolario, per esempio): lo si salta.
+const MAX_LAYER_ARRAY: u64 = 4096;
+
+/// I tipi GGUF degli interi.
+fn is_int_kind(kind: u32) -> bool {
+    matches!(kind, 0..=5 | 10 | 11)
+}
 
 /// Oltre questa lunghezza una stringa è quasi certamente un file corrotto.
 const MAX_STRING: u64 = 64 * 1024 * 1024;
@@ -159,6 +211,15 @@ const MAX_STRING: u64 = 64 * 1024 * 1024;
 /// Apre un file GGUF e ne legge l'intestazione: numero di tensori e coppie
 /// chiave-valore. Il lettore resta fermo all'inizio dell'elenco dei tensori.
 fn read_header(path: &Path) -> Result<(BufReader<File>, u64, HashMap<String, Value>)> {
+    read_header_until(path, |_| false)
+}
+
+/// Come [`read_header`], ma si ferma alla prima chiave per cui `stop` dice
+/// `true` (che non si legge): il lettore non resta allineato ai tensori.
+fn read_header_until(
+    path: &Path,
+    stop: impl Fn(&str) -> bool,
+) -> Result<(BufReader<File>, u64, HashMap<String, Value>)> {
     let mut r = BufReader::with_capacity(1 << 16, File::open(path)?);
 
     let mut magic = [0u8; 4];
@@ -178,6 +239,9 @@ fn read_header(path: &Path) -> Result<(BufReader<File>, u64, HashMap<String, Val
     let mut values = HashMap::new();
     for _ in 0..kv_count {
         let key = read_string(&mut r)?;
+        if stop(&key) {
+            break;
+        }
         let kind = read_u32(&mut r)?;
         let value = read_value(&mut r, kind)?;
         values.insert(key, value);
@@ -256,8 +320,20 @@ pub fn read_meta(path: &Path) -> Result<GgufMeta> {
         sliding_window: arch_int("attention.sliding_window"),
         swa_layers,
         shared_kv_layers: arch_int("attention.shared_kv_layers"),
+        head_count_kv_layers: match values.get(&format!("{arch}.attention.head_count_kv")) {
+            Some(Value::Ints(heads)) if !heads.is_empty() => Some(heads.clone()),
+            _ => None,
+        },
         ..Default::default()
     };
+    // Con le teste per layer, come valore unico si tiene il massimo: è il
+    // ripiego prudente per chi non guarda layer per layer.
+    let head_count_kv = arch_int("attention.head_count_kv").or_else(|| {
+        layout
+            .head_count_kv_layers
+            .as_ref()
+            .and_then(|h| h.iter().copied().max())
+    });
     layout.set_tensors(&tensors);
 
     let context_length = arch_int("context_length");
@@ -281,7 +357,12 @@ pub fn read_meta(path: &Path) -> Result<GgufMeta> {
         block_count,
         embedding_length: arch_int("embedding_length"),
         head_count: arch_int("attention.head_count"),
-        head_count_kv: arch_int("attention.head_count_kv"),
+        head_count_kv,
+        tokenizer_model: text("tokenizer.ggml.model"),
+        vocab_size: match values.get("tokenizer.ggml.tokens") {
+            Some(Value::Len(n)) => Some(*n),
+            _ => None,
+        },
         has_chat_template: values.contains_key("tokenizer.chat_template"),
         thinking: text("tokenizer.chat_template")
             .map(|t| thinking_control(&t))
@@ -309,13 +390,24 @@ fn read_value<R: Read + Seek>(r: &mut R, kind: u32) -> Result<Value> {
         9 => {
             let elem_kind = read_u32(r)?;
             let count = read_u64(r)?;
-            if elem_kind == 7 && count <= MAX_BOOL_ARRAY {
+            if elem_kind == 7 && count <= MAX_LAYER_ARRAY {
                 let mut bools = vec![0u8; count as usize];
                 r.read_exact(&mut bools)?;
                 Value::Bools(bools.into_iter().map(|b| b != 0).collect())
+            } else if is_int_kind(elem_kind) && count <= MAX_LAYER_ARRAY {
+                // Si leggono tutti gli elementi anche se uno è negativo, per
+                // restare allineati al valore successivo.
+                let mut ints = Some(Vec::with_capacity(count as usize));
+                for _ in 0..count {
+                    match read_value(r, elem_kind)? {
+                        Value::Int(n) => ints.iter_mut().for_each(|v| v.push(n)),
+                        _ => ints = None,
+                    }
+                }
+                ints.map_or(Value::Other, Value::Ints)
             } else {
                 skip_array(r, elem_kind, count)?;
-                Value::Other
+                Value::Len(count)
             }
         }
         other => {
@@ -557,6 +649,23 @@ pub(crate) mod tests {
         out
     }
 
+    /// Un GGUF senza tensori con le coppie chiave-valore indicate: testi e
+    /// interi a 32 bit.
+    pub(crate) fn gguf_kv(texts: &[(&str, &str)], ints: &[(&str, u32)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend(b"GGUF");
+        out.extend(3u32.to_le_bytes());
+        out.extend(0u64.to_le_bytes());
+        out.extend(((texts.len() + ints.len()) as u64).to_le_bytes());
+        for (key, value) in texts {
+            put_text(&mut out, key, value);
+        }
+        for (key, value) in ints {
+            put_u32(&mut out, key, *value);
+        }
+        out
+    }
+
     pub(crate) fn write_sample(path: &Path) {
         File::create(path)
             .unwrap()
@@ -607,6 +716,34 @@ pub(crate) mod tests {
         assert_eq!(meta.layout.token_embd_bytes, 640);
         // Senza `output.weight` il modello riusa gli embedding in uscita.
         assert!(meta.layout.tied_output);
+    }
+
+    #[test]
+    fn legge_le_teste_kv_layer_per_layer() {
+        let mut out = Vec::new();
+        out.extend(b"GGUF");
+        out.extend(3u32.to_le_bytes());
+        out.extend(0u64.to_le_bytes()); // tensori
+        out.extend(3u64.to_le_bytes()); // coppie chiave-valore
+        put_text(&mut out, "general.architecture", "gemma4");
+        // Un array di int32, come lo scrive Gemma 4 12B.
+        put_str(&mut out, "gemma4.attention.head_count_kv");
+        out.extend(9u32.to_le_bytes());
+        out.extend(5u32.to_le_bytes());
+        out.extend(3u64.to_le_bytes());
+        for n in [8i32, 8, 1] {
+            out.extend(n.to_le_bytes());
+        }
+        // Il valore dopo l'array deve restare leggibile.
+        put_u32(&mut out, "gemma4.block_count", 3);
+
+        let file = std::env::temp_dir().join(format!("gguf-kvheads-{}.gguf", std::process::id()));
+        std::fs::write(&file, out).unwrap();
+        let meta = read_meta(&file).unwrap();
+        let _ = std::fs::remove_file(&file);
+        assert_eq!(meta.layout.head_count_kv_layers, Some(vec![8, 8, 1]));
+        assert_eq!(meta.head_count_kv, Some(8));
+        assert_eq!(meta.block_count, Some(3));
     }
 
     #[test]

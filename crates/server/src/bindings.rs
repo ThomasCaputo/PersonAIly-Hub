@@ -17,8 +17,8 @@ use app_core::gguf::{ContextExtension, ThinkingControl};
 use app_core::instance::{InstallInfo, InstanceKind, LockInfo};
 use app_core::local::runtime::LoadedModel;
 use app_core::local::sysmon::{GpuMemory, MemorySnapshot, ProcessGpuMemory};
-use app_core::local::{KvCacheType, LoadParams, Placement, SamplingParams};
-use app_core::models::ModelInfo;
+use app_core::local::{KvCacheType, LoadParams, LoraChoice, Placement, SamplingParams};
+use app_core::models::{ModelInfo, SupportFile, SupportKind};
 use app_core::providers::{CloudModel, Provider, ProviderKind};
 use app_core::schedules::{
     NotifyWhen, OnConflict, OnMissed, Recurrence, Schedule, ScheduleEvent, ScheduleOutcome,
@@ -59,10 +59,13 @@ pub fn typescript() -> String {
         InfillBody::decl(&cfg),
         InfillReply::decl(&cfg),
         ModelInfo::decl(&cfg),
+        SupportFile::decl(&cfg),
+        SupportKind::decl(&cfg),
         ThinkingControl::decl(&cfg),
         ContextExtension::decl(&cfg),
         LoadedModel::decl(&cfg),
         LoadParams::decl(&cfg),
+        LoraChoice::decl(&cfg),
         Placement::decl(&cfg),
         KvCacheType::decl(&cfg),
         SamplingParams::decl(&cfg),

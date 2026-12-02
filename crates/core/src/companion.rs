@@ -49,6 +49,12 @@ pub const STATES: &[&str] = &[
     "noLook",
     // Fase 4: saluta quando torni.
     "wave",
+    // Altri modi di stare seduti e il gesto di indicare: se mancano, "sit" e "talk".
+    "sitWatch",
+    "sitCross",
+    "sitSide",
+    "sitHug",
+    "point",
 ];
 
 /// Lo stato da usare quando un pacchetto non ha `state`.
@@ -57,6 +63,8 @@ pub fn fallback(state: &str) -> Option<&'static str> {
         "bored" => "sit",
         "drag" => "surprised",
         "wave" | "pat" => "happy",
+        "sitWatch" | "sitCross" | "sitSide" | "sitHug" => "sit",
+        "point" => "talk",
         "idle" => return None,
         _ => "idle",
     })
@@ -1255,8 +1263,9 @@ pub fn emotion_tags(manifest: &Manifest, english: bool) -> Vec<String> {
 }
 
 /// Il prompt di sistema del companion: il carattere (solo se l'utente l'ha
-/// visto) e come mostrare le emozioni e parlare nel fumetto.
-pub fn system_prompt(manifest: &Manifest, reviewed: bool, english: bool) -> String {
+/// visto), come mostrare le emozioni e i gesti e parlare nel fumetto. Con
+/// `screen` (la vista dello schermo accesa) può anche indicare quello che vede.
+pub fn system_prompt(manifest: &Manifest, reviewed: bool, english: bool, screen: bool) -> String {
     let mut out = String::new();
     let profile = manifest
         .profile
@@ -1302,12 +1311,18 @@ pub fn system_prompt(manifest: &Manifest, reviewed: bool, english: bool) -> Stri
         .join(", ");
     if english {
         out.push_str(&format!(
-            "Your replies appear in a speech bubble next to you and may be read aloud: keep them short and conversational, without tables or long lists unless asked. To show an emotion you can start the reply with one of these marks: {tags}. Use at most one."
+            "Your replies appear in a speech bubble next to you and may be read aloud: keep them short and conversational, without tables or long lists unless asked. To show an emotion you can start the reply with one of these marks: {tags}. Use at most one. When you greet or say goodbye you can also wave, writing [wave] at the start."
         ));
+        if screen {
+            out.push_str(" When you talk about something specific you saw on the screen you can point at it, writing [point:x,y] at the start, with x and y as percentages of the screenshot (0,0 top left, 100,100 bottom right); if you don't know exactly where it is, write just [point].");
+        }
     } else {
         out.push_str(&format!(
-            "Le tue risposte appaiono in un fumetto accanto a te e possono essere lette ad alta voce: tienile brevi e parlate, senza tabelle o lunghi elenchi se non te li chiedono. Per mostrare un'emozione puoi iniziare la risposta con uno di questi segni: {tags}. Usane al massimo uno."
+            "Le tue risposte appaiono in un fumetto accanto a te e possono essere lette ad alta voce: tienile brevi e parlate, senza tabelle o lunghi elenchi se non te li chiedono. Per mostrare un'emozione puoi iniziare la risposta con uno di questi segni: {tags}. Usane al massimo uno. Quando saluti o ti congedi puoi anche salutare con la mano, scrivendo [saluta] all'inizio."
         ));
+        if screen {
+            out.push_str(" Quando parli di qualcosa di preciso che hai visto sullo schermo puoi indicarlo, scrivendo [indica:x,y] all'inizio, con x e y in percentuale della schermata (0,0 in alto a sinistra, 100,100 in basso a destra); se non sai bene dove sta, scrivi solo [indica].");
+        }
     }
     out
 }
@@ -1358,8 +1373,10 @@ mod tests {
         let Avatar::Images { states, .. } = &pino.manifest.as_ref().unwrap().avatar else {
             panic!("immagini");
         };
-        // Pino disegna tutti gli stati.
-        for state in STATES {
+        // Pino disegna tutti gli stati, tranne i modi di sedersi e il gesto
+        // di indicare (ricadono su "sit" e "talk").
+        let optional = ["sitWatch", "sitCross", "sitSide", "sitHug", "point"];
+        for state in STATES.iter().filter(|s| !optional.contains(s)) {
             assert!(states.contains_key(*state), "manca {state}");
         }
         let images = avatar_images(&dir, BUILTIN_ID).unwrap();
@@ -1519,13 +1536,18 @@ mod tests {
         if let Avatar::Images { emotions, .. } = &mut manifest.avatar {
             emotions.insert("arrabbiato".into(), "felice.gif".into());
         }
-        let prompt = system_prompt(&manifest, true, false);
+        let prompt = system_prompt(&manifest, true, false, false);
         assert!(prompt.starts_with("Sei Neve."));
         assert!(prompt.contains("[felice], [triste], [sorpreso], [arrabbiato]"));
+        assert!(prompt.contains("[saluta]"));
+        // Indicare ha senso solo se vede lo schermo.
+        assert!(!prompt.contains("[indica"));
+        assert!(system_prompt(&manifest, true, false, true).contains("[indica:x,y]"));
         // Un carattere non ancora visto non si usa.
-        let unseen = system_prompt(&manifest, false, true);
+        let unseen = system_prompt(&manifest, false, true, true);
         assert!(unseen.starts_with("You are Neve,"));
         assert!(unseen.contains("[happy]"));
+        assert!(unseen.contains("[wave]") && unseen.contains("[point:x,y]"));
     }
 
     #[test]

@@ -15,13 +15,34 @@ use sha2::{Digest, Sha256};
 use super::LLAMA_CPP_BUILD;
 use crate::error::{Error, Result};
 
-const RELEASE_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download";
+pub(crate) const RELEASE_URL: &str = "https://github.com/ggml-org/llama.cpp/releases/download";
 
 /// Un archivio da scaricare.
 pub struct EngineFile {
     pub name: &'static str,
     pub size: u64,
     pub sha256: &'static str,
+}
+
+/// Un archivio di cui si conoscono nome, dimensione e impronta SHA-256: le
+/// build fisse, con l'impronta scritta nel codice, e quelle più recenti di
+/// llama.cpp, con l'impronta data da GitHub (ADR 0038).
+pub(crate) trait Archive {
+    fn name(&self) -> &str;
+    fn size(&self) -> u64;
+    fn sha256(&self) -> &str;
+}
+
+impl Archive for EngineFile {
+    fn name(&self) -> &str {
+        self.name
+    }
+    fn size(&self) -> u64 {
+        self.size
+    }
+    fn sha256(&self) -> &str {
+        self.sha256
+    }
 }
 
 /// Versione di llama.cpp adatta all'hardware.
@@ -132,12 +153,12 @@ pub async fn install(
 /// Scarica da `base_url` gli archivi `files`, ne controlla dimensione e
 /// impronta e li estrae in `bin_dir/dir_name`, che sostituisce solo a
 /// estrazione completata. Serve sia a llama.cpp sia a whisper.cpp (ADR 0031).
-pub(crate) async fn install_archives(
+pub(crate) async fn install_archives<F: Archive>(
     http: &reqwest::Client,
     bin_dir: &Path,
     dir_name: &str,
     base_url: &str,
-    files: &[EngineFile],
+    files: &[F],
     mut on_progress: impl FnMut(Progress),
 ) -> Result<PathBuf> {
     let download_dir = bin_dir.join("_download");
@@ -149,13 +170,13 @@ pub(crate) async fn install_archives(
     let _ = std::fs::remove_dir_all(&staging_dir);
     std::fs::create_dir_all(&download_dir)?;
 
-    let total_bytes = files.iter().map(|f| f.size).sum();
+    let total_bytes = files.iter().map(|f| f.size()).sum();
     let mut done_bytes = 0;
     let mut archives = Vec::new();
 
     for file in files {
-        let path = download_dir.join(file.name);
-        let url = format!("{base_url}/{}", file.name);
+        let path = download_dir.join(file.name());
+        let url = format!("{base_url}/{}", file.name());
         download(http, &url, &path, file, |chunk| {
             done_bytes += chunk;
             on_progress(Progress {
@@ -231,7 +252,7 @@ async fn download(
     http: &reqwest::Client,
     url: &str,
     path: &Path,
-    expected: &EngineFile,
+    expected: &impl Archive,
     mut on_chunk: impl FnMut(u64),
 ) -> Result<()> {
     let mut response = http.get(url).send().await?.error_for_status()?;
@@ -241,10 +262,10 @@ async fn download(
 
     while let Some(chunk) = response.chunk().await? {
         size += chunk.len() as u64;
-        if size > expected.size {
+        if size > expected.size() {
             return Err(Error::msg(format!(
                 "{}: il file scaricato è più grande del previsto",
-                expected.name
+                expected.name()
             )));
         }
         hasher.update(&chunk);
@@ -254,11 +275,11 @@ async fn download(
     out.flush()?;
 
     let sha256 = hex(&hasher.finalize());
-    if size != expected.size || sha256 != expected.sha256 {
+    if size != expected.size() || sha256 != expected.sha256() {
         let _ = std::fs::remove_file(path);
         return Err(Error::msg(format!(
             "{}: il file scaricato non corrisponde a quello atteso (download incompleto o alterato)",
-            expected.name
+            expected.name()
         )));
     }
     Ok(())

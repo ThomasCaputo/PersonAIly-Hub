@@ -284,6 +284,13 @@ impl Core {
                 approval,
             };
         }
+        if call.name == tools::CREATE_AUDIO && external.is_none() {
+            let output = tokio::select! {
+                output = self.run_create_audio_tool(call, folders) => Some(output),
+                _ = run.control.cancel.notified() => None,
+            };
+            return CallResult { output, approval };
+        }
         if let Some(scopes) = &memory_scopes {
             let output = tokio::select! {
                 output = self.run_memory_tool(call, scopes) => Some(output),

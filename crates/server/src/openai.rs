@@ -35,6 +35,66 @@ pub(crate) fn routes() -> Router<ApiState> {
     Router::new()
         .route("/v1/models", get(models))
         .route("/v1/chat/completions", post(chat_completions))
+        .route("/v1/audio/speech", post(speech))
+}
+
+// ── Sintesi vocale (ADR 0039) ───────────────────────────────────────────
+
+#[derive(Deserialize)]
+struct SpeechRequest {
+    input: String,
+    /// L'id o il nome di una voce dell'app (`GET /api/voices`); `auto`, i
+    /// nomi delle voci di OpenAI o niente = la voce della lingua del testo.
+    #[serde(default)]
+    voice: Option<String>,
+    #[serde(default)]
+    response_format: Option<String>,
+    #[serde(default)]
+    speed: Option<f32>,
+    /// Si accetta e si ignora: la voce la decide `voice`.
+    #[serde(default)]
+    #[allow(dead_code)]
+    model: Option<String>,
+}
+
+/// Il testo in un file audio, con le voci dell'app. Il lavoro passa dalla
+/// coda della pagina Sintesi vocale; se il client chiude, si ferma.
+async fn speech(
+    State(state): State<ApiState>,
+    ApiJson(request): ApiJson<SpeechRequest>,
+) -> ApiResult<Response> {
+    use app_core::voice::encode::AudioFormat;
+    let format = match request
+        .response_format
+        .as_deref()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        None | Some("mp3") => AudioFormat::Mp3,
+        Some("wav") => AudioFormat::Wav,
+        Some(other) => {
+            return Err(ApiError::bad_request(format!(
+                "response_format \"{other}\" non disponibile: usa \"mp3\" o \"wav\"."
+            )));
+        }
+    };
+    if request.input.trim().is_empty() {
+        return Err(ApiError::bad_request("input è vuoto."));
+    }
+    let audio = state
+        .core
+        .speech_to_bytes(
+            &request.input,
+            request.voice.as_deref(),
+            format,
+            request.speed,
+        )
+        .await?;
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, audio.format.mime())],
+        audio.bytes,
+    )
+        .into_response())
 }
 
 fn now_secs() -> u64 {

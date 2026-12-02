@@ -241,6 +241,8 @@ const EDIT_FILE: &str = "edit_file";
 const WEB_SEARCH: &str = "web_search";
 const READ_WEB_PAGE: &str = "read_web_page";
 const RUN_COMMAND: &str = "run_command";
+/// Crea un file audio dal testo (ADR 0039); lo esegue il nucleo, con la sua coda.
+pub const CREATE_AUDIO: &str = "create_audio";
 
 fn file_tools() -> Vec<ToolDef> {
     let path = json!({
@@ -307,6 +309,47 @@ fn file_tools() -> Vec<ToolDef> {
             risk: Risk::Edit,
         },
     ]
+}
+
+fn audio_tools() -> Vec<ToolDef> {
+    vec![ToolDef {
+        name: CREATE_AUDIO.into(),
+        description:
+            "Legge un testo ad alta voce con una voce dell'app (sul PC, senza internet) e \
+                      lo salva in un file audio MP3 o WAV dentro una cartella concessa. Usalo \
+                      quando l'utente chiede un audio da ascoltare o condividere. Il Markdown \
+                      si legge come testo: i blocchi di codice si saltano. Un testo lungo \
+                      richiede qualche minuto."
+                .into(),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "path": {
+                    "type": "string",
+                    "description": "Il file da creare, relativo alla cartella di lavoro (per \
+                                    esempio riassunto.mp3). L'estensione .mp3 o .wav sceglie \
+                                    il formato."
+                },
+                "text": { "type": "string", "description": "Il testo da leggere." },
+                "voice": {
+                    "type": "string",
+                    "description": "Facoltativo: il nome di una voce (per esempio Paola). Senza, \
+                                    la voce scelta dall'utente per la lingua del testo."
+                },
+                "language": {
+                    "type": "string",
+                    "enum": ["it", "en"],
+                    "description": "Facoltativo: la lingua del testo; senza, si capisce dal testo."
+                },
+                "speed": {
+                    "type": "number",
+                    "description": "Facoltativo: velocità da 0.5 a 2 (1 = normale)."
+                }
+            },
+            "required": ["path", "text"]
+        }),
+        risk: Risk::Edit,
+    }]
 }
 
 fn web_tools() -> Vec<ToolDef> {
@@ -383,6 +426,7 @@ pub fn available(settings: &ToolSettings, folders: &[PathBuf]) -> Vec<ToolDef> {
     let mut tools = Vec::new();
     if settings.files && !folders.is_empty() {
         tools.extend(file_tools());
+        tools.extend(audio_tools());
     }
     if settings.web {
         tools.extend(web_tools());
@@ -397,6 +441,7 @@ pub fn available(settings: &ToolSettings, folders: &[PathBuf]) -> Vec<ToolDef> {
 pub fn risk_of(name: &str) -> Option<Risk> {
     file_tools()
         .into_iter()
+        .chain(audio_tools())
         .chain(web_tools())
         .chain(terminal_tools())
         .find(|t| t.name == name)
@@ -468,6 +513,11 @@ pub fn summary(call: &ToolCall) -> String {
             get("content").chars().count()
         ),
         EDIT_FILE => format!("Modificare il file {}", get("path")),
+        CREATE_AUDIO => format!(
+            "Creare il file audio {} ({} caratteri da leggere)",
+            get("path"),
+            get("text").chars().count()
+        ),
         WEB_SEARCH => format!("Cercare sul web: {}", get("query")),
         READ_WEB_PAGE => format!("Leggere la pagina {}", get("url")),
         RUN_COMMAND => match call.arguments.get("cwd").and_then(Value::as_str) {
@@ -512,7 +562,7 @@ pub fn precheck(
     // Il confine delle cartelle concesse vale qualunque sia il livello di permesso.
     if matches!(
         call.name.as_str(),
-        LIST_FOLDER | READ_FILE | WRITE_FILE | EDIT_FILE
+        LIST_FOLDER | READ_FILE | WRITE_FILE | EDIT_FILE | CREATE_AUDIO
     ) {
         let path = match arg(&call.arguments, "path") {
             Ok(path) => path,
@@ -600,6 +650,10 @@ pub async fn run(call: &ToolCall, settings: &ToolSettings, ctx: &ToolContext<'_>
             Err(e) => Err(e),
         },
         RUN_COMMAND => return run_terminal(args, ctx.folders).await,
+        // La esegue il nucleo (`Core::run_create_audio_tool`), che ha la coda.
+        CREATE_AUDIO => Err(ToolOutput::error(
+            "La creazione di file audio non è disponibile qui.",
+        )),
         _ => unreachable!("strumento offerto ma non gestito"),
     };
     match result {
@@ -709,7 +763,8 @@ mod tests {
         let mut settings = ToolSettings::default();
         // Senza cartelle concesse i file non si toccano.
         assert!(names(&settings, &[]).is_empty());
-        assert_eq!(names(&settings, &folder).len(), 4);
+        // I quattro strumenti sui file e create_audio.
+        assert_eq!(names(&settings, &folder).len(), 5);
 
         settings.web = true;
         assert_eq!(names(&settings, &[]), ["web_search", "read_web_page"]);
@@ -723,6 +778,7 @@ mod tests {
         assert_eq!(risk_of("web_search"), Some(Risk::Read));
         assert_eq!(risk_of("write_file"), Some(Risk::Edit));
         assert_eq!(risk_of("edit_file"), Some(Risk::Edit));
+        assert_eq!(risk_of("create_audio"), Some(Risk::Edit));
         assert_eq!(risk_of("formatta_il_disco"), None);
     }
 

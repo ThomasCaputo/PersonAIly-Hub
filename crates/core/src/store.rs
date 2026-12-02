@@ -227,6 +227,11 @@ const MIGRATIONS: &[&str] = &[
     );
     CREATE INDEX reminders_due ON reminders(delivered_at, due_at);
     ",
+    // 16 — parametri di generazione solo per una conversazione (JSON di
+    //      `SamplingParams`); NULL = quelli del modello
+    "
+    ALTER TABLE conversations ADD COLUMN sampling TEXT;
+    ",
 ];
 
 /// Caratteri del risultato conservati nel registro delle azioni.
@@ -625,18 +630,30 @@ impl Store {
         Ok(())
     }
 
-    /// Modello scelto (JSON) e prompt di sistema della conversazione; `None`
-    /// se mai impostati.
-    pub fn conversation_setup(&self, id: i64) -> Result<(Option<String>, Option<String>)> {
+    /// Modello scelto (JSON), prompt di sistema e parametri propri (JSON)
+    /// della conversazione; `None` se mai impostati.
+    pub fn conversation_setup(
+        &self,
+        id: i64,
+    ) -> Result<(Option<String>, Option<String>, Option<String>)> {
         Ok(self
             .conn
             .query_row(
-                "SELECT model, system_prompt FROM conversations WHERE id = ?1",
+                "SELECT model, system_prompt, sampling FROM conversations WHERE id = ?1",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?
-            .unwrap_or((None, None)))
+            .unwrap_or((None, None, None)))
+    }
+
+    /// I parametri solo per questa conversazione (JSON); `None` = quelli del modello.
+    pub fn set_conversation_sampling(&self, id: i64, sampling_json: Option<&str>) -> Result<()> {
+        self.conn.execute(
+            "UPDATE conversations SET sampling = ?2 WHERE id = ?1",
+            params![id, sampling_json],
+        )?;
+        Ok(())
     }
 
     /// Dove il modello locale ha smesso di leggere la conversazione perché il
@@ -803,8 +820,8 @@ impl Store {
 
         let tx = self.conn.unchecked_transaction()?;
         tx.execute(
-            "INSERT INTO conversations (title, tools, model, system_prompt)
-             SELECT ?2, tools, model, system_prompt FROM conversations WHERE id = ?1",
+            "INSERT INTO conversations (title, tools, model, system_prompt, sampling)
+             SELECT ?2, tools, model, system_prompt, sampling FROM conversations WHERE id = ?1",
             params![conversation_id, title],
         )?;
         let fork = tx.last_insert_rowid();

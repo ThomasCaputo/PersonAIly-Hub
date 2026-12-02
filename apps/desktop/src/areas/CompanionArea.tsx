@@ -40,6 +40,11 @@ const STATES: { id: string; label: string }[] = [
   { id: "surprised", label: msg("Sorpreso") },
   { id: "noLook", label: msg("Non guardo") },
   { id: "wave", label: msg("Saluta") },
+  { id: "sitWatch", label: msg("Seduto di lato, ti guarda") },
+  { id: "sitCross", label: msg("Seduto a gambe incrociate") },
+  { id: "sitSide", label: msg("Seduto su un fianco") },
+  { id: "sitHug", label: msg("Abbraccia le ginocchia") },
+  { id: "point", label: msg("Indica") },
 ];
 
 const SLEEP: { value: number; label: string }[] = [

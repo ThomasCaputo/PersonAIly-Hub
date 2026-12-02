@@ -52,7 +52,7 @@ impl Default for CharacterSize {
 }
 
 /// I limiti di altezza e larghezza di un personaggio.
-pub const CHARACTER_SIZE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=2.0;
+pub const CHARACTER_SIZE_RANGE: std::ops::RangeInclusive<f32> = 0.5..=3.0;
 
 /// Le scelte dell'utente sul companion, salvate nell'archivio.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -207,7 +207,7 @@ impl Core {
                     || !CHARACTER_SIZE_RANGE.contains(&size.height) =>
             {
                 return Err(Error::msg(
-                    "Altezza e larghezza del personaggio vanno dal 50% al 200%.",
+                    "Altezza e larghezza del personaggio vanno dal 50% al 300%.",
                 ));
             }
             Some(size) if size != CharacterSize::default() => {
@@ -442,6 +442,7 @@ impl Core {
             &manifest,
             reviewed,
             self.english_interface(),
+            self.companion_settings().screen.enabled,
         ))
     }
 
@@ -556,6 +557,7 @@ impl Core {
             &manifest,
             true,
             self.english_interface(),
+            self.companion_settings().screen.enabled,
         ))
     }
 

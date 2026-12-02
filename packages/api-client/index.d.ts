@@ -58,6 +58,23 @@ name: string, sizeBytes: number, architecture: string | null, sizeLabel: string 
  */
 mmproj: string | null, mmprojBytes: number | null, 
 /**
+ * Testa di previsione di più token nella stessa cartella (ADR 0037).
+ */
+mtp: string | null, mtpBytes: number | null, 
+/**
+ * Adattatori LoRA della stessa architettura nella stessa cartella.
+ */
+loras: Array<SupportFile>, 
+/**
+ * Modelli che possono fargli da bozza (stesso vocabolario, più piccoli);
+ * li conosce solo l'elenco completo dei modelli.
+ */
+draftCandidates: Array<string>, 
+/**
+ * Tipo di vocabolario e numero di token, per i modelli bozza.
+ */
+tokenizerModel: string | null, vocabSize: number | null, 
+/**
  * In quanti file è diviso il modello (`-00001-of-00003.gguf`); 1 se è
  * in un file solo. `path` è sempre la prima parte.
  */
@@ -79,6 +96,10 @@ contextExtension: ContextExtension,
  * Il contesto massimo con YaRN acceso; `None` se non si può estendere.
  */
 extendedContextLength: number | null, };
+
+export type SupportFile = { path: string, fileName: string, kind: SupportKind, sizeBytes: number, };
+
+export type SupportKind = "vision" | "mtp" | "lora";
 
 export type ThinkingControl = "none" | "switch" | "effort";
 
@@ -128,7 +149,23 @@ thinking: boolean,
  * [`YARN_MAX_FACTOR`] volte, applicando YaRN (ADR 0030). Conta solo se
  * `context_length` supera il nativo e il modello non è già esteso.
  */
-extendContext: boolean, };
+extendContext: boolean, 
+/**
+ * Usa la testa di previsione di più token abbinata al modello, se ce
+ * n'è una (ADR 0037). Accesa di base.
+ */
+mtp: boolean, 
+/**
+ * Modello bozza per la decodifica speculativa (percorso); `None` =
+ * nessuno. Con la testa MTP accesa non si usa.
+ */
+draftModel: string | null, 
+/**
+ * Adattatori LoRA accesi, con la loro forza.
+ */
+loras: Array<LoraChoice>, };
+
+export type LoraChoice = { path: string, scale: number, };
 
 export type Placement = "vram" | "ram" | "hybrid";
 

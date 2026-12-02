@@ -9,7 +9,7 @@ use serde::Serialize;
 use tokio::process::{Child, Command};
 
 use super::install::Variant;
-use super::{LoadParams, build_args};
+use super::{LoadParams, Support, build_args, lora_scales, support_args};
 use crate::error::{Error, Result};
 use crate::gguf::TemplateLimits;
 
@@ -71,7 +71,8 @@ pub struct InstalledEngine {
     pub exe: PathBuf,
 }
 
-/// Le versioni installate, in ordine alfabetico (quindi per build).
+/// Le versioni installate, per numero di build (`b9999` prima di `b12110`);
+/// le cartelle dal nome inatteso per prime, in ordine alfabetico.
 pub fn installed_engines(data_dir: &Path) -> Vec<InstalledEngine> {
     let mut found: Vec<InstalledEngine> = std::fs::read_dir(bin_dir(data_dir))
         .into_iter()
@@ -88,7 +89,7 @@ pub fn installed_engines(data_dir: &Path) -> Vec<InstalledEngine> {
             })
         })
         .collect();
-    found.sort_by(|a, b| a.dir_name.cmp(&b.dir_name));
+    found.sort_by_key(|e| (super::update::build_number(&e.dir_name), e.dir_name.clone()));
     found
 }
 
@@ -172,8 +173,9 @@ impl LocalRuntime {
     }
 
     /// Carica un modello con la versione di llama.cpp indicata, scaricando
-    /// prima quello eventualmente presente. Con `mmproj` il modello legge
-    /// anche le immagini; `thinking` dice come se ne spegne il ragionamento.
+    /// prima quello eventualmente presente. `support` sono i file di supporto
+    /// da caricare insieme (visione, MTP, bozza, LoRA: ADR 0037); `thinking`
+    /// dice come se ne spegne il ragionamento.
     #[allow(clippy::too_many_arguments)]
     pub async fn load(
         &mut self,
@@ -181,22 +183,50 @@ impl LocalRuntime {
         model_path: &str,
         model_name: &str,
         params: &LoadParams,
-        mmproj: Option<&str>,
+        support: &Support<'_>,
         thinking: crate::gguf::ThinkingControl,
         native_context: Option<u64>,
     ) -> Result<LoadedModel> {
         let port = free_port()?;
-        let args = build_args(model_path, params, port, mmproj, thinking, native_context);
-        self.start(
-            engine,
+        let mut args = build_args(
             model_path,
-            model_name,
             params,
             port,
-            args,
-            mmproj.is_some(),
-        )
-        .await
+            support.mmproj,
+            thinking,
+            native_context,
+        );
+        args.extend(support_args(params, support)?);
+        let loaded = self
+            .start(
+                engine,
+                model_path,
+                model_name,
+                params,
+                port,
+                args,
+                support.mmproj.is_some(),
+            )
+            .await?;
+        // `--lora` carica gli adattatori a forza 1: le altre si impostano ora.
+        if let Some(scales) = lora_scales(support.loras) {
+            let url = format!("http://127.0.0.1:{port}/lora-adapters");
+            let ok = self
+                .http
+                .post(&url)
+                .bearer_auth(&loaded.api_key)
+                .json(&scales)
+                .send()
+                .await
+                .is_ok_and(|r| r.status().is_success());
+            if !ok {
+                self.unload().await;
+                return Err(Error::msg(
+                    "llama-server non ha accettato la forza degli adattatori LoRA.",
+                ));
+            }
+        }
+        Ok(loaded)
     }
 
     /// Avvia `llama-server` con gli argomenti dati (che devono contenere

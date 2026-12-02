@@ -43,6 +43,30 @@ pub enum HubFileKind {
     Model,
     /// Componente visivo (`mmproj`): fa leggere le immagini al modello accanto.
     Vision,
+    /// Testa di previsione di più token (`mtp-….gguf`, ADR 0037): si
+    /// scarica insieme al modello.
+    Mtp,
+    /// Adattatore LoRA: si propone, ma non si sceglie da solo.
+    Lora,
+}
+
+/// Che cosa è un file di Hugging Face, dal solo nome: i metadati si leggono
+/// solo dopo il download, e lì decidono loro (ADR 0037).
+fn kind_from_name(name: &str) -> HubFileKind {
+    let lower = name.to_lowercase();
+    if models::is_mmproj(&lower) {
+        HubFileKind::Vision
+    } else if lower.starts_with("mtp-")
+        || lower.contains("-mtp-")
+        || lower.contains("-mtp.")
+        || lower.contains(".mtp")
+    {
+        HubFileKind::Mtp
+    } else if lower.contains("lora") {
+        HubFileKind::Lora
+    } else {
+        HubFileKind::Model
+    }
 }
 
 /// Un file come lo pubblica il sito.
@@ -166,13 +190,14 @@ fn parse_files(value: &Value) -> Vec<HubFile> {
     let mut files = Vec::new();
     for part in &parts {
         let name = part.path.rsplit('/').next().unwrap_or(&part.path);
-        if models::is_mmproj(name) {
+        let kind = kind_from_name(name);
+        if kind != HubFileKind::Model {
             files.push(HubFile {
                 path: part.path.clone(),
                 size_bytes: part.size_bytes,
                 sha256: part.sha256.clone(),
                 parts: Vec::new(),
-                kind: HubFileKind::Vision,
+                kind,
             });
             continue;
         }
@@ -207,7 +232,8 @@ fn parse_files(value: &Value) -> Vec<HubFile> {
             Some(_) => {}
         }
     }
-    files.sort_by_key(|f| (f.kind == HubFileKind::Vision, f.size_bytes));
+    // Prima i modelli, poi i file di supporto; ognuno dal più piccolo.
+    files.sort_by_key(|f| (f.kind != HubFileKind::Model, f.size_bytes));
     files
 }
 
@@ -461,6 +487,23 @@ mod tests {
         assert_eq!(files[3].kind, HubFileKind::Vision);
         assert!(files[3].unverified());
         assert!(!files[2].unverified());
+    }
+
+    #[test]
+    fn riconosce_teste_mtp_e_lora_dal_nome() {
+        assert_eq!(kind_from_name("mtp-gemma-4-12B-it.gguf"), HubFileKind::Mtp);
+        assert_eq!(
+            kind_from_name("Gemma-4-12B.mtp-BF16.gguf"),
+            HubFileKind::Mtp
+        );
+        assert_eq!(
+            kind_from_name("Firefly-v5.mmproj-Q8_0.gguf"),
+            HubFileKind::Vision
+        );
+        assert_eq!(kind_from_name("stile-lora-f16.gguf"), HubFileKind::Lora);
+        assert_eq!(kind_from_name("Gemma4-12B-Q4_K_M.gguf"), HubFileKind::Model);
+        // "mtp" dentro una parola non conta.
+        assert_eq!(kind_from_name("emptpy-7b-Q4_K_M.gguf"), HubFileKind::Model);
     }
 
     #[test]

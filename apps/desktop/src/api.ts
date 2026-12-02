@@ -31,6 +31,22 @@ export type LoadParams = {
   thinking: boolean;
   /** Permette un contesto oltre il nativo, fino al doppio, con YaRN (ADR 0030). */
   extendContext?: boolean;
+  /** Usa la testa di previsione di più token, se il modello ne ha una (ADR 0037). */
+  mtp?: boolean;
+  /** Modello bozza per la decodifica speculativa; null = nessuno. */
+  draftModel?: string | null;
+  /** Adattatori LoRA accesi, con la loro forza. */
+  loras?: LoraChoice[];
+};
+
+export type LoraChoice = { path: string; scale: number };
+
+/** Un file che accompagna un modello senza esserlo (ADR 0037). */
+export type SupportFile = {
+  path: string;
+  fileName: string;
+  kind: "vision" | "mtp" | "lora";
+  sizeBytes: number;
 };
 
 export type SamplingParams = {
@@ -64,6 +80,13 @@ export type ModelInfo = {
   /** Componente visivo nella stessa cartella: il modello può leggere le immagini. */
   mmproj: string | null;
   mmprojBytes: number | null;
+  /** Testa di previsione di più token nella stessa cartella (ADR 0037). */
+  mtp?: string | null;
+  mtpBytes?: number | null;
+  /** Adattatori LoRA della stessa architettura nella stessa cartella. */
+  loras?: SupportFile[];
+  /** Modelli che possono fargli da bozza: stesso vocabolario, più piccoli. */
+  draftCandidates?: string[];
   /** In quanti file è diviso il modello (1 = un file solo). */
   parts: number;
   /**
@@ -150,7 +173,12 @@ export type LocalModelStatus = LoadedModel & {
 export type Conversation = { id: number; title: string; createdAt: string; updatedAt: string };
 
 /** Ciò che una conversazione ricorda oltre ai messaggi. */
-export type ConversationSetup = { model: ModelRef | null; systemPrompt: string };
+export type ConversationSetup = {
+  model: ModelRef | null;
+  systemPrompt: string;
+  /** Parametri solo per questa conversazione; `null` = quelli del modello. */
+  sampling: SamplingParams | null;
+};
 
 export type Message = {
   id: number;
@@ -434,8 +462,11 @@ export type HubPart = { path: string; sizeBytes: number; sha256: string | null }
 export type HubFile = HubPart & {
   /** Le parti di un modello diviso (vuoto per un file solo). */
   parts: HubPart[];
-  /** `vision`: componente visivo (mmproj) che fa leggere le immagini al modello. */
-  kind: "model" | "vision";
+  /**
+   * `vision`: componente visivo (mmproj) che fa leggere le immagini al modello;
+   * `mtp`: testa di previsione di più token; `lora`: adattatore (ADR 0037).
+   */
+  kind: "model" | "vision" | "mtp" | "lora";
 };
 
 export type DownloadState = {
@@ -580,6 +611,20 @@ export type EngineStatus = {
   recommended: EngineVariant;
   downloadBytes: number;
   variants: { variant: EngineVariant; downloadBytes: number }[];
+};
+
+/** Una build di llama.cpp più recente su GitHub (ADR 0038). */
+export type EngineUpdate = {
+  /** Variante in uso; null se llama.cpp non è installato. */
+  variant: EngineVariant | null;
+  /** Build più recente installata di quella variante. */
+  current: string | null;
+  /** Ultima versione stabile (`v1.1.0`) e la sua build (`b12774`). */
+  version: string;
+  latest: string;
+  publishedAt: string | null;
+  available: boolean;
+  downloadBytes: number;
 };
 
 export type InstallProgress = {
@@ -781,6 +826,58 @@ export type VoiceEvent =
   | { type: "speaking"; key: string | null }
   | { type: "speakError"; message: string };
 
+// ── Sintesi vocale in file (ADR 0039) ──
+
+export type AudioFormat = "mp3" | "wav";
+
+/** Una voce con cui creare un file: di Windows o Piper scaricata. */
+export type SpeechVoice = {
+  engine: VoiceEngine;
+  id: string;
+  name: string;
+  /** `it`, `en`… */
+  language: string;
+  license: string | null;
+  licenseUrl: string | null;
+  /** La licenza permette l'uso commerciale; `null` per le voci di Windows. */
+  commercial: boolean | null;
+};
+
+export type SpeechFileRequest = {
+  text: string;
+  destination: string;
+  format: AudioFormat;
+  /** `null` = la voce delle impostazioni per la lingua del testo. */
+  voice: VoiceRef | null;
+  /** `it`, `en`, o `null` = dedotta dal testo. */
+  language: string | null;
+  rate: number;
+};
+
+export type SpeechJob = {
+  id: number;
+  destination: string;
+  fileName: string;
+  format: AudioFormat;
+  phase: "queued" | "running" | "done" | "failed" | "cancelled";
+  /** Frasi dette e frasi in tutto. */
+  done: number;
+  total: number;
+  audioSecs: number;
+  elapsedSecs: number;
+  voiceName: string;
+  language: string;
+  /** Da dove arriva: la pagina, lo strumento di un modello o l'API locale. */
+  source: "page" | "tool" | "api";
+  sizeBytes: number | null;
+  error: string | null;
+};
+
+/** Il testo più lungo che si accetta (come nel nucleo). */
+export const SPEECH_MAX_CHARS = 200_000;
+/** La chiave della lettura di prova della pagina (come nel nucleo). */
+export const SPEECH_PREVIEW_KEY = "sintesi-anteprima";
+
 /** L'errore del microfono negato da Windows: l'interfaccia offre le impostazioni di privacy. */
 export const MIC_DENIED_PREFIX = "Windows non lascia usare il microfono";
 
@@ -817,6 +914,14 @@ export const api = {
   stopReading: () => invoke<void>("stop_reading"),
   previewVoice: (voice: VoiceRef, sample: string) => invoke<void>("preview_voice", { voice, sample }),
   openMicrophonePrivacy: () => invoke<void>("open_microphone_privacy"),
+  speechVoices: () => invoke<SpeechVoice[]>("speech_voices"),
+  speechJobs: () => invoke<SpeechJob[]>("speech_jobs"),
+  startSpeechFile: (request: SpeechFileRequest) => invoke<number>("start_speech_file", { request }),
+  previewSpeechFile: (request: SpeechFileRequest) => invoke<void>("preview_speech_file", { request }),
+  cancelSpeechJob: (id: number) => invoke<void>("cancel_speech_job", { id }),
+  dismissSpeechJob: (id: number) => invoke<void>("dismiss_speech_job", { id }),
+  readSpeechText: (path: string) => invoke<string>("read_speech_text", { path }),
+  revealSpeechFile: (id: number) => invoke<void>("reveal_speech_file", { id }),
   transcriptionActivity: () => invoke<TranscriptionActivity>("transcription_activity"),
   setTranscriptionSettings: (settings: TranscriptionSettings) =>
     invoke<void>("set_transcription_settings", { settings }),
@@ -841,10 +946,17 @@ export const api = {
     channel.onmessage = onProgress;
     return invoke<void>("install_engine", { variant, onProgress: channel });
   },
+  checkEngineUpdate: (force: boolean) => invoke<EngineUpdate>("check_engine_update", { force }),
+  installEngineUpdate: (onProgress: (progress: InstallProgress) => void) => {
+    const channel = new Channel<InstallProgress>();
+    channel.onmessage = onProgress;
+    return invoke<string>("install_engine_update", { onProgress: channel });
+  },
 
   modelFolders: () => invoke<string[]>("model_folders"),
   setModelFolders: (folders: string[]) => invoke<void>("set_model_folders", { folders }),
   listModels: () => invoke<ModelInfo[]>("list_models"),
+  orphanSupportFiles: () => invoke<SupportFile[]>("orphan_support_files"),
   getPreset: (modelPath: string) => invoke<Preset>("get_preset", { modelPath }),
   savePreset: (modelPath: string, preset: Preset) =>
     invoke<void>("save_preset", { modelPath, preset }),
@@ -935,6 +1047,9 @@ export const api = {
     invoke<void>("set_conversation_model", { conversationId, model }),
   setConversationSystemPrompt: (conversationId: number, prompt: string) =>
     invoke<void>("set_conversation_system_prompt", { conversationId, prompt }),
+  /** Parametri solo per questa conversazione; `null` torna a quelli del modello. */
+  setConversationSampling: (conversationId: number, sampling: SamplingParams | null) =>
+    invoke<void>("set_conversation_sampling", { conversationId, sampling }),
   setConversationTools: (conversationId: number, settings: ToolSettings) =>
     invoke<void>("set_conversation_tools", { conversationId, settings }),
 

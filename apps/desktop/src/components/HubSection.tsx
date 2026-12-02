@@ -103,6 +103,13 @@ export function HubSection({ folders, status, onDownloaded }: Props) {
   const start = async (repo: string, file: HubFile) => {
     setError(null);
     await api.startModelDownload(repo, file, destination).catch((e) => setError(String(e)));
+    // Con un modello si scarica anche la testa MTP dello stesso repository,
+    // che lo fa rispondere più in fretta (ADR 0037).
+    if (file.kind === "model") {
+      for (const mtp of files?.filter((f) => f.kind === "mtp") ?? []) {
+        if (!running(repo, mtp)) await api.startModelDownload(repo, mtp, destination).catch(() => {});
+      }
+    }
     poll();
   };
 
@@ -177,11 +184,20 @@ export function HubSection({ folders, status, onDownloaded }: Props) {
                       )}
                     </p>
                   )}
+                  {files?.some((f) => f.kind === "mtp") && (
+                    <p className="dim note">
+                      {t(
+                        "C'è una testa di previsione di più token (MTP): si scarica da sola insieme al modello e lo fa rispondere più in fretta.",
+                      )}
+                    </p>
+                  )}
                   {files?.map((file) => (
                     <div key={file.path} className="hub-file">
                       <div>
                         <span className="mono">{file.path}</span>
                         {file.kind === "vision" && <span className="badge">{t("Componente visivo")}</span>}
+                        {file.kind === "mtp" && <span className="badge">{t("Previsione di più token")}</span>}
+                        {file.kind === "lora" && <span className="badge">{t("Adattatore LoRA")}</span>}
                         <div className="dim">
                           {size(file.sizeBytes)}
                           {file.parts.length > 1 && ` · ${t("diviso in {n} file", { n: file.parts.length })}`}

@@ -59,6 +59,7 @@ Come in LM Studio: ogni modello ha un pannello di parametri facile da modificare
 | CH-9 | Esportazione della conversazione in Markdown | S |
 | CH-10 | Trascrizione in locale di file audio (m4a, mp3 e altri), come allegato in chat o salvata in un file (ADR 0031) | F |
 | CH-11 | Voce in chat: parlare con il microfono (premi e parla) e sentire le risposte lette ad alta voce, tutto in locale (ADR 0032); la dettatura funziona anche mentre si trascrive un file (ADR 0035) | F |
+| CH-12 | Sintesi vocale in file: un testo (incollato, da un file `.txt`/`.md`, da un modello con `create_audio` o dall'API locale) letto con le voci dell'app e salvato in MP3 o WAV, in locale (ADR 0039) | F |
 
 ## 5. Modalità agenti
 
@@ -132,7 +133,7 @@ Un personaggio che vive sul desktop e usa i modelli dell'app (ADR 0033).
 
 - Addestramento o fine-tuning di modelli.
 - Formati diversi da GGUF (safetensors, ONNX, MLX…).
-- Generazione di immagini, audio e video, salvo la lettura ad alta voce delle risposte
+- Generazione di immagini, audio e video, salvo la lettura ad alta voce delle risposte e i file creati con la sintesi vocale
   (ADR 0032).
 - Account, sincronizzazione cloud, uso da più utenti.
 - App per telefono.

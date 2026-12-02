@@ -1263,6 +1263,15 @@ textarea {
   visibility: visible;
 }
 
+/* Nelle schede dei lavori (Trascrizione, Sintesi vocale) la × si vede sempre. */
+.estimate .conversation-delete {
+  visibility: visible;
+}
+
+.speech-actions {
+  margin-top: 12px;
+}
+
 .conversation-delete:hover {
   background: color-mix(in srgb, var(--md-error) 12%, transparent);
   color: var(--md-error);

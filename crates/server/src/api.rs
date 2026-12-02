@@ -35,6 +35,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route("/api/shutdown", post(shutdown))
         .route("/api/status", get(status))
         .route("/api/models", get(models))
+        .route("/api/voices", get(voices))
         .route("/api/local/load", post(load_model))
         .route("/api/local/unload", post(unload_model))
         .route("/api/local/primary", post(set_primary_model))
@@ -122,6 +123,13 @@ async fn shutdown(State(state): State<ApiState>) -> ApiResult<StatusCode> {
 
 async fn status(State(state): State<ApiState>) -> Json<RuntimeStatus> {
     Json(state.core.status().await)
+}
+
+/// Le voci per `POST /v1/audio/speech` (ADR 0039).
+async fn voices(State(state): State<ApiState>) -> ApiResult<Json<Vec<app_core::SpeechVoice>>> {
+    Ok(Json(
+        blocking(&state.core, |core| Ok(core.speech_voices())).await?,
+    ))
 }
 
 // ── Modelli ─────────────────────────────────────────────────────────────
@@ -389,7 +397,8 @@ async fn send_message(
         Ok((core.preset_for(&model)?, core.conversation_setup(id)?))
     })
     .await?;
-    let sampling = body.sampling.unwrap_or(preset.sampling);
+    // I parametri propri della conversazione, se li ha, prima di quelli del modello.
+    let sampling = body.sampling.or(setup.sampling).unwrap_or(preset.sampling);
     // Il prompt di sistema è della conversazione, come nell'app.
     let system_prompt = body.system_prompt.unwrap_or(setup.system_prompt);
 

@@ -73,6 +73,96 @@ impl Core {
         self.set_engine_variant(variant)
     }
 
+    /// La variante in uso e la sua build più recente installata.
+    fn active_variant_build(&self) -> Option<(Variant, Option<String>)> {
+        let variant = self.engine().ok().and_then(|e| e.variant)?;
+        let current = local::runtime::installed_engines(&self.data_dir)
+            .into_iter()
+            .filter(|e| e.variant == Some(variant))
+            .filter_map(|e| local::update::build_number(&e.dir_name))
+            .max()
+            .map(|n| format!("b{n}"));
+        Some((variant, current))
+    }
+
+    /// L'ultima release di llama.cpp: quella letta da meno di 6 ore, a meno
+    /// che `force` non chieda di rileggerla da GitHub.
+    async fn latest_engine_release(&self, force: bool) -> Result<local::update::LatestRelease> {
+        const KEEP: std::time::Duration = std::time::Duration::from_secs(6 * 3600);
+        if !force
+            && let Some((when, release)) = self
+                .engine_release
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_ref()
+            && when.elapsed() < KEEP
+        {
+            return Ok(release.clone());
+        }
+        let release = local::update::fetch_latest(&self.cloud_http).await?;
+        *self
+            .engine_release
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) =
+            Some((std::time::Instant::now(), release.clone()));
+        Ok(release)
+    }
+
+    /// Dice se su GitHub c'è una build di llama.cpp più recente di quella in
+    /// uso (ADR 0038). Con `force` rilegge la release anche se l'ha appena letta.
+    pub async fn check_engine_update(&self, force: bool) -> Result<EngineUpdate> {
+        let release = self.latest_engine_release(force).await?;
+        let active = self.active_variant_build();
+        let files = active
+            .as_ref()
+            .and_then(|(variant, _)| release.files(*variant));
+        let current_number = active
+            .as_ref()
+            .and_then(|(_, current)| current.as_deref())
+            .and_then(local::update::build_number)
+            .unwrap_or(0);
+        Ok(EngineUpdate {
+            available: files.is_some() && release.number() > current_number,
+            download_bytes: files.iter().flatten().map(|f| f.size).sum(),
+            variant: active.as_ref().map(|(variant, _)| *variant),
+            current: active.and_then(|(_, current)| current),
+            version: release.version.clone(),
+            latest: release.build.clone(),
+            published_at: release.published_at.clone(),
+        })
+    }
+
+    /// Installa l'ultima build di llama.cpp della variante in uso, accanto a
+    /// quella di prima, che resta per tornare indietro (ADR 0038).
+    pub async fn install_engine_update(
+        &self,
+        on_progress: impl FnMut(install::Progress),
+    ) -> Result<String> {
+        let update = self.check_engine_update(false).await?;
+        let Some(variant) = update.variant.filter(|_| update.available) else {
+            return Err(Error::msg(
+                "Non c'è una versione più recente di llama.cpp da installare.",
+            ));
+        };
+        let release = self.latest_engine_release(false).await?;
+        let _guard = self
+            .installing
+            .try_lock()
+            .map_err(|_| Error::msg("Un'installazione è già in corso."))?;
+        let bin_dir = local::runtime::bin_dir(&self.data_dir);
+        std::fs::create_dir_all(&bin_dir)?;
+        log::info(format!(
+            "aggiornamento di llama.cpp: {} → {} ({})",
+            update.current.as_deref().unwrap_or("-"),
+            release.build,
+            variant.id()
+        ));
+        local::update::install_release(&self.cloud_http, &bin_dir, &release, variant, on_progress)
+            .await?;
+        self.set_engine_variant(variant)?;
+        Ok(release.build)
+    }
+
     /// Elimina una versione installata di llama.cpp, se nessun modello la usa.
     pub async fn remove_engine(&self, dir_name: &str) -> Result<()> {
         let engine = local::runtime::installed_engines(&self.data_dir)
@@ -221,7 +311,7 @@ impl Core {
     /// andrà accanto ad altri.
     fn load_check(&self, model_path: &str, params: &LoadParams, replace: bool) -> LoadCheck {
         let model = models::inspect(Path::new(model_path));
-        let estimate = local::estimate_memory(&model, params);
+        let estimate = estimate_with_support(&model, params);
         let mut memory = sysmon::snapshot();
         let key = local::pool::key(model_path);
         let loaded = self.loaded_models();
@@ -264,7 +354,7 @@ impl Core {
         replace: bool,
     ) -> Result<LoadCheck> {
         let model = models::inspect(Path::new(model_path));
-        let estimate = local::estimate_memory(&model, params);
+        let estimate = estimate_with_support(&model, params);
         let key = local::pool::key(model_path);
         let others: Vec<(u32, bool)> = self
             .loaded_models()
@@ -358,7 +448,16 @@ impl Core {
             )));
         }
         let engine = self.engine()?;
-        let mmproj = model.mmproj.as_deref().filter(|_| params.vision);
+        // I file di supporto (ADR 0037): si controllano prima di scaricare
+        // gli altri modelli, così un errore non lascia l'utente senza niente.
+        let draft = chosen_draft(&model, params)?;
+        let loras = chosen_loras(&model, params)?;
+        let support = local::Support {
+            mmproj: model.mmproj.as_deref().filter(|_| params.vision),
+            mtp: model.mtp.as_deref().filter(|_| params.mtp),
+            draft: draft.as_ref().map(|d| d.path.as_str()),
+            loras: &loras,
+        };
 
         let others: Vec<Arc<Engine>> = self
             .engine_list()
@@ -413,7 +512,7 @@ impl Core {
                 model_path,
                 &model,
                 params,
-                mmproj,
+                &support,
                 replace,
                 options.force,
                 !others.is_empty() && !replace,
@@ -446,7 +545,7 @@ impl Core {
         model_path: &str,
         model: &ModelInfo,
         params: &LoadParams,
-        mmproj: Option<&str>,
+        support: &local::Support<'_>,
         replace: bool,
         force: bool,
         alongside: bool,
@@ -491,14 +590,17 @@ impl Core {
             .map(|f| format!(" con YaRN ×{f:.2}"))
             .unwrap_or_default();
         log::info(format!(
-            "caricamento di {} con {} ({:?}, contesto {}{yarn}, cache {:?}, layer GPU {:?}, immagini {}, ragionamento {}{})",
+            "caricamento di {} con {} ({:?}, contesto {}{yarn}, cache {:?}, layer GPU {:?}, immagini {}, MTP {}, bozza {}, LoRA {}, ragionamento {}{})",
             model.name,
             engine.dir_name,
             params.placement,
             params.context_length,
             params.kv_cache_type,
             params.gpu_layers,
-            mmproj.is_some(),
+            support.mmproj.is_some(),
+            support.mtp.is_some(),
+            support.draft.is_some(),
+            support.loras.len(),
             params.thinking,
             if alongside { ", accanto ad altri" } else { "" }
         ));
@@ -508,7 +610,7 @@ impl Core {
                 model_path,
                 &model.name,
                 params,
-                mmproj,
+                support,
                 model.thinking,
                 model.yarn_native_context(),
             )
@@ -770,10 +872,54 @@ impl Core {
             self.stop_embedder_if_idle().await;
             self.stop_whisper_if_idle().await;
             self.clean_transcription_tmp();
+            self.clean_speech_tmp();
             self.unload_dictation_if_idle();
             self.close_idle_chat_mcp();
             self.check_schedules();
         }
+    }
+}
+
+/// Il modello bozza scelto per `model`, controllato: con la testa MTP accesa
+/// non serve; altrimenti deve esistere ed avere lo stesso vocabolario.
+fn chosen_draft(model: &ModelInfo, params: &LoadParams) -> Result<Option<ModelInfo>> {
+    if params.mtp && model.mtp.is_some() {
+        return Ok(None);
+    }
+    let Some(path) = params.draft_model.as_deref() else {
+        return Ok(None);
+    };
+    let draft = models::inspect(Path::new(path));
+    if draft.error.is_some() || !models::draft_compatible(model, &draft) {
+        return Err(Error::msg(
+            "Il modello bozza scelto non va con questo modello: serve un modello più piccolo con lo stesso vocabolario.",
+        ));
+    }
+    Ok(Some(draft))
+}
+
+/// Gli adattatori LoRA scelti, che devono stare ancora accanto al modello.
+fn chosen_loras(model: &ModelInfo, params: &LoadParams) -> Result<Vec<local::LoraChoice>> {
+    if params
+        .loras
+        .iter()
+        .any(|c| !model.loras.iter().any(|l| l.path == c.path))
+    {
+        return Err(Error::msg(
+            "Un adattatore LoRA scelto non c'è più accanto al modello: toglilo nella scheda del modello.",
+        ));
+    }
+    Ok(params.loras.clone())
+}
+
+/// La stima della memoria con tutti i file di supporto scelti, modello
+/// bozza compreso (ADR 0037). Un modello bozza che non va non si conta: il
+/// caricamento lo rifiuterà con il suo errore.
+fn estimate_with_support(model: &ModelInfo, params: &LoadParams) -> local::MemoryEstimate {
+    let estimate = local::estimate_memory(model, params);
+    match chosen_draft(model, params) {
+        Ok(Some(draft)) => local::add_draft(estimate, &draft, params),
+        _ => estimate,
     }
 }
 

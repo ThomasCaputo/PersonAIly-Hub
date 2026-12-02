@@ -4,6 +4,8 @@
 //! [`Core`](crate::Core) sono in `ops/voice.rs`.
 
 pub mod devices;
+pub mod encode;
+pub mod files;
 pub mod sherpa;
 pub mod speech_text;
 pub mod windows_tts;
@@ -605,7 +607,7 @@ fn output_level(queue: &Mutex<VecDeque<f32>>, count: usize) -> f32 {
     (sum / taken as f32).sqrt().min(1.0)
 }
 
-fn say(
+pub(crate) fn say(
     windows: &mut Option<windows_tts::Synth>,
     library: &mut Option<Arc<sherpa::Library>>,
     piper: &mut Option<sherpa::Voice>,

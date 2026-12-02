@@ -20,6 +20,7 @@ import {
   type ModelInfo,
   type ModelRef,
   type Preset,
+  type SamplingParams,
   type ProviderInfo,
   type RuntimeStatus,
   type SendOutcome,
@@ -149,6 +150,9 @@ export function ChatArea({
   // Prompt di sistema della conversazione aperta (vuoto per una nuova).
   const [systemPrompt, setSystemPrompt] = useState("");
   const promptSaveTimer = useRef<number | undefined>(undefined);
+  // Parametri solo per questa conversazione; `null` = quelli del modello (il preset).
+  const [chatSampling, setChatSampling] = useState<SamplingParams | null>(null);
+  const samplingSaveTimer = useRef<number | undefined>(undefined);
   const promptMenu = useRef<PromptMenuHandle>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -385,6 +389,7 @@ export function ChatArea({
   useEffect(() => {
     if (activeId === null) {
       setSystemPrompt("");
+      setChatSampling(null);
       return;
     }
     let current = true;
@@ -393,6 +398,7 @@ export function ChatArea({
       .then((setup) => {
         if (!current) return;
         setSystemPrompt(setup.systemPrompt);
+        setChatSampling(setup.sampling ?? null);
         if (setup.model) onModelChange(setup.model);
       })
       .catch(() => {});
@@ -419,13 +425,38 @@ export function ChatArea({
     }, PROMPT_SAVE_DELAY_MS);
   };
 
-  /** Crea la conversazione e le lascia modello e prompt scelti prima di aprirla. */
+  /** I parametri propri della chat valgono subito; si salvano quando smetti di muoverli. */
+  const changeChatSampling = (sampling: SamplingParams) => {
+    setChatSampling(sampling);
+    window.clearTimeout(samplingSaveTimer.current);
+    if (activeId === null) return;
+    const id = activeId;
+    samplingSaveTimer.current = window.setTimeout(() => {
+      api.setConversationSampling(id, sampling).catch((e) => setError(String(e)));
+    }, PROMPT_SAVE_DELAY_MS);
+  };
+
+  /** «Solo per questa chat»: parte dai parametri del modello; spenta, tornano quelli. */
+  const toggleChatSampling = (own: boolean) => {
+    if (!preset) return;
+    const next = own ? { ...preset.sampling, stop: [...preset.sampling.stop] } : null;
+    setChatSampling(next);
+    window.clearTimeout(samplingSaveTimer.current);
+    if (activeId !== null) api.setConversationSampling(activeId, next).catch((e) => setError(String(e)));
+  };
+
+  /** I parametri con cui rispondere: quelli della chat, se li ha, o quelli del modello. */
+  const sampling = chatSampling ?? preset?.sampling ?? null;
+
+  /** Crea la conversazione e le lascia modello, prompt e parametri scelti prima di aprirla. */
   const createConversation = async () => {
     const id = (await api.createConversation()).id;
     window.clearTimeout(promptSaveTimer.current);
+    window.clearTimeout(samplingSaveTimer.current);
     await Promise.all([
       api.setConversationModel(id, activeModel),
       api.setConversationSystemPrompt(id, systemPrompt),
+      ...(chatSampling ? [api.setConversationSampling(id, chatSampling)] : []),
     ]);
     return id;
   };
@@ -517,7 +548,11 @@ export function ChatArea({
       // Il nucleo copia il prompt salvato: quello appena scritto non deve
       // aspettare il salvataggio ritardato.
       window.clearTimeout(promptSaveTimer.current);
-      await api.setConversationSystemPrompt(activeId, systemPrompt);
+      window.clearTimeout(samplingSaveTimer.current);
+      await Promise.all([
+        api.setConversationSystemPrompt(activeId, systemPrompt),
+        api.setConversationSampling(activeId, chatSampling),
+      ]);
       let id: number;
       if (upTo === null) {
         // Dal primo messaggio non c'è niente da copiare: una chat vuota che
@@ -528,6 +563,7 @@ export function ChatArea({
           await Promise.all([
             api.setConversationModel(id, activeModel),
             api.setConversationSystemPrompt(id, systemPrompt),
+            api.setConversationSampling(id, chatSampling),
             api.setConversationTools(id, tools),
             api.renameConversation(id, title),
           ]);
@@ -632,7 +668,7 @@ export function ChatArea({
     await reply(
       id,
       text,
-      (onEvent) => api.sendMessage(id, text, files, preset.sampling, systemPrompt, activeModel, onEvent),
+      (onEvent) => api.sendMessage(id, text, files, sampling ?? preset.sampling, systemPrompt, activeModel, onEvent),
       readAloud,
     );
     // Il nucleo ha già letto le trascrizioni all'inizio dell'invio.
@@ -650,7 +686,7 @@ export function ChatArea({
     // Ciò che segue sparisce subito: l'archivio lo cancella con la nuova risposta.
     setMessages((current) => current.filter((m) => m.id < message.id));
     await reply(id, text ?? message.content, (onEvent) =>
-      api.resendMessage(id, message.id, text, preset.sampling, systemPrompt, activeModel, onEvent),
+      api.resendMessage(id, message.id, text, sampling ?? preset.sampling, systemPrompt, activeModel, onEvent),
     );
   };
 
@@ -1122,14 +1158,17 @@ export function ChatArea({
       <aside className="params">
         {preset && canSend ? (
           <ParamsPanel
-            // Cambiando modello i campi di testo ripartono dai valori del nuovo preset.
-            key={isCloud ? `${activeModel.providerId}/${activeModel.model}` : (loaded?.modelPath ?? "local")}
-            preset={preset}
+            // Cambiando modello, chat o origine dei parametri i campi di testo
+            // ripartono dai valori giusti.
+            key={`${isCloud ? `${activeModel.providerId}/${activeModel.model}` : (loaded?.modelPath ?? "local")}|${activeId ?? "nuova"}|${chatSampling ? "chat" : "modello"}`}
+            preset={chatSampling ? { ...preset, sampling: chatSampling } : preset}
+            ownSampling={chatSampling !== null}
+            onOwnSamplingChange={toggleChatSampling}
             loaded={isCloud ? null : loaded}
             systemPrompt={systemPrompt}
             onSystemPromptChange={changeSystemPrompt}
             supported={isCloud ? (provider?.supportedParams ?? []) : null}
-            onChange={onPresetChange}
+            onChange={(next) => (chatSampling ? changeChatSampling(next.sampling) : onPresetChange(next))}
             onOpenModels={onOpenModels}
           />
         ) : (

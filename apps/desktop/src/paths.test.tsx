@@ -136,6 +136,62 @@ afterEach(async () => {
 // ── Chat ────────────────────────────────────────────────────────────────
 
 describe("chat", () => {
+  it("una chat può avere parametri suoi, diversi da quelli del modello", async () => {
+    const own = { ...SAMPLING, temperature: 1.4 };
+    const presetChanges: unknown[] = [];
+    Object.assign(backend.handlers, {
+      list_conversations: () => [{ id: 1, title: "Prova", createdAt: "", updatedAt: "" }],
+      get_messages: () => [],
+      conversation_tools: () => TOOLS,
+      tool_defaults: () => TOOLS,
+      conversation_setup: () => ({ model: null, systemPrompt: "", sampling: own }),
+      send_message: async () => ({
+        conversation: { id: 1, title: "Prova", createdAt: "", updatedAt: "" },
+        assistantMessage: message(1, "assistant", "ok"),
+        stats: null,
+        cancelled: false,
+        notice: null,
+      }),
+    });
+    await render(
+      <ChatArea
+        status={STATUS as never}
+        providers={[]}
+        activeModel={{ kind: "local" }}
+        onModelChange={() => {}}
+        preset={PRESET as never}
+        onPresetChange={(p) => presetChanges.push(p)}
+        onOpenModels={() => {}}
+        onOpenSettings={() => {}}
+      />,
+    );
+    const ownBox = [...container.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')].find((c) =>
+      c.parentElement?.textContent?.includes("Parametri solo per questa chat"),
+    )!;
+    expect(ownBox.checked).toBe(true);
+    const temperature = container.querySelector<HTMLInputElement>('input[aria-label="Temperatura"]')!;
+    expect(temperature.value).toBe("1.4");
+
+    // Si risponde con i parametri della chat.
+    const box = container.querySelector<HTMLTextAreaElement>('textarea[aria-label="Messaggio"]')!;
+    await type(box, "ciao");
+    await click(button("Invia"));
+    expect(calls("send_message")[0].args.sampling).toMatchObject({ temperature: 1.4 });
+
+    // Cambiarli tocca la chat, non il modello.
+    await type(temperature, "0.3");
+    await settle(800);
+    expect(presetChanges).toEqual([]);
+    expect(calls("set_conversation_sampling").at(-1)!.args).toMatchObject({ conversationId: 1, sampling: { temperature: 0.3 } });
+
+    // Spenta la casella, tornano quelli del modello.
+    await click(ownBox);
+    expect(calls("set_conversation_sampling").at(-1)!.args).toEqual({ conversationId: 1, sampling: null });
+    await type(box, "di nuovo");
+    await click(button("Invia"));
+    expect(calls("send_message").at(-1)!.args.sampling).toMatchObject({ temperature: 0.7 });
+  }, 30_000);
+
   it("invia un messaggio, mostra la risposta in arrivo e chiede il permesso per uno strumento", async () => {
     const saved: ReturnType<typeof message>[] = [];
     let approve: (approval: string) => void = () => {};
@@ -399,8 +455,15 @@ describe("modelli locali", () => {
           blockCount: 28,
           parts: 1,
           mmproj: null,
+          mtp: "C:\\modelli\\mtp-prova.gguf",
+          mtpBytes: 2 ** 28,
+          loras: [],
+          draftCandidates: [],
           error: null,
         },
+      ],
+      orphan_support_files: () => [
+        { path: "C:\\modelli\\altro\\mmproj-altro.gguf", fileName: "mmproj-altro.gguf", kind: "vision", sizeBytes: 2 ** 29 },
       ],
       get_preset: () => PRESET,
       check_load: () => ({
@@ -426,6 +489,13 @@ describe("modelli locali", () => {
     await click(card);
     expect(card.getAttribute("aria-expanded")).toBe("true");
     expect(calls("check_load").length).toBeGreaterThan(0);
+    // I file di supporto (ADR 0037): la testa MTP è accesa di base, e quelli
+    // senza modello si elencano in fondo.
+    const mtp = [...container.querySelectorAll<HTMLLabelElement>("label.check")].find((l) =>
+      l.textContent?.includes("Previsione di più token (MTP)"),
+    )!;
+    expect(mtp.querySelector("input")!.checked).toBe(true);
+    expect(container.textContent).toContain("File di supporto senza modello (1)");
 
     await click(button("Carica"));
     expect(loaded).toBe(true);

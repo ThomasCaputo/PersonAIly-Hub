@@ -22,6 +22,10 @@ export type VrmCharacterProps = {
   /** La larghezza in cui si disegna il modello: diversa da `width` quando
    * altezza e larghezza sono state cambiate in modo diverso (la tela si allunga). */
   renderWidth: number;
+  /** Quanto veloce cammina, in pixel CSS della finestra al secondo (0 = fermo). */
+  walkSpeed: number;
+  /** Il punto da indicare, in pixel CSS della finestra (anche fuori). */
+  point: [number, number] | null;
   /** Il rettangolo del personaggio nella finestra, per i clic. */
   onArea: (area: HitArea | null) => void;
   onError: (error: string) => void;
@@ -37,6 +41,8 @@ export default function VrmCharacter({
   width,
   height,
   renderWidth,
+  walkSpeed,
+  point,
   onArea,
   onError,
   pointer,
@@ -52,8 +58,7 @@ export default function VrmCharacter({
   const sleepingRef = useRef(sleeping);
   sleepingRef.current = sleeping;
   const latest = useRef({ renderWidth, height, state, direction, emotions: avatar.emotions });
-  latest.current = { renderWidth, height, state, direction, emotions: avatar.emotions };
-  /** Quanto la tela è allungata in orizzontale rispetto al disegno. */
+  latest.current = { renderWidth, height, state, direction, emotions: avatar.emotions };  /** Quanto la tela è allungata in orizzontale rispetto al disegno. */
   const stretch = useRef(1);
   stretch.current = renderWidth > 0 ? width / renderWidth : 1;
 
@@ -110,8 +115,13 @@ export default function VrmCharacter({
   }, [renderWidth, height]);
 
   useEffect(() => {
-    stageRef.current?.set({ state, direction, emotions: avatar.emotions });
-  }, [state, direction, avatar.emotions]);
+    const k = stretch.current;
+    // Il punto da indicare, dalla finestra alla tela (che può essere allungata).
+    const box = canvasRef.current?.getBoundingClientRect();
+    const target: [number, number] | null =
+      point && box ? [(point[0] - box.left) / k, point[1] - box.top] : null;
+    stageRef.current?.set({ state, direction, emotions: avatar.emotions, walkSpeed: walkSpeed / k, point: target });
+  }, [state, direction, avatar.emotions, walkSpeed, point]);
 
   // La bocca, la finestra che si sposta e il mouse.
   useEffect(() => {

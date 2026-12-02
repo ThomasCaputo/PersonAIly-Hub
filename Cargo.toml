@@ -21,3 +21,12 @@ opt-level = 3
 # di un PDF rovinato) deve diventare un errore, non chiudere l'app.
 panic = "unwind"
 strip = true
+
+# Compilazioni di prova (cargo test, npm run dev) più leggere su disco: le
+# informazioni di debug complete erano la parte più pesante di `target`.
+# Restano i numeri di riga negli errori; la versione distribuita non cambia.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false

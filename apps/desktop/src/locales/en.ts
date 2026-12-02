@@ -566,6 +566,15 @@ export const EN: Record<string, string> = {
   "consigliata per questo PC": "recommended for this PC",
   "installata": "installed",
   "Reinstalla": "Reinstall",
+  "È disponibile llama.cpp {latest} (in uso: {current}), pubblicata il {date}.":
+    "llama.cpp {latest} is available (in use: {current}), released on {date}.",
+  "È una versione più recente di quella provata con l'app: si installa accanto a quella di adesso, che resta. Se un modello non si carica più, elimina la build nuova per tornare indietro.":
+    "It is a newer version than the one tested with the app: it is installed next to the current one, which stays. If a model no longer loads, delete the new build to go back.",
+  "Aggiorna ({size})": "Update ({size})",
+  "Controllo in corso…": "Checking…",
+  "Controlla aggiornamenti": "Check for updates",
+  "llama.cpp è aggiornato (ultima versione stabile: {latest}).": "llama.cpp is up to date (latest stable version: {latest}).",
+  "Controllo degli aggiornamenti di llama.cpp non riuscito: {error}": "Could not check for llama.cpp updates: {error}",
   "Scarica il modello dalla memoria": "Unload the model from memory",
   "Mai da solo": "Never automatically",
   "Dopo {n} minuti senza richieste": "After {n} minutes without requests",
@@ -574,6 +583,28 @@ export const EN: Record<string, string> = {
   "diviso in {n} file": "split into {n} files",
   "legge le immagini": "reads images",
   "Lettura delle immagini": "Image input",
+  "File di supporto senza modello ({n})": "Support files without a model ({n})",
+  "Questi file aiutano un modello (immagini, previsione di più token, LoRA) ma nella loro cartella non c'è un modello con cui vanno. Non si possono usare da soli: se non ti servono, puoi cancellarli.":
+    "These files help a model (images, multi-token prediction, LoRA) but there is no model they go with in their folder. They cannot be used on their own: if you don't need them, you can delete them.",
+  "componente visivo": "vision component",
+  "previsione di più token (MTP)": "multi-token prediction (MTP)",
+  "adattatore LoRA": "LoRA adapter",
+  "MTP": "MTP",
+  "{n} LoRA": "{n} LoRA",
+  "Accelerazione e aggiunte": "Speed-ups and add-ons",
+  "Previsione di più token (MTP)": "Multi-token prediction (MTP)",
+  "Una piccola testa propone i token successivi e il modello li controlla tutti insieme: risponde molto più in fretta (con Gemma 4 12B quasi il doppio), con le stesse risposte. Carica anche {file} ({size} GB in più).":
+    "A small head proposes the next tokens and the model checks them all at once: it answers much faster (almost twice as fast with Gemma 4 12B), with the same answers. Also loads {file} ({size} GB more).",
+  "Modello bozza": "Draft model",
+  "Un modello più piccolo con lo stesso vocabolario scrive una bozza che questo controlla: può rispondere più in fretta, ma tiene in memoria anche il secondo modello.":
+    "A smaller model with the same vocabulary writes a draft that this one checks: it can answer faster, but it keeps the second model in memory too.",
+  "LoRA {name}": "LoRA {name}",
+  "{size} GB": "{size} GB",
+  "Forza": "Strength",
+  "C'è una testa di previsione di più token (MTP): si scarica da sola insieme al modello e lo fa rispondere più in fretta.":
+    "There is a multi-token prediction head (MTP): it is downloaded automatically with the model and makes it answer faster.",
+  "Previsione di più token": "Multi-token prediction",
+  "Adattatore LoRA": "LoRA adapter",
   "Ragionamento (thinking)": "Reasoning (thinking)",
   "Il modello ragiona prima di rispondere e non sa farne a meno: spento, ragiona il meno possibile.":
     "The model reasons before answering and cannot skip it: when off, it reasons as little as possible.",
@@ -1011,6 +1042,46 @@ export const EN: Record<string, string> = {
   "trascrizione interrotta": "transcription stopped",
   "trascrizione non riuscita": "transcription failed",
 
+  // ── Sintesi vocale in file (ADR 0039) ──
+  "Sintesi vocale": "Text to speech",
+  "dalla pagina": "from the page",
+  "chiesto da un modello": "requested by a model",
+  "dall'API locale": "from the local API",
+  "sintesi": "speech",
+  "Scegli il testo da leggere": "Choose the text to read",
+  "Salva il file audio": "Save the audio file",
+  "Legge un testo con le voci dell'app e lo salva in un file MP3 o WAV. Tutto avviene su questo PC: il testo non esce dal computer.":
+    "Reads a text with the app's voices and saves it as an MP3 or WAV file. Everything happens on this PC: the text never leaves the computer.",
+  "Apri un file…": "Open a file…",
+  "Svuota": "Clear",
+  "Testo da leggere": "Text to read",
+  "Incolla o scrivi il testo da leggere. Il Markdown si legge come testo: i blocchi di codice si saltano.":
+    "Paste or type the text to read. Markdown is read as text: code blocks are skipped.",
+  "{n} di {max} caratteri": "{n} of {max} characters",
+  "Il testo è troppo lungo: dividilo in più file.": "The text is too long: split it into several files.",
+  "Voce e formato": "Voice and format",
+  "Lingua del testo": "Language of the text",
+  "Riconosci dal testo": "Detect from the text",
+  "Italiano": "Italian",
+  "Inglese": "English",
+  "Quella scelta in Impostazioni → Voce per la lingua del testo": "The one chosen in Settings → Voice for the language of the text",
+  "Licenza della voce: {license}.": "Voice license: {license}.",
+  "Non permette l'uso commerciale del file creato.": "It does not allow commercial use of the file created.",
+  "Le voci di Windows si usano secondo la licenza di Windows: controllala prima di distribuire il file.":
+    "Windows voices are used under the Windows license: check it before distributing the file.",
+  "Voci più naturali (Piper) si scaricano in Impostazioni → Voce.": "More natural voices (Piper) can be downloaded in Settings → Voice.",
+  "Velocità": "Speed",
+  "Formato": "Format",
+  "MP3 (128 kbps): file piccoli, da ascoltare ovunque": "MP3 (128 kbps): small files, playable anywhere",
+  "WAV: senza perdita di qualità, file circa 5 volte più grandi": "WAV: lossless, files about 5 times larger",
+  "Ascolta l'inizio": "Listen to the beginning",
+  "Crea il file…": "Create the file…",
+  "Frase {done} di {total} · {audio} di audio": "Sentence {done} of {total} · {audio} of audio",
+  "circa {left} alla fine": "about {left} left",
+  "Fatto: {audio} di audio": "Done: {audio} of audio",
+  "Richiesta dell'API": "API request",
+  "Mostra nella cartella": "Show in folder",
+
   // ── Voce in chat (ADR 0032) ──
   "Apri le impostazioni del microfono": "Open the microphone settings",
   "Ferma la lettura": "Stop reading",
@@ -1188,6 +1259,20 @@ export const EN: Record<string, string> = {
   "Fumetto di {name}": "{name}'s speech bubble",
   "Ti ascolto…": "I'm listening…",
   "Altezza e larghezza di {name}": "{name}'s height and width",
+  "Si accorge quando sullo schermo cambia qualcosa e lo commenta, se è interessante":
+    "Notices when something changes on the screen and comments on it, if it's interesting",
+  "Ogni minuto dà un colpo d'occhio: una miniatura in grigi che resta nel PC e serve solo a capire se lo schermo è cambiato. Se è cambiato parecchio guarda davvero (con le stesse regole) e commenta solo se c'è qualcosa di interessante; tra un commento e l'altro passano almeno 12 minuti. Usa il modello che guarda lo schermo, quindi la scheda video lavora un po' di più.":
+    "Every minute it takes a glance: a grey thumbnail that stays on the PC and only serves to tell whether the screen has changed. If it changed a lot it really looks (with the same rules) and comments only if there's something interesting; at least 12 minutes pass between two comments. It uses the model that looks at the screen, so the graphics card works a bit more.",
+  "Parametri solo per questa chat": "Parameters for this chat only",
+  "Temperatura e gli altri valori qui sotto valgono solo per questa conversazione. Spegnila per tornare a quelli del modello.":
+    "Temperature and the other values below apply to this conversation only. Turn it off to go back to the model's ones.",
+  "Ora sono i parametri del modello: valgono per tutte le chat che lo usano senza parametri propri.":
+    "These are the model's parameters: they apply to every chat using it that has no parameters of its own.",
+  "Seduto di lato, ti guarda": "Sitting sideways, watching you",
+  "Seduto a gambe incrociate": "Sitting cross-legged",
+  "Seduto su un fianco": "Sitting on one side",
+  "Abbraccia le ginocchia": "Hugging the knees",
+  Indica: "Pointing",
   Altezza: "Height",
   Larghezza: "Width",
   "Mantieni le proporzioni": "Keep proportions",

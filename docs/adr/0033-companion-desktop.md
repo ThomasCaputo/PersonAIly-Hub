@@ -558,3 +558,44 @@ libere (ADR 0032), Live2D.
     "non disturbare" con un gioco o una videochiamata, la memoria con un modello che usa gli
     strumenti (Gemma 3 non li ha nel template).
 
+### Misure, camminata, sedute e gesti (01-12-2026)
+
+1. **«Modifica altezza»** nel menu del tasto destro: altezza e larghezza per personaggio
+   (`CompanionSettings.sizes`, da 0,5 a 3, moltiplicate per la grandezza), cambiate solo da
+   `Core::set_character_size`; un'anteprima (`companion_try_size`) ridimensiona la finestra
+   senza salvare. Con misure diverse l'immagine si allunga (`object-fit: fill`) e la tela del
+   VRM pure (si disegna con le proporzioni di sempre e il CSS la stira).
+2. **Camminata:** velocità in altezze del personaggio al secondo (immagini come prima, 42 px a
+   grandezza 1; VRM 0,25), con un passo diverso per ogni camminata (0,85–1,15), mezzo secondo
+   per prendere il passo e una pausa per girarsi al bordo. Il VRM fa un ciclo del passo vero
+   (`gait` in `vrmPose.ts`): ginocchio piegato in volo, piede che si alza in punta, bacino che
+   ruota e scende tra un passo e l'altro, busto e braccia al contrario; ampiezza e ritmo
+   (`stride`) seguono la strada fatta, così i piedi non scivolano. I passi entrano ed escono
+   in modo dolce.
+3. **Sedute:** cinque modi (`sit`, `sitWatch` di lato verso il centro dello schermo,
+   `sitCross`, `sitSide`, `sitHug`), estratti quando si siede e di nuovo ogni 100 secondi.
+   Per i personaggi a immagini sono stati facoltativi che ricadono su `sit`; Pino non li
+   disegna.
+4. **Gesti:** `[saluta]`/`[wave]` e `[indica]`/`[point]` (con `:x,y` in percentuale di quello
+   che ha visto), nel prompt di sistema (indicare solo con la vista accesa) e tolti dal
+   fumetto e dalla lettura. Un messaggio che comincia con un saluto fa salutare subito. Il
+   gesto vale anche mentre pensa o parla. Il punto si calcola sulla zona scelta per «Guarda»
+   o sullo schermo intero; il VRM alza il braccio da quella parte (indice teso, altre dita
+   chiuse) e lo guarda. Stato `point` facoltativo per le immagini, che ricade su `talk`.
+5. **Da provare dal vivo:** le pose nuove (sedute e indicare) e la camminata sono calcolate,
+   non ancora viste su più modelli VRM: gli angoli stanno in `vrmPose.ts` per ritoccarli.
+
+### Si accorge dello schermo e sguardo con il mouse fermo (01-12-2026)
+
+1. **«Si accorge quando sullo schermo cambia qualcosa»** (`InitiativeSettings.screen_notice`,
+   spento di base): ogni 60 secondi, se potrebbe parlare e l'utente è al PC, un colpo
+   d'occhio (`screen::glimpse`): lo schermo ridotto a 48×27 grigi, con le stesse regole della
+   cattura (pausa, esclusioni), che resta in memoria e non va a nessun modello. Se la media
+   della differenza dei grigi dall'ultimo guardato supera 14 (su 255), è un'occasione
+   `Noticed`: una cattura vera e un messaggio che chiede di commentare solo se c'è qualcosa di
+   davvero interessante, altrimenti `[silenzio]`. Probabilità 40/70/100% secondo la
+   frequenza, almeno 12 minuti fra due di queste e le solite regole dell'iniziativa.
+2. **Sguardo:** dopo 7 secondi di mouse fermo il VRM non lo segue più: guarda te (45%) o un
+   punto di lato, in alto o in basso, per qualche secondo (`nextGlance`); il mouse che si
+   muove lo riporta subito a seguirlo.
+

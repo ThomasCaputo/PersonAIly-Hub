@@ -33,8 +33,8 @@ use app_core::transcription::{TranscriptionActivity, TranscriptionSettings, Tran
 use app_core::voice::{VoiceRef, VoiceSettings, VoiceStatus};
 use app_core::whisper::WhisperVariant;
 use app_core::{
-    Approval, ConversationSetup, Core, EngineStatus, LoadCheck, ModelRef, Preferences,
-    ProviderInfo, RuntimeStatus, SecuritySettings, SendOutcome, SpendLimits, Spending,
+    Approval, ConversationSetup, Core, EngineStatus, EngineUpdate, LoadCheck, ModelRef,
+    Preferences, ProviderInfo, RuntimeStatus, SecuritySettings, SendOutcome, SpendLimits, Spending,
 };
 use app_server::ApiHandle;
 use serde::Serialize;
@@ -144,6 +144,29 @@ async fn install_engine(
     .map_err(text)
 }
 
+#[tauri::command]
+async fn check_engine_update(core: CoreState<'_>, force: bool) -> CmdResult<EngineUpdate> {
+    core.check_engine_update(force).await.map_err(text)
+}
+
+#[tauri::command]
+async fn install_engine_update(
+    core: CoreState<'_>,
+    on_progress: Channel<Progress>,
+) -> CmdResult<String> {
+    // Come in `install_engine`: un messaggio ogni mezzo punto percentuale.
+    let mut last_sent = 0;
+    core.install_engine_update(|progress| {
+        let step = progress.total_bytes / 200;
+        if progress.phase != Phase::Download || progress.done_bytes >= last_sent + step {
+            last_sent = progress.done_bytes;
+            let _ = on_progress.send(progress);
+        }
+    })
+    .await
+    .map_err(text)
+}
+
 // ── Modelli ─────────────────────────────────────────────────────────────
 
 #[tauri::command(async)]
@@ -159,6 +182,13 @@ fn set_model_folders(core: CoreState<'_>, folders: Vec<String>) -> CmdResult<()>
 #[tauri::command]
 async fn list_models(core: CoreState<'_>) -> CmdResult<Vec<ModelInfo>> {
     blocking(&core, |core| core.list_models()).await
+}
+
+#[tauri::command]
+async fn orphan_support_files(
+    core: CoreState<'_>,
+) -> CmdResult<Vec<app_core::models::SupportFile>> {
+    blocking(&core, |core| core.orphan_support_files()).await
 }
 
 #[tauri::command(async)]
@@ -462,6 +492,16 @@ fn set_conversation_model(
     model: ModelRef,
 ) -> CmdResult<()> {
     core.set_conversation_model(conversation_id, &model)
+        .map_err(text)
+}
+
+#[tauri::command(async)]
+fn set_conversation_sampling(
+    core: CoreState<'_>,
+    conversation_id: i64,
+    sampling: Option<SamplingParams>,
+) -> CmdResult<()> {
+    core.set_conversation_sampling(conversation_id, sampling.as_ref())
         .map_err(text)
 }
 
@@ -1233,6 +1273,52 @@ fn preview_voice(core: CoreState<'_>, voice: VoiceRef, sample: String) -> CmdRes
     core.preview_voice(&voice, &sample).map_err(text)
 }
 
+// ── Sintesi vocale in file (ADR 0039) ───────────────────────────────────
+
+#[tauri::command(async)]
+fn speech_voices(core: CoreState<'_>) -> Vec<app_core::SpeechVoice> {
+    core.speech_voices()
+}
+
+#[tauri::command(async)]
+fn speech_jobs(core: CoreState<'_>) -> Vec<app_core::voice::files::SpeechJobInfo> {
+    core.speech_jobs()
+}
+
+#[tauri::command(async)]
+fn start_speech_file(core: CoreState<'_>, request: app_core::SpeechFileRequest) -> CmdResult<u64> {
+    core.start_speech_file(&request).map_err(text)
+}
+
+#[tauri::command(async)]
+fn preview_speech_file(core: CoreState<'_>, request: app_core::SpeechFileRequest) -> CmdResult<()> {
+    core.preview_speech_file(&request).map_err(text)
+}
+
+#[tauri::command(async)]
+fn cancel_speech_job(core: CoreState<'_>, id: u64) {
+    core.cancel_speech_job(id);
+}
+
+#[tauri::command(async)]
+fn dismiss_speech_job(core: CoreState<'_>, id: u64) {
+    core.dismiss_speech_job(id);
+}
+
+#[tauri::command(async)]
+fn read_speech_text(core: CoreState<'_>, path: String) -> CmdResult<String> {
+    core.read_speech_text(std::path::Path::new(&path))
+        .map_err(text)
+}
+
+/// Mostra in Esplora file il file creato da un lavoro: il percorso lo dà il nucleo.
+#[tauri::command(async)]
+fn reveal_speech_file(app: tauri::AppHandle, core: CoreState<'_>, id: u64) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let file = core.speech_job_file(id).map_err(text)?;
+    app.opener().reveal_item_in_dir(file).map_err(text)
+}
+
 /// Le impostazioni di Windows sul microfono, quando le nega all'app.
 #[tauri::command(async)]
 fn open_microphone_privacy() -> CmdResult<()> {
@@ -1864,9 +1950,12 @@ pub fn run() {
             set_engine_variant,
             remove_engine,
             install_engine,
+            check_engine_update,
+            install_engine_update,
             model_folders,
             set_model_folders,
             list_models,
+            orphan_support_files,
             get_preset,
             save_preset,
             check_load,
@@ -1897,6 +1986,7 @@ pub fn run() {
             conversation_setup,
             set_conversation_model,
             set_conversation_system_prompt,
+            set_conversation_sampling,
             answer_tool_request,
             list_actions,
             action_log_days,
@@ -1986,6 +2076,14 @@ pub fn run() {
             speak,
             stop_reading,
             preview_voice,
+            speech_voices,
+            speech_jobs,
+            start_speech_file,
+            preview_speech_file,
+            cancel_speech_job,
+            dismiss_speech_job,
+            read_speech_text,
+            reveal_speech_file,
             open_microphone_privacy,
             list_downloads,
             cancel_download,

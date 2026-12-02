@@ -103,11 +103,30 @@ impl Core {
     /// riaprendola. Senza modello salvato (conversazione vecchia o appena
     /// creata) decide l'interfaccia.
     pub fn conversation_setup(&self, conversation_id: i64) -> Result<ConversationSetup> {
-        let (model, system_prompt) = self.store().conversation_setup(conversation_id)?;
+        let (model, system_prompt, sampling) = self.store().conversation_setup(conversation_id)?;
         Ok(ConversationSetup {
             model: model.and_then(|json| serde_json::from_str(&json).ok()),
             system_prompt: system_prompt.unwrap_or_default(),
+            sampling: sampling.and_then(|json| serde_json::from_str(&json).ok()),
         })
+    }
+
+    /// Parametri di generazione solo per questa conversazione; `None` torna a
+    /// quelli del modello.
+    pub fn set_conversation_sampling(
+        &self,
+        conversation_id: i64,
+        sampling: Option<&SamplingParams>,
+    ) -> Result<()> {
+        if let Some(s) = sampling {
+            let numbers = [s.temperature, s.top_p, s.min_p, s.repeat_penalty];
+            if numbers.iter().any(|n| !n.is_finite() || *n < 0.0) || s.stop.len() > 16 {
+                return Err(Error::msg("Parametri di generazione non validi."));
+            }
+        }
+        let json = sampling.map(serde_json::to_string).transpose()?;
+        self.store()
+            .set_conversation_sampling(conversation_id, json.as_deref())
     }
 
     pub fn set_conversation_model(&self, conversation_id: i64, model: &ModelRef) -> Result<()> {

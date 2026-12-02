@@ -3,11 +3,12 @@ import {
   api,
   size,
   type EngineStatus,
+  type EngineUpdate,
   type EngineVariant,
   type InstallProgress,
   type Preferences,
 } from "../api";
-import { msg, t, tc, tn } from "../i18n";
+import { locale, msg, t, tc, tn } from "../i18n";
 
 const VARIANT_LABEL: Record<EngineVariant, string> = {
   cuda: msg("per GPU NVIDIA (CUDA)"),
@@ -26,10 +27,14 @@ const IDLE_CHOICES = [0, 5, 15, 30, 60, 120];
 export function EngineSection() {
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [choice, setChoice] = useState<EngineVariant | null>(null);
-  const [installing, setInstalling] = useState<EngineVariant | null>(null);
+  const [installing, setInstalling] = useState<EngineVariant | "update" | null>(null);
   const [progress, setProgress] = useState<InstallProgress | null>(null);
   const [preferences, setPreferences] = useState<Preferences | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Build più recente su GitHub (ADR 0038).
+  const [update, setUpdate] = useState<EngineUpdate | null>(null);
+  const [checking, setChecking] = useState(false);
+  const [updateError, setUpdateError] = useState<string | null>(null);
 
   const refresh = useCallback(() => {
     api
@@ -41,10 +46,30 @@ export function EngineSection() {
       .catch((e) => setError(String(e)));
   }, []);
 
+  const checkUpdate = useCallback(async (force: boolean) => {
+    setChecking(true);
+    setUpdateError(null);
+    try {
+      setUpdate(await api.checkEngineUpdate(force));
+    } catch (e) {
+      setUpdateError(String(e));
+    } finally {
+      setChecking(false);
+    }
+  }, []);
+
   useEffect(() => {
     refresh();
-    api.preferences().then(setPreferences).catch(() => {});
-  }, [refresh]);
+    api
+      .preferences()
+      .then((p) => {
+        setPreferences(p);
+        // Da sola, la richiesta a GitHub parte solo se l'utente non ha spento
+        // il controllo degli aggiornamenti (ADR 0020, 0038).
+        if (p.checkUpdates) void checkUpdate(false);
+      })
+      .catch(() => {});
+  }, [refresh, checkUpdate]);
 
   if (!status) return null;
 
@@ -59,6 +84,23 @@ export function EngineSection() {
     setProgress({ phase: "download", doneBytes: 0, totalBytes: pickedSize });
     try {
       await api.installEngine(variant, setProgress);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setInstalling(null);
+      setProgress(null);
+      refresh();
+    }
+  };
+
+  const installUpdate = async () => {
+    if (!update) return;
+    setError(null);
+    setInstalling("update");
+    setProgress({ phase: "download", doneBytes: 0, totalBytes: update.downloadBytes });
+    try {
+      await api.installEngineUpdate(setProgress);
+      await checkUpdate(false);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -133,6 +175,49 @@ export function EngineSection() {
             );
           })}
           <p className="dim note">{t("La variante scelta vale dal prossimo caricamento di un modello.")}</p>
+        </div>
+      )}
+
+      {status.engines.length > 0 && !progress && (
+        <div className="field">
+          {update?.available && update.variant && (
+            <div className="estimate">
+              <div>
+                {tn("È disponibile llama.cpp {latest} (in uso: {current}), pubblicata il {date}.", {
+                  latest: <strong>{`${update.version} (${update.latest})`}</strong>,
+                  current: update.current ?? "—",
+                  date: update.publishedAt ? new Date(update.publishedAt).toLocaleDateString(locale()) : "—",
+                })}
+              </div>
+              <div className="dim note">
+                {t(
+                  "È una versione più recente di quella provata con l'app: si installa accanto a quella di adesso, che resta. Se un modello non si carica più, elimina la build nuova per tornare indietro.",
+                )}
+              </div>
+              <div className="row">
+                <button className="btn primary" disabled={installing !== null} onClick={installUpdate}>
+                  {t("Aggiorna ({size})", { size: size(update.downloadBytes) })}
+                </button>
+              </div>
+            </div>
+          )}
+          <div className="row">
+            <button className="btn" disabled={checking || installing !== null} onClick={() => checkUpdate(true)}>
+              {checking ? t("Controllo in corso…") : t("Controlla aggiornamenti")}
+            </button>
+            {update && !update.available && !checking && (
+              <span className="dim note">
+                {t("llama.cpp è aggiornato (ultima versione stabile: {latest}).", {
+                  latest: `${update.version} (${update.latest})`,
+                })}
+              </span>
+            )}
+          </div>
+          {updateError && (
+            <span className="dim note" role="status">
+              {t("Controllo degli aggiornamenti di llama.cpp non riuscito: {error}", { error: tc(updateError) })}
+            </span>
+          )}
         </div>
       )}
 

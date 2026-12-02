@@ -1,6 +1,24 @@
 import { describe, expect, it } from "vitest";
 import type { AvatarImages, Ground } from "./api";
-import { bubbleText, groundY, imageFor, mirrored, moodState, onGround, START_MOOD, step, takeEmotion, tick, walkBounds, type Context } from "./behavior";
+import {
+  bubbleText,
+  groundY,
+  imageFor,
+  isGreeting,
+  mirrored,
+  moodState,
+  onGround,
+  pickSeat,
+  SEATS,
+  START_MOOD,
+  step,
+  takeEmotion,
+  takeGesture,
+  tick,
+  walkBounds,
+  withoutOpenTag,
+  type Context,
+} from "./behavior";
 
 const avatar: AvatarImages = {
   id: "neve",
@@ -31,6 +49,11 @@ describe("immagini degli stati", () => {
     expect(imageFor(avatar, "drag")).toBe("fermo");
     expect(imageFor(avatar, "walk")).toBe("fermo");
     expect(imageFor(avatar, "arrabbiato")).toBe("rosso");
+    // I modi di sedersi nuovi ricadono su "sit", indicare su "talk" (poi "idle").
+    expect(imageFor(avatar, "sitWatch")).toBe("seduto");
+    expect(imageFor(avatar, "sitHug")).toBe("seduto");
+    expect(imageFor(avatar, "point")).toBe("fermo");
+    expect(imageFor({ ...avatar, states: { ...avatar.states, talk: "parla" } }, "point")).toBe("parla");
   });
 
   it("si specchiano quando cammina dalla parte opposta a dove guardano", () => {
@@ -72,6 +95,26 @@ describe("la vita del companion", () => {
     expect(moodState({ ...mood, calm: 240 })).toBe("bored");
   });
 
+  it("si siede in modi diversi e ogni tanto si risistema", () => {
+    expect(pickSeat(0)).toBe("sitWatch");
+    expect(pickSeat(0.99)).toBe("sit");
+    const seen = new Set<string>();
+    for (let r = 0; r < 1; r += 0.01) seen.add(pickSeat(r));
+    expect([...seen].sort()).toEqual([...SEATS].sort());
+    // A 90 secondi calmi si siede nel modo estratto, e dopo un po' cambia.
+    let mood = { ...START_MOOD, calm: 89 };
+    mood = tick(mood, { ...ctx, walk: false }, () => 0).mood;
+    expect(moodState(mood)).toBe("sitWatch");
+    mood = { ...mood, calm: 189 };
+    mood = tick(mood, { ...ctx, walk: false }, () => 0.6).mood;
+    expect(moodState(mood)).toBe("sitCross");
+  });
+
+  it("ogni camminata ha un passo un po' diverso", () => {
+    const slow = tick(START_MOOD, ctx, () => 0).mood;
+    expect(slow.pace).toBeCloseTo(0.85);
+  });
+
   it("cammina solo a terra e con il cammino acceso", () => {
     const always = () => 0;
     expect(tick(START_MOOD, ctx, always).mood.walking).toBeGreaterThan(0);
@@ -102,6 +145,36 @@ describe("le risposte nel fumetto", () => {
     expect(takeEmotion("Uff [arrabbiato]", ["arrabbiato"])).toEqual({ text: "Uff ", emotion: "arrabbiato" });
     // Le parentesi che non sono emozioni restano.
     expect(takeEmotion("vedi [1] e [nota]", [])).toEqual({ text: "vedi [1] e [nota]", emotion: null });
+  });
+
+  it("tolgono i segni dei gesti: salutare e indicare, con o senza il punto", () => {
+    expect(takeGesture("[saluta] Ciao!")).toEqual({ text: "Ciao!", gesture: { kind: "wave" } });
+    expect(takeGesture("[Wave] hi")).toEqual({ text: "hi", gesture: { kind: "wave" } });
+    expect(takeGesture("[indica:30,60] Lì c'è l'errore")).toEqual({
+      text: "Lì c'è l'errore",
+      gesture: { kind: "point", at: [30, 60] },
+    });
+    expect(takeGesture("[point: 12.5 ; 140%] here").gesture).toEqual({ kind: "point", at: [12.5, 100] });
+    expect(takeGesture("[indica] guarda").gesture).toEqual({ kind: "point", at: null });
+    // Con emozione e gesto insieme si tolgono tutti e due.
+    const both = takeGesture("[felice] [saluta] Ciao");
+    expect(takeEmotion(both.text, []).text).toBe("Ciao");
+    expect(takeGesture("vedi [1] e [nota]")).toEqual({ text: "vedi [1] e [nota]", gesture: null });
+  });
+
+  it("mentre arrivano, i segni non ancora chiusi non si vedono", () => {
+    expect(withoutOpenTag("[indica:3")).toBe("");
+    expect(withoutOpenTag("Ciao [fel")).toBe("Ciao ");
+    expect(withoutOpenTag("Ciao [felice] a")).toBe("Ciao [felice] a");
+  });
+
+  it("riconoscono un saluto all'inizio del messaggio", () => {
+    for (const yes of ["Ciao!", "ciaooo Pino", "Buongiorno", "buona sera a te", "Hey there", "hi", "Bentornata!", "Good morning :)", "ehilà"]) {
+      expect(isGreeting(yes), yes).toBe(true);
+    }
+    for (const no of ["", "Mi aiuti con questo?", "hint: guarda qui", "yoga stasera?", "chi sei?", "dimmi ciao"]) {
+      expect(isGreeting(no), no).toBe(false);
+    }
   });
 
   it("diventano testo semplice", () => {

@@ -15,11 +15,17 @@ import {
   approach,
   BONES,
   headTurn,
+  IDLE_GAZE_AFTER,
   mouthOpening,
+  nextGlance,
+  type Glance,
   MOUTH_EXPRESSIONS,
   pickVowel,
   poseFor,
   emotionExpression,
+  gait,
+  pointingArm,
+  stride as strideFor,
   type BoneName,
   type Pose,
   type Vec3,
@@ -33,6 +39,10 @@ export type StageInput = {
   direction: number;
   /** Emozione → espressione scelta nel pacchetto. */
   emotions: Record<string, string>;
+  /** Quanto veloce si sposta mentre cammina, in pixel CSS della tela al secondo. */
+  walkSpeed?: number;
+  /** Il punto da indicare, in pixel CSS rispetto alla tela (anche fuori). */
+  point?: [number, number] | null;
 };
 
 const FPS = 30;
@@ -65,8 +75,16 @@ export class VrmStage {
   private lookTarget = new THREE.Object3D();
   private input: StageInput = { state: "idle", direction: 1, emotions: {} };
   private cursor: [number, number] | null = null;
+  /** Quando il mouse si è mosso l'ultima volta (secondi dell'animazione). */
+  private cursorMovedAt = 0;
+  /** Lo sguardo di adesso con il mouse fermo, e fino a quando. */
+  private glance: (Glance & { until: number }) | null = null;
   private time = 0;
   private walkPhase = 0;
+  /** Quanto cammina (0–1): i passi entrano ed escono dolcemente. */
+  private walkWeight = 0;
+  private walkStride = 0.22;
+  private restHipsX = 0;
   private blink = { next: 2, closing: -1 };
   private mouth = { level: 0, at: 0, open: 0, vowel: "aa", vowelAt: 0 };
   private window: { origin: [number, number]; last: [number, number] } | null = null;
@@ -131,6 +149,7 @@ export class VrmStage {
     const hips = this.bones.get("hips");
     if (hips) {
       this.restHipsY = hips.position.y;
+      this.restHipsX = hips.position.x;
       this.hipsHeight = Math.max(0.1, hips.getWorldPosition(new THREE.Vector3()).y - this.floor);
     }
     this.frameCamera();
@@ -151,6 +170,12 @@ export class VrmStage {
 
   /** Dove sta il mouse, in pixel CSS rispetto alla tela (`null`: non si sa). */
   setCursor(cursor: [number, number] | null) {
+    const before = this.cursor;
+    const moved = !before || !cursor || Math.abs(before[0] - cursor[0]) + Math.abs(before[1] - cursor[1]) > 3;
+    if (moved) {
+      this.cursorMovedAt = this.time;
+      this.glance = null;
+    }
     this.cursor = cursor;
   }
 
@@ -230,6 +255,9 @@ export class VrmStage {
     this.time += dt;
     const { state, direction, emotions } = this.input;
     const pose = poseFor(state, direction, (e) => emotionExpression(e, emotions, this.has));
+    if (pose.pointing && this.input.point) {
+      pose.bones = { ...pose.bones, ...pointingArm(pose.pointing, this.pointElevation(pose.pointing, this.input.point)) };
+    }
 
     this.moveRig();
     this.updateBones(pose, dt);
@@ -262,17 +290,24 @@ export class VrmStage {
     add("leftUpperArm", 0, 0, -breath * 0.02);
     add("rightUpperArm", 0, 0, breath * 0.02);
     let bob = 0;
-    if (pose.walking) {
-      this.walkPhase += dt * 2 * Math.PI * 1.7;
-      const s = Math.sin(this.walkPhase);
-      add("leftUpperLeg", -s * 0.45, 0, 0);
-      add("rightUpperLeg", s * 0.45, 0, 0);
-      add("leftLowerLeg", Math.max(0, s) * 0.7, 0, 0);
-      add("rightLowerLeg", Math.max(0, -s) * 0.7, 0, 0);
-      add("leftUpperArm", s * 0.35, 0, 0);
-      add("rightUpperArm", -s * 0.35, 0, 0);
-      add("spine", 0, s * 0.06, 0);
-      bob = Math.abs(Math.cos(this.walkPhase)) * this.height * 0.012;
+    let shift = 0;
+    // I passi entrano e escono in un attimo, non di colpo; il ritmo segue la velocità.
+    this.walkWeight = approach(this.walkWeight, pose.walking ? 1 : 0, 5, dt);
+    if (this.walkWeight > 0.01) {
+      if (pose.walking) {
+        const legPx = this.hipsHeight / (this.visibleHeight() / this.size.height);
+        const [amplitude, cadence] = strideFor(this.input.walkSpeed ?? 0, legPx, Math.abs(Math.sin(this.yaw)));
+        this.walkStride = approach(this.walkStride, amplitude, 4, dt);
+        this.walkPhase += dt * 2 * Math.PI * cadence;
+      } else {
+        // Finisce il passo che stava facendo.
+        this.walkPhase += dt * 2 * Math.PI * 0.8;
+      }
+      const w = this.walkWeight;
+      const step = gait(this.walkPhase, this.walkStride);
+      for (const [name, [x, y, z]] of Object.entries(step.bones) as [BoneName, Vec3][]) add(name, x * w, y * w, z * w);
+      bob -= step.drop * this.hipsHeight * w;
+      shift = step.shift * this.hipsHeight * w;
     } else {
       this.walkPhase = 0;
     }
@@ -320,7 +355,10 @@ export class VrmStage {
     // Più lento delle ossa: una discesa brusca farebbe volare capelli e vestiti.
     this.drop = approach(this.drop, pose.drop, 3, dt);
     const hips = this.bones.get("hips");
-    if (hips) hips.position.y = this.restHipsY - this.drop * this.hipsHeight + bob;
+    if (hips) {
+      hips.position.y = this.restHipsY - this.drop * this.hipsHeight + bob;
+      hips.position.x = this.restHipsX + (this.v0 ? -shift : shift);
+    }
     this.yaw = approach(this.yaw, pose.yaw, 5, dt);
     if (this.vrm) this.vrm.scene.rotation.y = this.baseYaw + this.yaw;
   }
@@ -335,14 +373,28 @@ export class VrmStage {
     const facing = new THREE.Vector3(Math.sin(this.yaw), 0, Math.cos(this.yaw));
     switch (pose.look) {
       case "cursor":
-        if (this.cursor) {
+      case "point": {
+        const spot = pose.look === "point" ? (this.input.point ?? null) : this.cursor;
+        // Mouse fermo da un po': smette di seguirlo, guarda te o si guarda intorno.
+        if (pose.look === "cursor" && spot && this.time - this.cursorMovedAt > IDLE_GAZE_AFTER) {
+          if (!this.glance || this.time > this.glance.until) {
+            const next = nextGlance(Math.random);
+            this.glance = { ...next, until: this.time + next.hold };
+          }
+          const { target: where } = this.glance;
+          if (where === "camera") {
+            target.copy(cameraPos);
+          } else {
+            const [yaw, pitch] = where;
+            const dir = new THREE.Vector3(Math.sin(this.yaw + yaw), -Math.sin(pitch), Math.cos(this.yaw + yaw));
+            target.copy(headPos).addScaledVector(dir, 1);
+          }
+          break;
+        }
+        if (spot) {
           // Il mouse su un piano davanti al personaggio, a un quarto della strada
           // verso la camera: più è vicino al viso, più gira la testa.
-          const ndc = new THREE.Vector3(
-            (this.cursor[0] / this.size.width) * 2 - 1,
-            -(this.cursor[1] / this.size.height) * 2 + 1,
-            0.5,
-          );
+          const ndc = new THREE.Vector3((spot[0] / this.size.width) * 2 - 1, -(spot[1] / this.size.height) * 2 + 1, 0.5);
           const ray = ndc.unproject(this.camera).sub(cameraPos).normalize();
           const depth = (headPos.z + (cameraPos.z - headPos.z) * 0.25 - cameraPos.z) / ray.z;
           target.copy(cameraPos).addScaledVector(ray, depth);
@@ -350,6 +402,7 @@ export class VrmStage {
           target.copy(cameraPos);
         }
         break;
+      }
       case "camera":
         target.copy(cameraPos);
         break;
@@ -415,6 +468,16 @@ export class VrmStage {
       this.expressions.set(name, value);
       if (this.known.has(name)) manager.setValue(name, value);
     }
+  }
+
+  /** L'angolo sopra l'orizzonte dalla spalla al punto da indicare (pixel della tela). */
+  private pointElevation(side: number, point: [number, number]): number {
+    const shoulder = this.bones.get(side >= 0 ? "leftUpperArm" : "rightUpperArm");
+    if (!shoulder) return 0;
+    const s = shoulder.getWorldPosition(new THREE.Vector3()).project(this.camera);
+    const sx = ((s.x + 1) / 2) * this.size.width;
+    const sy = ((1 - s.y) / 2) * this.size.height;
+    return Math.atan2(sy - point[1], Math.max(8, Math.abs(point[0] - sx)));
   }
 
   /** Il rettangolo del personaggio nella tela, per i clic (il resto è trasparente). */

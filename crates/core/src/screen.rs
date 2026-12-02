@@ -236,6 +236,53 @@ pub fn capture(
     }
 }
 
+/// La grandezza di un colpo d'occhio: tanto piccola da non leggere niente,
+/// abbastanza per accorgersi che lo schermo è cambiato.
+pub const GLIMPSE_SIZE: (u32, u32) = (48, 27);
+
+/// Un colpo d'occhio allo schermo che contiene `point`: una miniatura in
+/// grigi di [`GLIMPSE_SIZE`], che resta in memoria e non va a nessun modello.
+/// Serve solo a capire se sullo schermo è cambiato qualcosa. Vale come una
+/// cattura: con una finestra esclusa visibile non si guarda.
+pub fn glimpse(point: Option<(i32, i32)>, exclusions: &Exclusions) -> Result<Vec<u8>> {
+    #[cfg(windows)]
+    {
+        win::glimpse(point, exclusions)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (point, exclusions);
+        Err(Error::msg(
+            "Su questo sistema il companion non sa ancora guardare lo schermo.",
+        ))
+    }
+}
+
+/// Quanto sono diversi due colpi d'occhio, da 0 (uguali) a 255: la media
+/// della differenza dei grigi. Grandezze diverse = schermo cambiato del tutto.
+pub fn glimpse_difference(a: &[u8], b: &[u8]) -> f64 {
+    if a.len() != b.len() || a.is_empty() {
+        return 255.0;
+    }
+    let total: u64 = a
+        .iter()
+        .zip(b)
+        .map(|(x, y)| u64::from(x.abs_diff(*y)))
+        .sum();
+    total as f64 / a.len() as f64
+}
+
+/// BGRA → grigi (luminanza).
+fn to_gray(bgra: &[u8]) -> Vec<u8> {
+    bgra.as_chunks::<4>()
+        .0
+        .iter()
+        .map(|p| {
+            ((u32::from(p[2]) * 299 + u32::from(p[1]) * 587 + u32::from(p[0]) * 114) / 1000) as u8
+        })
+        .collect()
+}
+
 /// Windows dice che l'utente non va disturbato: un programma a schermo intero
 /// (gioco, video), una presentazione o una videochiamata che lo chiede
 /// (ADR 0033, fase 4).
@@ -420,6 +467,25 @@ mod win {
             return Err(Error::msg("Niente da catturare."));
         }
         let (width, height) = scaled_size(src_w as u32, src_h as u32);
+        grab_to(area, width, height)
+    }
+
+    /// Il colpo d'occhio: tutto lo schermo in una miniatura grigia.
+    pub fn glimpse(point: Option<(i32, i32)>, exclusions: &Exclusions) -> Result<Vec<u8>> {
+        let area = monitor_rect(point)?;
+        if let Some(reason) = exclusions.blocked_by(&visible_windows(area)) {
+            return Err(Error::msg(reason));
+        }
+        let (pixels, _, _) = grab_to(area, GLIMPSE_SIZE.0, GLIMPSE_SIZE.1)?;
+        Ok(to_gray(&pixels))
+    }
+
+    /// Copia `area` dallo schermo ridotta a `width` × `height`.
+    fn grab_to(area: RECT, width: u32, height: u32) -> Result<(Vec<u8>, u32, u32)> {
+        let (src_w, src_h) = (area.right - area.left, area.bottom - area.top);
+        if src_w <= 0 || src_h <= 0 || width == 0 || height == 0 {
+            return Err(Error::msg("Niente da catturare."));
+        }
         // SAFETY: ogni oggetto GDI creato qui si libera prima di uscire; i
         // pixel si copiano dalla DIB prima di cancellarla.
         unsafe {
@@ -546,6 +612,24 @@ mod tests {
             process: process.into(),
             title: title.into(),
         }
+    }
+
+    #[test]
+    fn i_colpi_d_occhio_si_confrontano() {
+        let a = vec![10u8; 48 * 27];
+        let mut b = a.clone();
+        assert_eq!(glimpse_difference(&a, &b), 0.0);
+        // Metà schermo molto diversa.
+        for v in b.iter_mut().take(48 * 27 / 2) {
+            *v = 210;
+        }
+        assert!((glimpse_difference(&a, &b) - 100.0).abs() < 0.01);
+        assert_eq!(glimpse_difference(&a, &[]), 255.0);
+        // Bianco, nero, rosso puro (luminanza).
+        assert_eq!(
+            to_gray(&[255, 255, 255, 0, 0, 0, 0, 0, 0, 0, 255, 0]),
+            vec![255, 0, 76]
+        );
     }
 
     #[test]

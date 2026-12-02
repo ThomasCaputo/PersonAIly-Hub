@@ -11,12 +11,13 @@ import {
   type Preset,
   type ProviderInfo,
   type RuntimeStatus,
+  type SupportFile,
 } from "../api";
 
 import { EngineSection } from "../components/EngineSection";
 import { HubSection } from "../components/HubSection";
 import { ProvidersSection } from "../components/ProvidersSection";
-import { num, t, tc, tn } from "../i18n";
+import { msg, num, t, tc, tn } from "../i18n";
 
 type Props = {
   status: RuntimeStatus | null;
@@ -28,12 +29,18 @@ type Props = {
 export function ModelsArea({ status, onStatusChange, providers, onProvidersChange }: Props) {
   const [folders, setFolders] = useState<string[]>([]);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
+  // File di supporto che non vanno con nessun modello (ADR 0037).
+  const [orphans, setOrphans] = useState<SupportFile[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const rescan = useCallback(() => {
     setModels(null);
     api.listModels().then(setModels).catch((e) => setError(String(e)));
+    api
+      .orphanSupportFiles()
+      .then((files) => setOrphans(files ?? []))
+      .catch(() => setOrphans([]));
   }, []);
 
   useEffect(() => {
@@ -110,12 +117,43 @@ export function ModelsArea({ status, onStatusChange, providers, onProvidersChang
             multiModel={status?.multiModel ?? false}
             busy={status?.loading ?? false}
             onStatusChange={onStatusChange}
+            allModels={models ?? []}
           />
         ))}
+        {orphans.length > 0 && (
+          <details className="advanced">
+            <summary>{t("File di supporto senza modello ({n})", { n: orphans.length })}</summary>
+            <p className="dim note">
+              {t(
+                "Questi file aiutano un modello (immagini, previsione di più token, LoRA) ma nella loro cartella non c'è un modello con cui vanno. Non si possono usare da soli: se non ti servono, puoi cancellarli.",
+              )}
+            </p>
+            {orphans.map((file) => (
+              <div key={file.path} className="folder">
+                <span>
+                  <span className="mono">{file.path}</span>
+                  <span className="dim">
+                    {" · "}
+                    {t(SUPPORT_LABEL[file.kind])} · {gb(file.sizeBytes)} GB
+                  </span>
+                </span>
+              </div>
+            ))}
+          </details>
+        )}
       </section>
     </div>
   );
 }
+
+const SUPPORT_LABEL: Record<SupportFile["kind"], string> = {
+  vision: msg("componente visivo"),
+  mtp: msg("previsione di più token (MTP)"),
+  lora: msg("adattatore LoRA"),
+};
+
+/** Il nome di un file, senza cartella. */
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 type CardProps = {
   model: ModelInfo;
@@ -127,9 +165,21 @@ type CardProps = {
   multiModel: boolean;
   busy: boolean;
   onStatusChange: () => void;
+  /** Tutti i modelli, per dare un nome ai modelli bozza. */
+  allModels: ModelInfo[];
 };
 
-function ModelCard({ model, open, onToggle, isLoaded, othersLoaded, multiModel, busy, onStatusChange }: CardProps) {
+function ModelCard({
+  model,
+  open,
+  onToggle,
+  isLoaded,
+  othersLoaded,
+  multiModel,
+  busy,
+  onStatusChange,
+  allModels,
+}: CardProps) {
   const [preset, setPreset] = useState<Preset | null>(null);
   const [check, setCheck] = useState<LoadCheck | null>(null);
   const [working, setWorking] = useState(false);
@@ -186,6 +236,8 @@ function ModelCard({ model, open, onToggle, isLoaded, othersLoaded, multiModel, 
     model.architecture,
     model.parts > 1 && t("diviso in {n} file", { n: model.parts }),
     model.mmproj && t("legge le immagini"),
+    model.mtp && t("MTP"),
+    (model.loras?.length ?? 0) > 0 && t("{n} LoRA", { n: model.loras?.length ?? 0 }),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -361,6 +413,10 @@ function ModelCard({ model, open, onToggle, isLoaded, othersLoaded, multiModel, 
             </label>
           )}
 
+          {(model.mtp || (model.draftCandidates?.length ?? 0) > 0 || (model.loras?.length ?? 0) > 0) && (
+            <Additions model={model} load={preset.load} setLoad={setLoad} allModels={allModels} />
+          )}
+
           {model.thinking !== "none" && (
             <label className="check">
               <input
@@ -444,6 +500,113 @@ function ModelCard({ model, open, onToggle, isLoaded, othersLoaded, multiModel, 
         </div>
       )}
     </div>
+  );
+}
+
+/**
+ * Accelerazione e aggiunte (ADR 0037): la testa MTP, accesa di base; un
+ * modello bozza, solo se non c'è la testa MTP; gli adattatori LoRA.
+ */
+function Additions({
+  model,
+  load,
+  setLoad,
+  allModels,
+}: {
+  model: ModelInfo;
+  load: LoadParams;
+  setLoad: (patch: Partial<LoadParams>) => void;
+  allModels: ModelInfo[];
+}) {
+  const loras = load.loras ?? [];
+  const chosenLora = (path: string) => loras.find((l) => l.path === path);
+  const setLora = (path: string, scale: number | null) =>
+    setLoad({
+      loras:
+        scale === null
+          ? loras.filter((l) => l.path !== path)
+          : [...loras.filter((l) => l.path !== path), { path, scale }],
+    });
+  const candidates = model.draftCandidates ?? [];
+  const nameOf = (path: string) => allModels.find((m) => m.path === path)?.name ?? fileName(path);
+
+  return (
+    <fieldset className="field additions">
+      <legend>{t("Accelerazione e aggiunte")}</legend>
+
+      {model.mtp && (
+        <label className="check">
+          <input type="checkbox" checked={load.mtp ?? true} onChange={(e) => setLoad({ mtp: e.target.checked })} />
+          <span>
+            <strong>{t("Previsione di più token (MTP)")}</strong>
+            <span className="dim note block">
+              {tn(
+                "Una piccola testa propone i token successivi e il modello li controlla tutti insieme: risponde molto più in fretta (con Gemma 4 12B quasi il doppio), con le stesse risposte. Carica anche {file} ({size} GB in più).",
+                {
+                  file: <span className="mono">{fileName(model.mtp)}</span>,
+                  size: gb(model.mtpBytes ?? 0),
+                },
+              )}
+            </span>
+          </span>
+        </label>
+      )}
+
+      {!model.mtp && candidates.length > 0 && (
+        <div className="field">
+          <label htmlFor={`draft-${model.path}`}>{t("Modello bozza")}</label>
+          <select
+            id={`draft-${model.path}`}
+            value={load.draftModel ?? ""}
+            onChange={(e) => setLoad({ draftModel: e.target.value || null })}
+          >
+            <option value="">{t("Nessuno")}</option>
+            {candidates.map((path) => (
+              <option key={path} value={path}>
+                {nameOf(path)}
+              </option>
+            ))}
+          </select>
+          <span className="dim note">
+            {t(
+              "Un modello più piccolo con lo stesso vocabolario scrive una bozza che questo controlla: può rispondere più in fretta, ma tiene in memoria anche il secondo modello.",
+            )}
+          </span>
+        </div>
+      )}
+
+      {(model.loras ?? []).map((lora) => {
+        const chosen = chosenLora(lora.path);
+        return (
+          <div key={lora.path} className="row lora">
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={chosen !== undefined}
+                onChange={(e) => setLora(lora.path, e.target.checked ? 1 : null)}
+              />
+              <span>
+                <strong>{t("LoRA {name}", { name: fileName(lora.path) })}</strong>
+                <span className="dim note block">{t("{size} GB", { size: gb(lora.sizeBytes) })}</span>
+              </span>
+            </label>
+            {chosen && (
+              <label className="row">
+                {t("Forza")}
+                <input
+                  type="number"
+                  min={0}
+                  max={2}
+                  step={0.1}
+                  value={chosen.scale}
+                  onChange={(e) => setLora(lora.path, clamp(Number(e.target.value), 0, 2))}
+                />
+              </label>
+            )}
+          </div>
+        );
+      })}
+    </fieldset>
   );
 }
 

@@ -51,6 +51,7 @@ pub use ops::companion_initiative::{
 pub use ops::companion_screen::PAUSE_FOREVER;
 pub use ops::engine::model_file_name;
 pub use ops::plugins::PluginCommandInfo;
+pub use ops::speech_files::{SpeechFileRequest, SpeechVoice};
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -399,6 +400,9 @@ pub struct ConversationSetup {
     pub model: Option<ModelRef>,
     /// Il prompt di sistema della conversazione (vuoto se non c'è).
     pub system_prompt: String,
+    /// Parametri di generazione solo per questa conversazione; `None` = quelli
+    /// del modello (il suo preset).
+    pub sampling: Option<SamplingParams>,
 }
 
 /// Un provider con le informazioni che servono all'interfaccia.
@@ -486,6 +490,10 @@ pub struct Core {
     transcription: transcription::TranscriptionState,
     /// Microfono e lettura ad alta voce (ADR 0032).
     voice: voice::VoiceState,
+    /// I file audio della sintesi vocale (ADR 0039).
+    speech_files: voice::files::SpeechFilesState,
+    /// L'ultima release di llama.cpp letta da GitHub e quando (ADR 0038).
+    engine_release: Mutex<Option<(std::time::Instant, local::update::LatestRelease)>>,
 }
 
 /// I server MCP di una conversazione, accesi tra un messaggio e l'altro.
@@ -680,6 +688,23 @@ pub struct EngineStatus {
     pub variants: Vec<VariantInfo>,
 }
 
+/// Se c'è una build di llama.cpp più recente di quella in uso (ADR 0038).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EngineUpdate {
+    /// La variante in uso; `None` se llama.cpp non è installato.
+    pub variant: Option<Variant>,
+    /// La build più recente installata di quella variante (`b12110`).
+    pub current: Option<String>,
+    /// L'ultima versione stabile (`v1.1.0`) e la sua build (`b12774`).
+    pub version: String,
+    pub latest: String,
+    pub published_at: Option<String>,
+    /// La build pubblicata è più recente e ha i file della variante.
+    pub available: bool,
+    pub download_bytes: u64,
+}
+
 impl Core {
     /// Apre il nucleo usando `data_dir` per archivio, preset, binari e registri.
     pub fn new(data_dir: &Path) -> Result<Self> {
@@ -741,6 +766,8 @@ impl Core {
             schedule_events: tokio::sync::broadcast::channel(32).0,
             transcription: Default::default(),
             voice: Default::default(),
+            speech_files: Default::default(),
+            engine_release: Mutex::new(None),
         })
     }
 

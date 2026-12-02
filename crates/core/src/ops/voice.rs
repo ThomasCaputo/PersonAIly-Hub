@@ -677,7 +677,7 @@ impl Core {
     }
 
     /// La lingua di lettura quando il testo non la dice: quella dell'interfaccia.
-    fn reading_fallback_language(&self) -> SpeechLanguage {
+    pub(crate) fn reading_fallback_language(&self) -> SpeechLanguage {
         self.language()
             .ok()
             .flatten()
@@ -690,7 +690,7 @@ impl Core {
     /// quella lingua, poi una voce Piper scaricata. Una voce di un'altra lingua
     /// no: leggerebbe l'inglese con la pronuncia italiana (su un Windows in
     /// italiano le voci del sistema sono di solito solo italiane).
-    fn reading_voice(&self, language: SpeechLanguage) -> Result<SynthVoice> {
+    pub(crate) fn reading_voice(&self, language: SpeechLanguage) -> Result<SynthVoice> {
         let settings = self.voice_settings();
         let chosen = match language {
             SpeechLanguage::It => settings.voice_it,

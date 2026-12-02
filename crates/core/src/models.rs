@@ -29,6 +29,17 @@ pub struct ModelInfo {
     /// il modello può leggere le immagini.
     pub mmproj: Option<String>,
     pub mmproj_bytes: Option<u64>,
+    /// Testa di previsione di più token nella stessa cartella (ADR 0037).
+    pub mtp: Option<String>,
+    pub mtp_bytes: Option<u64>,
+    /// Adattatori LoRA della stessa architettura nella stessa cartella.
+    pub loras: Vec<SupportFile>,
+    /// Modelli che possono fargli da bozza (stesso vocabolario, più piccoli);
+    /// li conosce solo l'elenco completo dei modelli.
+    pub draft_candidates: Vec<String>,
+    /// Tipo di vocabolario e numero di token, per i modelli bozza.
+    pub tokenizer_model: Option<String>,
+    pub vocab_size: Option<u64>,
     /// In quanti file è diviso il modello (`-00001-of-00003.gguf`); 1 se è
     /// in un file solo. `path` è sempre la prima parte.
     pub parts: u32,
@@ -93,50 +104,214 @@ pub fn split_files(first: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
-/// `true` per il componente visivo di un modello.
+/// `true` per il componente visivo di un modello: `mmproj-….gguf`,
+/// `…-mmproj-….gguf`, `….mmproj-Q8_0.gguf` (come li chiama mradermacher).
 pub fn is_mmproj(file_name: &str) -> bool {
     let name = file_name.to_lowercase();
-    name.ends_with(".gguf") && (name.starts_with("mmproj") || name.contains("-mmproj"))
+    name.ends_with(".gguf")
+        && (name.starts_with("mmproj") || name.contains("-mmproj") || name.contains(".mmproj"))
 }
 
-/// Il componente visivo adatto a un modello, cercato nella sua cartella. Con
-/// più candidati si prende quello col nome più simile a quello del modello
-/// (`mmproj-Qwen2.5-VL-7B-f16.gguf` per `Qwen2.5-VL-7B-Q4_K_M.gguf`).
-pub fn find_mmproj(model: &Path) -> Option<PathBuf> {
-    let dir = model.parent()?;
-    let model_name = model.file_name()?.to_string_lossy().to_lowercase();
-    let mut candidates: Vec<PathBuf> = std::fs::read_dir(dir)
-        .ok()?
+/// Che cosa fa un file di supporto (ADR 0037).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "lowercase")]
+pub enum SupportKind {
+    /// Componente visivo (`mmproj`, architettura `clip`): legge le immagini.
+    Vision,
+    /// Testa di previsione di più token (`gemma4-assistant`): propone token
+    /// in anticipo che il modello controlla, quindi genera più in fretta.
+    Mtp,
+    /// Adattatore LoRA (`general.type = adapter`).
+    Lora,
+}
+
+/// Un file che accompagna un modello senza esserlo.
+#[derive(Debug, Clone, PartialEq, Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportFile {
+    pub path: String,
+    pub file_name: String,
+    pub kind: SupportKind,
+    pub size_bytes: u64,
+    /// L'architettura del modello a cui si abbina (`gemma4` per una testa
+    /// `gemma4-assistant`, quella dichiarata da un LoRA); `None` = qualunque.
+    #[serde(skip)]
+    #[ts(skip)]
+    base_architecture: Option<String>,
+    /// La larghezza del modello a cui si abbina (`embedding_length_out`).
+    #[serde(skip)]
+    #[ts(skip)]
+    width: Option<u64>,
+}
+
+/// Il ruolo di un file `.gguf`, dai metadati.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Role {
+    Model,
+    Support(SupportKind),
+    /// Utile solo a chi quantizza (`imatrix`), o illeggibile con il nome di
+    /// un componente visivo.
+    Ignored,
+}
+
+fn role(brief: Option<&gguf::Brief>, file_name: &str) -> Role {
+    let Some(brief) = brief else {
+        return if is_mmproj(file_name) {
+            Role::Ignored
+        } else {
+            Role::Model
+        };
+    };
+    let arch = brief.architecture.as_deref().unwrap_or_default();
+    match brief.general_type.as_deref() {
+        _ if arch == "clip" => Role::Support(SupportKind::Vision),
+        Some("mmproj") => Role::Support(SupportKind::Vision),
+        _ if arch.ends_with("-assistant") => Role::Support(SupportKind::Mtp),
+        Some("adapter") => Role::Support(SupportKind::Lora),
+        Some("imatrix") => Role::Ignored,
+        _ => Role::Model,
+    }
+}
+
+fn support_file(path: &Path, brief: &gguf::Brief, kind: SupportKind) -> SupportFile {
+    let arch = brief.architecture.clone();
+    SupportFile {
+        path: path.to_string_lossy().into_owned(),
+        file_name: path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        kind,
+        size_bytes: std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        base_architecture: match kind {
+            SupportKind::Vision => None,
+            SupportKind::Mtp => arch.map(|a| a.trim_end_matches("-assistant").to_string()),
+            SupportKind::Lora => arch,
+        },
+        width: match kind {
+            SupportKind::Mtp => brief.embedding_length_out,
+            _ => None,
+        },
+    }
+}
+
+/// I file di supporto in una cartella (non nelle sottocartelle).
+fn supports_in(dir: &Path) -> Vec<SupportFile> {
+    let mut found: Vec<SupportFile> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
         .flatten()
         .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .is_some_and(|n| is_mmproj(&n.to_string_lossy()))
+        .filter(|p| p.is_file() && is_model_file(p))
+        .filter_map(|p| {
+            let brief = gguf::read_brief(&p).ok()?;
+            let name = p.file_name()?.to_string_lossy().into_owned();
+            match role(Some(&brief), &name) {
+                Role::Support(kind) => Some(support_file(&p, &brief, kind)),
+                _ => None,
+            }
         })
         .collect();
-    candidates.sort();
-    let score = |p: &PathBuf| {
-        let name = p
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
-        let name = name
-            .trim_start_matches("mmproj")
-            .trim_start_matches(['-', '_']);
-        name.chars()
-            .zip(model_name.chars())
-            .take_while(|(a, b)| a == b)
-            .count()
+    found.sort_by(|a, b| a.path.cmp(&b.path));
+    found
+}
+
+/// Quanto il nome di un file di supporto somiglia a quello del modello: le
+/// lettere iniziali in comune, dopo aver tolto `mmproj-`/`mtp-` davanti
+/// (`mmproj-Qwen2.5-VL-7B-f16.gguf` per `Qwen2.5-VL-7B-Q4_K_M.gguf`).
+fn name_score(support: &str, model: &str) -> usize {
+    let support = support.to_lowercase();
+    let model = model.to_lowercase();
+    let support = support
+        .trim_start_matches("mmproj")
+        .trim_start_matches("mtp")
+        .trim_start_matches(['-', '_']);
+    support
+        .chars()
+        .zip(model.chars())
+        .take_while(|(a, b)| a == b)
+        .count()
+}
+
+/// I file di supporto che vanno con un modello: della sua cartella, della
+/// sua architettura (per MTP e LoRA) e della sua larghezza (per MTP). Tra più
+/// componenti visivi o teste MTP vince il nome più simile, a parità il primo
+/// in ordine alfabetico.
+fn matching<'a>(
+    model_path: &Path,
+    architecture: Option<&str>,
+    width: Option<u64>,
+    supports: &'a [SupportFile],
+) -> (
+    Option<&'a SupportFile>,
+    Option<&'a SupportFile>,
+    Vec<&'a SupportFile>,
+) {
+    let dir = model_path.parent();
+    let model_name = model_path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let fits = |s: &&SupportFile| {
+        Path::new(&s.path).parent() == dir
+            && s.base_architecture
+                .as_deref()
+                .is_none_or(|a| Some(a) == architecture)
+            && s.width.is_none_or(|w| width.is_none_or(|m| m == w))
     };
-    // A parità di somiglianza vince il primo in ordine alfabetico.
-    let best = candidates.iter().map(score).max()?;
-    candidates.into_iter().find(|p| score(p) == best)
+    let best = |kind: SupportKind| {
+        let candidates: Vec<&SupportFile> = supports
+            .iter()
+            .filter(|s| s.kind == kind)
+            .filter(fits)
+            .collect();
+        let top = candidates
+            .iter()
+            .map(|s| name_score(&s.file_name, &model_name))
+            .max()?;
+        candidates
+            .into_iter()
+            .find(|s| name_score(&s.file_name, &model_name) == top)
+    };
+    let loras = supports
+        .iter()
+        .filter(|s| s.kind == SupportKind::Lora)
+        .filter(fits)
+        .collect();
+    (best(SupportKind::Vision), best(SupportKind::Mtp), loras)
+}
+
+/// Il componente visivo adatto a un modello, cercato nella sua cartella.
+pub fn find_mmproj(model: &Path) -> Option<PathBuf> {
+    let supports = supports_in(model.parent()?);
+    let (vision, _, _) = matching(model, None, None, &supports);
+    vision.map(|s| PathBuf::from(&s.path))
+}
+
+/// Un modello bozza va bene per `model` se ha lo stesso vocabolario (stesso
+/// tipo e, come vuole llama.cpp, al massimo 128 token di differenza) ed è
+/// più piccolo (ADR 0037).
+pub fn draft_compatible(model: &ModelInfo, draft: &ModelInfo) -> bool {
+    model.path != draft.path
+        && draft.error.is_none()
+        && draft.size_bytes < model.size_bytes
+        && model.tokenizer_model.is_some()
+        && model.tokenizer_model == draft.tokenizer_model
+        && matches!(
+            (model.vocab_size, draft.vocab_size),
+            (Some(a), Some(b)) if a.abs_diff(b) <= 128
+        )
 }
 
 /// Legge le informazioni di un modello. Per un modello diviso `path` è la
 /// prima parte, e la dimensione è quella di tutte le parti.
 pub fn inspect(path: &Path) -> ModelInfo {
+    let supports = path.parent().map(supports_in).unwrap_or_default();
+    inspect_with(path, &supports)
+}
+
+/// Come [`inspect`], con i file di supporto della cartella già letti.
+fn inspect_with(path: &Path, supports: &[SupportFile]) -> ModelInfo {
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -167,11 +342,12 @@ pub fn inspect(path: &Path) -> ModelInfo {
             meta.layout.set_tensors(&all.concat());
         }
     }
-    let mmproj = find_mmproj(path);
-    let mmproj_bytes = mmproj
-        .as_ref()
-        .and_then(|p| std::fs::metadata(p).ok())
-        .map(|m| m.len());
+    let (vision, mtp, loras) = matching(
+        path,
+        meta.architecture.as_deref(),
+        meta.embedding_length,
+        supports,
+    );
     // Nel nome di un modello diviso il numero della parte non serve.
     let display_stem = match split_part(&file_name) {
         Some(_) => file_name[..file_name.len() - SPLIT_SUFFIX_LEN].to_string(),
@@ -199,8 +375,14 @@ pub fn inspect(path: &Path) -> ModelInfo {
         embedding_length: meta.embedding_length,
         head_count: meta.head_count,
         head_count_kv: meta.head_count_kv,
-        mmproj: mmproj.map(|p| p.to_string_lossy().into_owned()),
-        mmproj_bytes,
+        mmproj: vision.map(|s| s.path.clone()),
+        mmproj_bytes: vision.map(|s| s.size_bytes),
+        mtp: mtp.map(|s| s.path.clone()),
+        mtp_bytes: mtp.map(|s| s.size_bytes),
+        loras: loras.into_iter().cloned().collect(),
+        draft_candidates: Vec::new(),
+        tokenizer_model: meta.tokenizer_model,
+        vocab_size: meta.vocab_size,
         parts,
         error,
         thinking: meta.thinking,
@@ -241,8 +423,22 @@ pub fn quantization_from_name(stem: &str) -> Option<String> {
     })
 }
 
+/// I modelli delle cartelle e i file di supporto che non vanno con nessuno.
+#[derive(Debug, Clone, Default)]
+pub struct Library {
+    pub models: Vec<ModelInfo>,
+    pub orphans: Vec<SupportFile>,
+}
+
 /// Cerca tutti i modelli nelle cartelle indicate, in ordine alfabetico.
 pub fn scan(folders: &[PathBuf]) -> Vec<ModelInfo> {
+    scan_library(folders).models
+}
+
+/// Cerca modelli e file di supporto nelle cartelle indicate. Ogni file si
+/// classifica dai metadati (ADR 0037): i file di supporto non sono modelli,
+/// ma vanno con i modelli della loro cartella.
+pub fn scan_library(folders: &[PathBuf]) -> Library {
     let mut files = Vec::new();
     for folder in folders {
         collect(folder, 0, &mut files);
@@ -250,9 +446,53 @@ pub fn scan(folders: &[PathBuf]) -> Vec<ModelInfo> {
     files.sort();
     files.dedup();
 
-    let mut models: Vec<ModelInfo> = files.iter().map(|p| inspect(p)).collect();
+    let mut model_paths = Vec::new();
+    let mut supports = Vec::new();
+    for path in &files {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let brief = gguf::read_brief(path).ok();
+        match role(brief.as_ref(), &name) {
+            Role::Model => model_paths.push(path),
+            Role::Support(kind) => {
+                if let Some(brief) = &brief {
+                    supports.push(support_file(path, brief, kind));
+                }
+            }
+            Role::Ignored => {}
+        }
+    }
+
+    let mut models: Vec<ModelInfo> = model_paths
+        .iter()
+        .map(|p| inspect_with(p, &supports))
+        .collect();
+    // I modelli bozza: lo stesso vocabolario, più piccoli.
+    let candidates: Vec<Vec<String>> = models
+        .iter()
+        .map(|m| {
+            models
+                .iter()
+                .filter(|d| draft_compatible(m, d))
+                .map(|d| d.path.clone())
+                .collect()
+        })
+        .collect();
+    for (model, list) in models.iter_mut().zip(candidates) {
+        model.draft_candidates = list;
+    }
+    let used = |s: &SupportFile| {
+        models.iter().any(|m| {
+            m.mmproj.as_deref() == Some(&s.path)
+                || m.mtp.as_deref() == Some(&s.path)
+                || m.loras.iter().any(|l| l.path == s.path)
+        })
+    };
+    let orphans = supports.iter().filter(|s| !used(s)).cloned().collect();
     models.sort_by_key(|m| m.name.to_lowercase());
-    models
+    Library { models, orphans }
 }
 
 fn collect(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
@@ -276,16 +516,23 @@ fn is_model_file(path: &Path) -> bool {
         .file_name()
         .map(|n| n.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    // I file "mmproj" sono il componente visivo di un modello, non un modello
-    // a sé; di un modello diviso in più file si elenca solo la prima parte.
-    name.ends_with(".gguf")
-        && !is_mmproj(&name)
-        && split_part(&name).is_none_or(|(part, _)| part == 1)
+    // Di un modello diviso in più file si elenca solo la prima parte. Se è
+    // un modello o un file di supporto lo dicono poi i metadati.
+    name.ends_with(".gguf") && split_part(&name).is_none_or(|(part, _)| part == 1)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Scrive un GGUF con architettura, `general.type` e interi dati.
+    fn write(path: &Path, arch: &str, general_type: Option<&str>, ints: &[(&str, u32)]) {
+        let mut texts = vec![("general.architecture", arch)];
+        if let Some(t) = general_type {
+            texts.push(("general.type", t));
+        }
+        std::fs::write(path, gguf::tests::gguf_kv(&texts, ints)).unwrap();
+    }
 
     #[test]
     fn trova_i_modelli_nelle_sottocartelle() {
@@ -293,7 +540,7 @@ mod tests {
         let sub = root.join("autore").join("modello");
         std::fs::create_dir_all(&sub).unwrap();
         gguf::tests::write_sample(&sub.join("prova.gguf"));
-        gguf::tests::write_sample(&sub.join("mmproj-prova.gguf"));
+        write(&sub.join("mmproj-prova.gguf"), "clip", None, &[]);
         std::fs::write(root.join("note.txt"), "non un modello").unwrap();
 
         let models = scan(std::slice::from_ref(&root));
@@ -381,12 +628,141 @@ mod tests {
         for name in [
             "mmproj-gemma-3-4b-f16.gguf",
             "mmproj-qwen2.5-vl-7b-f16.gguf",
-            "Qwen2.5-VL-7B-Q4_K_M.gguf",
         ] {
-            std::fs::write(root.join(name), b"x").unwrap();
+            write(&root.join(name), "clip", None, &[]);
         }
+        write(
+            &root.join("Qwen2.5-VL-7B-Q4_K_M.gguf"),
+            "qwen2vl",
+            None,
+            &[],
+        );
         let found = find_mmproj(&root.join("Qwen2.5-VL-7B-Q4_K_M.gguf"));
         let _ = std::fs::remove_dir_all(&root);
         assert!(found.unwrap().ends_with("mmproj-qwen2.5-vl-7b-f16.gguf"));
+    }
+
+    #[test]
+    fn riconosce_il_componente_visivo_coi_nomi_di_mradermacher() {
+        assert!(is_mmproj("Firefly-v5.mmproj-Q8_0.gguf"));
+        assert!(is_mmproj("mmproj-Q8_0.gguf"));
+        assert!(!is_mmproj("Firefly-v5.Q6_K.gguf"));
+
+        let root = std::env::temp_dir().join(format!("mmproj-mrad-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        write(&root.join("Firefly-v5.mmproj-Q8_0.gguf"), "clip", None, &[]);
+        write(&root.join("Firefly-v5.Q6_K.gguf"), "gemma4", None, &[]);
+        let found = find_mmproj(&root.join("Firefly-v5.Q6_K.gguf"));
+        let _ = std::fs::remove_dir_all(&root);
+        assert!(found.unwrap().ends_with("Firefly-v5.mmproj-Q8_0.gguf"));
+    }
+
+    #[test]
+    fn i_file_di_supporto_si_riconoscono_dai_metadati() {
+        let brief = |arch: &str, t: Option<&str>| gguf::Brief {
+            architecture: Some(arch.into()),
+            general_type: t.map(str::to_string),
+            ..Default::default()
+        };
+        let r = |b: gguf::Brief| role(Some(&b), "x.gguf");
+        assert_eq!(r(brief("clip", None)), Role::Support(SupportKind::Vision));
+        assert_eq!(
+            r(brief("clip", Some("mmproj"))),
+            Role::Support(SupportKind::Vision)
+        );
+        assert_eq!(
+            r(brief("gemma4-assistant", None)),
+            Role::Support(SupportKind::Mtp)
+        );
+        assert_eq!(
+            r(brief("llama", Some("adapter"))),
+            Role::Support(SupportKind::Lora)
+        );
+        assert_eq!(r(brief("llama", Some("imatrix"))), Role::Ignored);
+        assert_eq!(r(brief("gemma4", Some("model"))), Role::Model);
+        assert_eq!(r(brief("nomic-bert-moe", None)), Role::Model);
+        // Illeggibile: col nome di un componente visivo non è un modello.
+        assert_eq!(role(None, "mmproj-x.gguf"), Role::Ignored);
+        assert_eq!(role(None, "rotto.gguf"), Role::Model);
+    }
+
+    #[test]
+    fn abbina_testa_mtp_e_lora_al_loro_modello() {
+        // Come la cartella di Gemma4-12B-QAT: modello, testa MTP, visione;
+        // in più un LoRA giusto, uno di un'altra architettura e una testa MTP
+        // per un modello più largo.
+        let root = std::env::temp_dir().join(format!("supporti-{}", std::process::id()));
+        let dir = root.join("gemma");
+        std::fs::create_dir_all(&dir).unwrap();
+        let width = [("gemma4.embedding_length", 3840)];
+        write(&dir.join("Gemma4-12B-Q4_K_M.gguf"), "gemma4", None, &width);
+        write(&dir.join("mmproj-Gemma4-12B-BF16.gguf"), "clip", None, &[]);
+        write(
+            &dir.join("mtp-gemma-4-12B-it.gguf"),
+            "gemma4-assistant",
+            None,
+            &[("gemma4-assistant.embedding_length_out", 3840)],
+        );
+        write(
+            &dir.join("mtp-gemma-4-27B-it.gguf"),
+            "gemma4-assistant",
+            None,
+            &[("gemma4-assistant.embedding_length_out", 5376)],
+        );
+        write(&dir.join("stile.gguf"), "gemma4", Some("adapter"), &[]);
+        write(&dir.join("altro.gguf"), "llama", Some("adapter"), &[]);
+        write(&dir.join("imatrix.gguf"), "gemma4", Some("imatrix"), &[]);
+
+        let library = scan_library(std::slice::from_ref(&root));
+        let _ = std::fs::remove_dir_all(&root);
+
+        assert_eq!(library.models.len(), 1);
+        let model = &library.models[0];
+        assert!(
+            model
+                .mmproj
+                .as_deref()
+                .unwrap()
+                .ends_with("mmproj-Gemma4-12B-BF16.gguf")
+        );
+        assert!(
+            model
+                .mtp
+                .as_deref()
+                .unwrap()
+                .ends_with("mtp-gemma-4-12B-it.gguf")
+        );
+        let loras: Vec<&str> = model.loras.iter().map(|l| l.file_name.as_str()).collect();
+        assert_eq!(loras, ["stile.gguf"]);
+        // Senza modello: la testa del 27B e il LoRA per llama. L'imatrix no.
+        let mut orphans: Vec<&str> = library
+            .orphans
+            .iter()
+            .map(|o| o.file_name.as_str())
+            .collect();
+        orphans.sort();
+        assert_eq!(orphans, ["altro.gguf", "mtp-gemma-4-27B-it.gguf"]);
+    }
+
+    #[test]
+    fn modelli_bozza_con_lo_stesso_vocabolario() {
+        let info = |path: &str, size: u64, tokenizer: &str, vocab: u64| ModelInfo {
+            path: path.into(),
+            size_bytes: size,
+            tokenizer_model: Some(tokenizer.into()),
+            vocab_size: Some(vocab),
+            ..inspect(Path::new("non-esiste.gguf"))
+        };
+        let mut big = info("7b.gguf", 4_000, "gpt2", 152_064);
+        big.error = None;
+        let mut small = info("0.5b.gguf", 400, "gpt2", 151_936);
+        small.error = None;
+        let mut other = info("llama.gguf", 400, "llama", 152_064);
+        other.error = None;
+        // Qwen2.5 0.5B per il 7B: 128 token di differenza al massimo.
+        assert!(draft_compatible(&big, &small));
+        assert!(!draft_compatible(&small, &big));
+        assert!(!draft_compatible(&big, &big));
+        assert!(!draft_compatible(&big, &other));
     }
 }

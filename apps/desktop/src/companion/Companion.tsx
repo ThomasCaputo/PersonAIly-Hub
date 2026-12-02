@@ -12,7 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { listen } from "@tauri-apps/api/event";
-import { getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
+import { currentMonitor, getCurrentWindow, PhysicalPosition } from "@tauri-apps/api/window";
 import {
   BUILTIN_COMPANION,
   CHARACTER,
@@ -40,6 +40,7 @@ import {
   bubbleText,
   groundY,
   imageFor,
+  isGreeting,
   mirrored,
   moodState,
   MOUTH_OPEN_LEVEL,
@@ -47,8 +48,11 @@ import {
   START_MOOD,
   step,
   takeEmotion,
+  takeGesture,
   tick,
   walkBounds,
+  withoutOpenTag,
+  type Gesture,
   type Mood,
 } from "./behavior";
 import { applyLanguage, isLang, t, tc } from "../i18n";
@@ -56,8 +60,18 @@ import { applyLanguage, isLang, t, tc } from "../i18n";
 /** Il personaggio VRM, con three.js: si scarica nella finestra solo se serve. */
 const VrmCharacter = lazy(() => import("./VrmCharacter"));
 
-/** Velocità del cammino, in pixel logici al secondo. */
-const WALK_SPEED = 42;
+/**
+ * Velocità del cammino, in altezze del personaggio al secondo: cresce con la
+ * grandezza, così un personaggio grande non scivola e uno piccolo non corre.
+ * Un VRM fa passi veri, che devono coprire la strada.
+ */
+const WALK_SPEED = { images: 42 / CHARACTER, vrm: 0.25 };
+/** Quanto ci mette a prendere il passo. */
+const WALK_RAMP_MS = 500;
+/** Al bordo dello schermo si gira sul posto prima di ripartire. */
+const TURN_PAUSE_MS = 450;
+/** Quanto dura un gesto: salutare, indicare. */
+const GESTURE_MS = { wave: 2600, point: 3400 };
 const FRAME_MS = 33;
 /** Un trascinamento comincia dopo qualche pixel: prima è un clic. */
 const DRAG_THRESHOLD = 4;
@@ -105,6 +119,10 @@ function clampSize(value: number): number {
   return Math.min(CHARACTER_SIZE_MAX, Math.max(CHARACTER_SIZE_MIN, Math.round(value * 100) / 100));
 }
 
+/** Un gesto in corso: fino a quando, il punto da indicare (pixel CSS della
+ * finestra) e da che parte. */
+type ActiveGesture = { kind: Gesture["kind"]; until: number; at: [number, number] | null; side: number };
+
 /** Una carezza: un tocco nella parte alta del personaggio. */
 const HEAD_SHARE = 0.25;
 
@@ -125,6 +143,13 @@ export function Companion() {
   const [ghost, setGhost] = useState(false);
   /** «Modifica altezza» aperto, con le misure provate. */
   const [resize, setResize] = useState<Resize | null>(null);
+  /** Saluta o indica (anche mentre pensa o parla). */
+  const [gesture, setGesture] = useState<ActiveGesture | null>(null);
+  /** Quanto veloce sta camminando, in pixel logici al secondo (per i passi del VRM). */
+  const [walkSpeed, setWalkSpeed] = useState(0);
+  /** L'ultima cosa vista sullo schermo: la zona scelta, `null` = tutto lo
+   * schermo, `undefined` = niente. Serve per sapere dove indicare. */
+  const seenArea = useRef<ScreenArea | null | undefined>(undefined);
   /** Le misure da provare sulla finestra (null = quelle salvate): una
    * richiesta alla volta, sempre l'ultima, così non arrivano in disordine. */
   const trial = useRef<{ next: CharacterSize | null | undefined; busy: boolean }>({ next: undefined, busy: false });
@@ -202,6 +227,39 @@ export function Companion() {
 
   // ── Parlare ──────────────────────────────────────────────────────────
 
+  /**
+   * Un gesto: salutare, oppure indicare. Il punto da indicare è in percentuale
+   * di quello che ha visto (la zona scelta o lo schermo intero); senza punto,
+   * il centro.
+   */
+  const doGesture = useCallback(async (g: Gesture) => {
+    if (g.kind === "wave") {
+      setGesture({ kind: "wave", until: Date.now() + GESTURE_MS.wave, at: null, side: 1 });
+      return;
+    }
+    try {
+      let area = seenArea.current ?? null;
+      if (!area) {
+        const monitor = await currentMonitor();
+        if (!monitor) return;
+        area = { x: monitor.position.x, y: monitor.position.y, width: monitor.size.width, height: monitor.size.height };
+      }
+      const [px, py] = g.at ?? [50, 50];
+      const win = getCurrentWindow();
+      const [origin, scale] = await Promise.all([win.outerPosition(), win.scaleFactor()]);
+      const x = (area.x + (area.width * px) / 100 - origin.x) / scale;
+      const y = (area.y + (area.height * py) / 100 - origin.y) / scale;
+      setGesture({
+        kind: "point",
+        until: Date.now() + GESTURE_MS.point,
+        at: [x, y],
+        side: x >= window.innerWidth / 2 ? 1 : -1,
+      });
+    } catch {
+      // Senza schermo o finestra non indica: non è grave.
+    }
+  }, []);
+
   /** Manda un messaggio; con `look` prima guarda lo schermo, tutto o la zona
    * scelta (il messaggio può mancare). */
   const send = useCallback(async (message: string, look = false, area: ScreenArea | null = null) => {
@@ -210,12 +268,21 @@ export function Companion() {
     setMood((m) => ({ ...m, walking: 0, calm: 0, sleeping: false }));
     setBubble({ ...CLOSED, open: true, status: "thinking", heard: text || t("Guarda lo schermo") });
     setDraft("");
+    if (look) seenArea.current = area;
+    // Lo saluti: ti saluta con la mano, mentre pensa alla risposta.
+    if (isGreeting(text)) doGesture({ kind: "wave" });
     let raw = "";
     let emotion: string | null = null;
+    let gestured = false;
     const speak = settingsRef.current?.speak ?? false;
     const extra = Object.keys(avatarRef.current?.emotions ?? {});
     const show = (done: boolean) => {
-      const taken = takeEmotion(raw, extra);
+      const gestureTaken = takeGesture(raw);
+      if (gestureTaken.gesture && !gestured) {
+        gestured = true;
+        doGesture(gestureTaken.gesture);
+      }
+      const taken = takeEmotion(done ? gestureTaken.text : withoutOpenTag(gestureTaken.text), extra);
       if (taken.emotion && taken.emotion !== emotion) {
         emotion = taken.emotion;
         setMoment({ state: emotion, until: Date.now() + 60_000 });
@@ -241,7 +308,7 @@ export function Companion() {
     }
     // L'emozione resta ancora un po' dopo la risposta.
     if (emotion) setMoment({ state: emotion, until: Date.now() + EMOTION_MS });
-  }, []);
+  }, [doGesture]);
 
   /**
    * Parla di sua iniziativa (fase 4): il fumetto si apre solo quando c'è
@@ -255,20 +322,28 @@ export function Companion() {
       if (reminder) companionApi.reminderFallback(occasion.text).catch(() => {});
       return;
     }
-    if (occasion.kind === "greeting") setMoment({ state: "wave", until: Date.now() + 3500 });
+    if (occasion.kind === "greeting") doGesture({ kind: "wave" });
+    // Un commento sullo schermo: ha guardato lo schermo intero.
+    if (occasion.kind === "screen" || occasion.kind === "noticed") seenArea.current = null;
     if (reminder) setMoment({ state: "surprised", until: Date.now() + 2500 });
     setMood((m) => ({ ...m, walking: 0, calm: 0, sleeping: false }));
     let raw = "";
     let emotion: string | null = null;
     let shown = false;
+    let gestured = false;
     const speak = settingsRef.current?.speak ?? false;
     const extra = Object.keys(avatarRef.current?.emotions ?? {});
     const show = (done: boolean) => {
-      const taken = takeEmotion(raw, extra);
+      const gestureTaken = takeGesture(raw);
+      const taken = takeEmotion(done ? gestureTaken.text : withoutOpenTag(gestureTaken.text), extra);
       const reply = bubbleText(taken.text);
       // "[silenzio]" arriva a pezzi: finché può esserlo, non si mostra nulla.
       if (!shown && (reply.trim() === "" || reply.trim().startsWith("["))) return;
       shown = true;
+      if (gestureTaken.gesture && !gestured) {
+        gestured = true;
+        doGesture(gestureTaken.gesture);
+      }
       if (taken.emotion && taken.emotion !== emotion) {
         emotion = taken.emotion;
         setMoment({ state: emotion, until: Date.now() + 60_000 });
@@ -457,25 +532,48 @@ export function Companion() {
 
   // ── Il cammino ───────────────────────────────────────────────────────
 
-  const walking = mood.walking > 0 && !dragging && !moment && !engaged;
+  const walking = mood.walking > 0 && !dragging && !moment && !gesture && !engaged;
   useEffect(() => {
     if (!walking || !settings) return;
     let stopped = false;
     let last = performance.now();
     let x: number | null = null;
+    let started = last;
+    let pauseUntil = 0;
+    let reported = -1;
+    const report = (speed: number) => {
+      const rounded = Math.round(speed);
+      if (rounded === reported) return;
+      reported = rounded;
+      setWalkSpeed(rounded);
+    };
     const frame = window.setInterval(async () => {
       const g = ground.current;
       if (stopped || !g) return;
       const now = performance.now();
       const dt = (now - last) / 1000;
       last = now;
+      // Si gira sul posto, poi riparte.
+      if (now < pauseUntil) {
+        report(0);
+        return;
+      }
       if (x === null) x = g.windowX;
-      const id = avatarRef.current?.id ?? "";
-      const characterWidth = CHARACTER * settings.scale * characterSize(settings, id).width * g.scaleFactor;
-      const result = step(x, moodRef.current.direction, WALK_SPEED * g.scaleFactor * dt, walkBounds(g, characterWidth));
+      const avatar = avatarRef.current;
+      const shape = characterSize(settings, avatar?.id ?? "");
+      const vrm = avatar?.type === "vrm";
+      const characterWidth = CHARACTER * settings.scale * shape.width * g.scaleFactor;
+      const characterHeight = CHARACTER * settings.scale * shape.height * (vrm ? VRM_TALL : 1);
+      // Prende il passo piano piano, non parte di scatto.
+      const ramp = Math.min(1, (now - started) / WALK_RAMP_MS);
+      const speed = (vrm ? WALK_SPEED.vrm : WALK_SPEED.images) * characterHeight * moodRef.current.pace * ramp;
+      report(speed);
+      const result = step(x, moodRef.current.direction, speed * g.scaleFactor * dt, walkBounds(g, characterWidth));
       x = result.x;
       if (result.direction !== moodRef.current.direction) {
         setMood((m) => ({ ...m, direction: result.direction }));
+        pauseUntil = now + TURN_PAUSE_MS;
+        started = pauseUntil;
       }
       const target = { x: Math.round(x), y: groundY(g) };
       if (target.x === g.windowX && target.y === g.windowY) return;
@@ -488,8 +586,16 @@ export function Companion() {
     return () => {
       stopped = true;
       window.clearInterval(frame);
+      setWalkSpeed(0);
     };
   }, [walking, settings]);
+
+  // I gesti finiscono da soli.
+  useEffect(() => {
+    if (!gesture) return;
+    const timer = window.setTimeout(() => setGesture(null), Math.max(0, gesture.until - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [gesture]);
 
   // Gli stati di un momento finiscono da soli.
   useEffect(() => {
@@ -606,15 +712,24 @@ export function Companion() {
   // Con la vista in pausa, da fermo mostra che non guarda.
   const resting = moodState(mood);
   const restState = paused && resting === "idle" ? "noLook" : resting;
+  // Un gesto (saluto, indicare) vale anche mentre pensa o parla.
+  const gestureState = gesture && gesture.until > Date.now() ? gesture.kind : null;
   const state = dragging
     ? "drag"
     : bubble.status === "listening"
       ? "listen"
-      : bubble.status === "thinking"
-        ? "think"
-        : speaking
-          ? talkState
-          : (momentState ?? (bubble.status === "answering" ? talkState : restState));
+      : (gestureState ??
+        (bubble.status === "thinking"
+          ? "think"
+          : speaking
+            ? talkState
+            : (momentState ?? (bubble.status === "answering" ? talkState : restState))));
+  // Seduto a guardarti (o su un fianco) si gira verso il centro dello schermo,
+  // dove lavori; mentre indica, verso quello che indica.
+  const g = ground.current;
+  const towardScreen = g && g.workX + g.workWidth / 2 < g.windowX + g.windowWidth / 2 ? -1 : 1;
+  const poseDirection =
+    state === "point" && gesture ? gesture.side : state === "sitWatch" || state === "sitSide" ? towardScreen : mood.direction;
   const size = CHARACTER * settings.scale;
   // Altezza e larghezza del personaggio: quelle che stai provando, o le salvate.
   const shape = resize ?? characterSize(settings, avatar.id);
@@ -830,11 +945,13 @@ export function Companion() {
             <VrmCharacter
               avatar={avatar}
               state={state}
-              direction={mood.direction}
+              direction={poseDirection}
               speaking={speaking}
               width={width}
               height={height}
               renderWidth={size * shape.height}
+              walkSpeed={state === "walk" ? walkSpeed : 0}
+              point={state === "point" && gesture ? gesture.at : null}
               onArea={vrmMoved}
               onError={vrmFailed}
               pointer={pointer}

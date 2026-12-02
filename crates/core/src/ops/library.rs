@@ -20,6 +20,13 @@ impl Core {
         Ok(models::scan(&folders))
     }
 
+    /// I file di supporto delle cartelle che non vanno con nessun modello
+    /// (ADR 0037): l'utente sa che cosa occupa il disco e li può cancellare.
+    pub fn orphan_support_files(&self) -> Result<Vec<models::SupportFile>> {
+        let folders: Vec<PathBuf> = self.model_folders()?.iter().map(PathBuf::from).collect();
+        Ok(models::scan_library(&folders).orphans)
+    }
+
     /// File del preset. `model_key` è il percorso del file per un modello
     /// locale, oppure `cloud:<provider>:<modello>` per uno cloud.
     pub(crate) fn preset_path(&self, model_key: &str) -> PathBuf {

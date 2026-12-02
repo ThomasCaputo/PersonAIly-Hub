@@ -11,6 +11,9 @@ type Props = {
   /** Parametri accettati dal modello; `null` = tutti (modello locale). */
   supported: string[] | null;
   onChange: (preset: Preset) => void;
+  /** I parametri qui sotto sono solo di questa chat (non del modello). */
+  ownSampling: boolean;
+  onOwnSamplingChange: (own: boolean) => void;
   /** Il prompt di sistema è della conversazione, non del modello. */
   systemPrompt: string;
   onSystemPromptChange: (prompt: string) => void;
@@ -55,6 +58,8 @@ export function ParamsPanel({
   loaded,
   supported,
   onChange,
+  ownSampling,
+  onOwnSamplingChange,
   systemPrompt,
   onSystemPromptChange,
   onOpenModels,
@@ -93,6 +98,18 @@ export function ParamsPanel({
           onChange={(e) => onSystemPromptChange(e.target.value)}
         />
       </div>
+
+      <label className="check">
+        <input type="checkbox" checked={ownSampling} onChange={(e) => onOwnSamplingChange(e.target.checked)} />
+        <span>
+          {t("Parametri solo per questa chat")}
+          <span className="dim block">
+            {ownSampling
+              ? t("Temperatura e gli altri valori qui sotto valgono solo per questa conversazione. Spegnila per tornare a quelli del modello.")
+              : t("Ora sono i parametri del modello: valgono per tutte le chat che lo usano senza parametri propri.")}
+          </span>
+        </span>
+      </label>
 
       {SLIDERS.filter((s) => shows(s.key)).map((s) => (
         <div className="field" key={s.key} title={t(s.hint)}>

@@ -2493,6 +2493,35 @@ fn la_conversazione_ricorda_modello_e_prompt() {
     assert_eq!(setup.model, Some(local));
     assert_eq!(setup.system_prompt, "");
 
+    // Parametri solo per una chat: l'altra resta con quelli del modello, una
+    // ramificazione se li porta dietro, e si possono togliere.
+    assert_eq!(setup.sampling, None);
+    let own = local::SamplingParams {
+        temperature: 1.3,
+        top_k: 7,
+        ..Default::default()
+    };
+    core.set_conversation_sampling(a, Some(&own)).unwrap();
+    assert_eq!(
+        core.conversation_setup(a).unwrap().sampling,
+        Some(own.clone())
+    );
+    assert_eq!(core.conversation_setup(b).unwrap().sampling, None);
+    let bad = local::SamplingParams {
+        temperature: f32::NAN,
+        ..Default::default()
+    };
+    assert!(core.set_conversation_sampling(a, Some(&bad)).is_err());
+    let first = core
+        .store()
+        .add_message(a, "user", "ciao", None)
+        .unwrap()
+        .id;
+    let fork = core.fork_conversation(a, first, "ramo").unwrap().id;
+    assert_eq!(core.conversation_setup(fork).unwrap().sampling, Some(own));
+    core.set_conversation_sampling(a, None).unwrap();
+    assert_eq!(core.conversation_setup(a).unwrap().sampling, None);
+
     drop(core);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -2526,12 +2555,19 @@ fn ogni_personaggio_ha_altezza_e_larghezza_sue() {
 
     // Fuori dai limiti o un personaggio che non c'è: no.
     let huge = CharacterSize {
-        width: 3.0,
+        width: 3.5,
         height: 1.0,
     };
     assert!(core.set_character_size(&pino, Some(huge)).is_err());
     assert!(core.set_character_size("non-esiste", Some(tall)).is_err());
     assert_eq!(core.active_character_size(), tall);
+    // Fino al 300% sì.
+    let max = CharacterSize {
+        width: 3.0,
+        height: 3.0,
+    };
+    core.set_character_size(&pino, Some(max)).unwrap();
+    assert_eq!(core.active_character_size(), max);
 
     // Le misure normali non si salvano: tornano quelle di base.
     core.set_character_size(&pino, Some(CharacterSize::default()))

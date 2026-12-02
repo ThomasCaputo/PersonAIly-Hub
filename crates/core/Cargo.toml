@@ -41,5 +41,6 @@ tokio = { version = "1.54.1", features = ["rt", "macros", "time"] }
 [target."cfg(windows)".dependencies]
 win32job = "2.1.0"
 windows-sys = { version = "0.61.2", features = ["Win32_System_Performance", "Win32_System_LibraryLoader", "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Dwm", "Win32_UI_WindowsAndMessaging", "Win32_System_Threading", "Win32_UI_Shell"] }
-# Le voci di Windows (ADR 0032), dalle API WinRT di sintesi vocale.
-windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_System_WinRT"] }
+# Le voci di Windows (ADR 0032), dalle API WinRT di sintesi vocale; i tipi di
+# Media Foundation per gli MP3 (ADR 0039), le cui funzioni si caricano a mano.
+windows = { version = "0.62.2", features = ["Media_Core", "Media_SpeechSynthesis", "Storage_Streams", "Foundation", "Foundation_Collections", "Win32_System_WinRT", "Win32_Media_MediaFoundation"] }

@@ -68,6 +68,19 @@ serve. Sotto la chat una barra mostra quanto è pieno.
 **Immagini.** Alcuni modelli leggono le immagini grazie a un file `mmproj`: scaricalo insieme
 al modello e, al caricamento, spunta il componente visivo.
 
+**Più veloce con MTP.** Alcuni modelli (come Gemma 4) hanno accanto una piccola «testa» di
+previsione di più token (`mtp-….gguf`): propone i token successivi e il modello li controlla
+tutti insieme, così risponde quasi il doppio più in fretta, con le stesse risposte. L'app la
+riconosce da sola, la scarica insieme al modello e la usa di base; si spegne nella scheda del
+modello, in **Accelerazione e aggiunte**. Lì trovi anche il **modello bozza** (un modello più
+piccolo con lo stesso vocabolario, per i modelli senza testa MTP) e gli **adattatori LoRA**
+che stanno accanto al modello. I file di supporto che non vanno con nessun modello sono elencati
+in fondo ai modelli locali.
+
+**Aggiornare llama.cpp.** In Modelli → Motore l'app ti dice se c'è una versione stabile più
+recente di llama.cpp e la installa con **Aggiorna**, accanto a quella di prima, che resta: se
+un modello non si carica più, elimina la versione nuova per tornare indietro.
+
 **Scaricamento automatico.** In Modelli → Motore puoi far scaricare il modello dopo qualche
 minuto senza uso, per liberare la memoria.
 
@@ -117,6 +130,10 @@ premi **Aggiorna modelli**.
   modello, e il prompt di sistema, che invece è della conversazione: ognuna ha il suo e una
   nuova parte vuota. Anche il modello scelto resta legato alla conversazione e si ritrova
   riaprendola. I preset con nome (parametri e prompt) si esportano e importano.
+- **Parametri solo per questa chat:** con la casella in cima ai parametri accesa, temperatura,
+  top-p e gli altri valgono solo per la conversazione aperta (partono da quelli del modello e
+  li cambi senza toccare le altre chat); una ramificazione se li porta dietro. Spenta,
+  tornano quelli del modello.
 - **Confronto:** la pagina omonima manda lo stesso messaggio a due modelli affiancati. Le due conversazioni sono temporanee: con «Salva come conversazione» (o «Salva entrambe») le tieni nella chat, le altre si cancellano con «Nuovo confronto» o chiudendo l'app.
 
 ## Agenti e permessi
@@ -357,6 +374,38 @@ mentre si trascrive un file, la dettatura non è disponibile finché il file non
 Gli audio allegati in chat passano davanti ai file in coda nella pagina Trascrizione: partono
 appena finisce il lavoro in corso.
 
+## Sintesi vocale
+
+La pagina **Sintesi vocale** (nella barra laterale, dopo Trascrizione) legge un testo con
+le voci dell'app e lo salva in un file **MP3** o **WAV**, da ascoltare altrove o
+condividere. Tutto avviene sul tuo computer.
+
+1. **Incolla** il testo o **apri un file** `.txt` o `.md` (in UTF-8), fino a 200.000
+   caratteri (circa 3-4 ore di parlato). Il Markdown si legge come in chat: blocchi di
+   codice e tabelle si annunciano e si saltano.
+2. Scegli **lingua** (di base si riconosce dal testo), **voce** (di base quella di
+   Impostazioni → Voce per quella lingua) e **velocità**. Accanto a una voce Piper c'è la
+   sua **licenza**: Miro, Ryan e Lessac non permettono l'uso commerciale del file.
+3. **Ascolta l'inizio** fa sentire le prime frasi; **Crea il file…** chiede dove salvarlo,
+   in **MP3** (128 kbps, di base) o **WAV** (senza perdita, circa 5 volte più grande).
+
+I file si creano uno alla volta, una frase dopo l'altra, con l'avanzamento e il tempo che
+manca; **Interrompi** ferma il lavoro e cancella il file a metà. La lettura in chat e la
+voce del companion non aspettano i file lunghi. A file finito, **Mostra nella cartella** lo
+apre in Esplora file.
+
+L'MP3 usa il codificatore di Windows: nelle edizioni "N" di Windows serve il **Media
+Feature Pack** (Impostazioni → App → Funzionalità facoltative); senza, si può salvare in
+WAV.
+
+**Dai modelli**: con gli strumenti sui file accesi e una cartella concessa, un modello può
+creare un file audio con lo strumento **create_audio** ("leggimi questo riassunto in un
+MP3"), dentro le cartelle concesse e con la stessa conferma della scrittura di un file.
+
+**Dall'API locale**: `POST /v1/audio/speech` funziona come quello di OpenAI (`input`,
+`voice`, `response_format` `mp3` o `wav`, `speed`) e risponde con il file; `voice` è il
+nome o l'id di una voce dell'app (elenco con `GET /api/voices`), oppure `auto`.
+
 ## Companion sul desktop
 
 Un personaggio che vive sul desktop, in una finestra trasparente sempre in primo piano. Si
@@ -368,8 +417,22 @@ solo all'avvio dell'app.
   sveglia contento. I clic passano alle finestre sotto, tranne sul personaggio.
 - **Spostarlo:** trascinalo dove vuoi e resta lì, anche dopo un riavvio. Lasciato vicino al
   bordo basso torna a camminare; "Passeggia da solo" si spegne dalla pagina o dal suo menu.
-- **Il suo menu:** tasto destro sul personaggio (apri l'app, passeggia, nascondi). Doppio
-  clic apre PersonAIly Hub.
+- **Il suo menu:** tasto destro sul personaggio (apri l'app, passeggia, modifica altezza,
+  nascondi). Doppio clic apre PersonAIly Hub.
+- **Modifica altezza:** dal menu del tasto destro, due cursori per altezza e larghezza del
+  personaggio (dal 50% al 300%), che cambia mentre li muovi e si salva con «Salva». Ogni
+  personaggio ha le sue misure; si moltiplicano per la Grandezza della pagina. Con
+  «Mantieni le proporzioni» spento il personaggio si allunga o si allarga.
+- **Si siede in modi diversi:** di lato girato verso lo schermo a guardare quello che fai, a
+  gambe incrociate, su un fianco appoggiato a una mano, abbracciando le ginocchia, o con le
+  ginocchia su; ogni tanto cambia posizione. Con un personaggio a immagini servono le
+  immagini di quegli stati (se mancano usa quella da seduto).
+- **Gesti:** se il tuo messaggio comincia con un saluto («Ciao», «Buongiorno», «Hey»…) ti
+  saluta con la mano mentre pensa alla risposta; il modello può salutare anche da sé con
+  `[saluta]`. Quando commenta qualcosa che ha visto sullo schermo può indicarlo con
+  `[indica]` o `[indica:x,y]` (x e y in percentuale della schermata): un personaggio VRM
+  alza il braccio verso quel punto e lo guarda; uno a immagini mostra l'immagine «Indica», se
+  ce l'ha.
 - **Non si vede nelle catture dello schermo:** né nelle tue né, più avanti, in quelle che
   farà lui per guardare lo schermo.
 
@@ -426,7 +489,8 @@ o 1.0, fino a 250 MB): l'app ne fa un pacchetto, con il nome e l'autore scritti 
 poi aggiungi carattere e voce come per ogni altro personaggio.
 
 - **Cosa fa:** respira e ondeggia appena, sbatte le palpebre, segue il mouse con la testa e
-  con gli occhi, si gira verso dove cammina, si siede e si addormenta, penzola quando lo
+  con gli occhi, si gira verso dove cammina (con passi veri: ginocchia, piedi, bacino e
+  braccia che si muovono insieme, al ritmo della strada che fa), si siede e si addormenta, penzola quando lo
   trascini, e capelli e vestiti si muovono con la fisica del modello (anche quando la
   finestra si sposta). Mentre parla la bocca segue la voce; mentre pensa guarda in alto;
   quando non guarda lo schermo chiude gli occhi e gira la testa.
@@ -493,7 +557,12 @@ Nella pagina Companion, sezione **Iniziativa**:
   di notifica o dalla pagina.
 - **Di che cosa parla:** ti saluta quando torni dopo una pausa lunga, ti avvisa prima delle
   pianificazioni e quando un agente pianificato ha finito, ti propone una pausa dopo un'ora o
-  due di uso continuo, commenta lo schermo ogni tanto (spento di base). Se lo permetti, sa il
+  due di uso continuo, commenta lo schermo ogni tanto (spento di base). Con «Si accorge
+  quando sullo schermo cambia qualcosa» (spento di base) ogni minuto dà un colpo d'occhio, una
+  miniatura in grigi che non lascia il PC: se lo schermo è cambiato parecchio lo guarda
+  davvero e lo commenta solo se c'è qualcosa di interessante (al massimo ogni 12 minuti).
+  Quando il mouse resta fermo per qualche secondo, un personaggio VRM smette di seguirlo e
+  si guarda un po' intorno, o guarda te. Se lo permetti, sa il
   **nome** del programma in primo piano, mai il titolo.
 - **Non carica mai un modello da solo:** se il suo modello locale non è caricato, aspetta. Con
   un modello cloud ogni intervento conta nel limite di spesa. Se non ha niente da dire, non

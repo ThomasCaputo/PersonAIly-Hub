@@ -126,7 +126,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             &args[1],
             &model.name,
             &params,
-            None,
+            &app_core::local::Support::default(),
             model.thinking,
             model.yarn_native_context(),
         )

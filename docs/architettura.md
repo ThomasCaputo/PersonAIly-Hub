@@ -215,12 +215,13 @@ Tutto in `%APPDATA%\<nome app>\` (cartella equivalente sulle altre piattaforme):
 Due famiglie di endpoint, solo su `127.0.0.1` (porta preferita 41241), con token:
 
 - `/v1/...` — compatibile con OpenAI, per i programmi esistenti: `GET /v1/models`,
-  `POST /v1/chat/completions`. Senza archivio: la cronologia la manda il client. Modelli:
+  `POST /v1/chat/completions`, `POST /v1/audio/speech` (testo in MP3 o WAV con le voci
+  dell'app, [ADR 0039](adr/0039-sintesi-vocale-in-file.md)). Senza archivio: la cronologia la manda il client. Modelli:
   `local` (il principale), `local/<nome del file>` (un modello caricato preciso) oppure
   `<provider>/<modello>`;
 - `/api/...` — API propria: conversazioni, invio di messaggi con strumenti e conferme
   (`POST /api/tool-requests`), modelli, caricamento e scaricamento, agenti e sessioni,
-  pianificazioni (`/api/schedules`),
+  pianificazioni (`/api/schedules`), voci della sintesi vocale (`GET /api/voices`),
   registro delle azioni, chiusura del nucleo senza interfaccia. Le risposte in corso
   arrivano via Server-Sent Events (`text`, `reasoning`, `saved`, `toolRequest`, `modelSwitch`, `done`,
   `error`); lo stato degli agenti si legge con `GET /api/sessions/{id}/live`.

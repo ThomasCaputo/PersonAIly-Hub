@@ -67,6 +67,18 @@ memory. A bar under the chat shows how full it is.
 **Images.** Some models read images through an `mmproj` file: download it with the model and
 tick the vision component when loading.
 
+**Faster with MTP.** Some models (like Gemma 4) come with a small multi-token prediction "head"
+(`mtp-….gguf`): it proposes the next tokens and the model checks them all at once, so it answers
+almost twice as fast, with the same answers. The app recognizes it by itself, downloads it with
+the model and uses it by default; switch it off in the model's card, under **Speed-ups and
+add-ons**. There you also find the **draft model** (a smaller model with the same vocabulary,
+for models without an MTP head) and the **LoRA adapters** next to the model. Support files that
+go with no model are listed at the bottom of the local models.
+
+**Updating llama.cpp.** In Models → Engine the app tells you when a newer stable version of
+llama.cpp is out and installs it with **Update**, next to the previous one, which stays: if a
+model no longer loads, delete the new version to go back.
+
 **Automatic unload.** In Models → Engine the model can be unloaded after a few idle minutes to
 free the memory.
 
@@ -113,6 +125,10 @@ OpenRouter, Groq, Mistral, Google AI Studio…). Paste the API key and press **R
   and the system prompt, which belongs to the conversation instead: each one has its own and a
   new one starts empty. The chosen model also stays with the conversation and comes back when
   you reopen it. Named presets (parameters and prompt) can be exported and imported.
+- **Parameters for this chat only:** with the box at the top of the parameters on,
+  temperature, top-p and the rest apply only to the open conversation (they start from the
+  model's ones and you change them without touching other chats); a branch takes them along.
+  Turned off, the model's ones apply again.
 - **Compare:** the page of that name sends the same message to two models side by side. Both conversations are temporary: "Save as conversation" (or "Save both") keeps them in the chat, the others are deleted with "New comparison" or when you close the app.
 
 ## Agents and permissions
@@ -349,6 +365,37 @@ that case dictation is not available while a file is being transcribed.
 Audio attached in the chat goes ahead of the files queued on the Transcription page: it
 starts as soon as the current job finishes.
 
+## Text to speech
+
+The **Text to speech** page (in the sidebar, after Transcription) reads a text with the
+app's voices and saves it as an **MP3** or **WAV** file, to listen to elsewhere or share.
+Everything happens on your computer.
+
+1. **Paste** the text or **open a file** `.txt` or `.md` (UTF-8), up to 200,000
+   characters (about 3-4 hours of speech). Markdown is read as in the chat: code blocks and
+   tables are announced and skipped.
+2. Choose the **language** (detected from the text by default), the **voice** (by default
+   the one in Settings → Voice for that language) and the **speed**. Next to a Piper voice
+   you see its **license**: Miro, Ryan and Lessac don't allow commercial use of the file.
+3. **Listen to the beginning** plays the first sentences; **Create the file…** asks where to
+   save it, as **MP3** (128 kbps, the default) or **WAV** (lossless, about 5 times larger).
+
+Files are created one at a time, sentence by sentence, with progress and the time left;
+**Stop** ends the job and deletes the half-written file. Reading in the chat and the
+companion's voice never wait for long files. When a file is done, **Show in folder** opens
+it in File Explorer.
+
+MP3 uses the Windows encoder: on "N" editions of Windows you need the **Media Feature
+Pack** (Settings → Apps → Optional features); without it you can save as WAV.
+
+**From models**: with the file tools on and a granted folder, a model can create an audio
+file with the **create_audio** tool ("read this summary to me as an MP3"), inside the
+granted folders and with the same approval as writing a file.
+
+**From the local API**: `POST /v1/audio/speech` works like OpenAI's (`input`, `voice`,
+`response_format` `mp3` or `wav`, `speed`) and returns the file; `voice` is the name or id
+of one of the app's voices (list with `GET /api/voices`), or `auto`.
+
 ## Companion on the desktop
 
 A character that lives on the desktop, in a transparent window always on top. Turn it on
@@ -360,8 +407,22 @@ itself when the app starts.
   it wakes up happy. Clicks pass through to the windows below, except on the character.
 - **Moving it:** drag it anywhere and it stays there, also after a restart. Dropped near the
   bottom edge it walks again; "Walk around" can be turned off from the page or its menu.
-- **Its menu:** right-click the character (open the app, walk around, hide). Double-click
-  opens PersonAIly Hub.
+- **Its menu:** right-click the character (open the app, walk around, change size, hide).
+  Double-click opens PersonAIly Hub.
+- **Change size:** from the right-click menu, two sliders for the character's height and
+  width (from 50% to 300%); it changes while you move them and is saved with “Save”. Each
+  character keeps its own size, multiplied by the Size on the page. With “Keep proportions”
+  off the character gets taller or wider.
+- **It sits in different ways:** sideways, turned toward the screen to watch what you do,
+  cross-legged, on one side leaning on a hand, hugging its knees, or with its knees up; now
+  and then it changes position. A character made of images needs the images of those states
+  (if they are missing it uses the sitting one).
+- **Gestures:** if your message starts with a greeting (“Hi”, “Good morning”, “Hey”…) it
+  waves at you while it thinks of the reply; the model can also wave by itself with
+  `[wave]`. When it comments on something it saw on the screen it can point at it with
+  `[point]` or `[point:x,y]` (x and y as percentages of the screenshot): a VRM character
+  raises its arm toward that spot and looks at it; an image character shows its “Pointing”
+  image, if it has one.
 - **It does not show in screen captures:** neither yours nor, later, the ones it will take
   to look at the screen.
 
@@ -418,7 +479,8 @@ up to 250 MB): the app wraps it in a package, with the name and author written i
 model; then add the personality and the voice as for any other character.
 
 - **What it does:** it breathes and sways a little, blinks, follows the mouse with its head
-  and eyes, turns toward where it walks, sits and falls asleep, dangles when you drag it,
+  and eyes, turns toward where it walks (with real steps: knees, feet, hips and arms moving
+  together, in time with the distance it covers), sits and falls asleep, dangles when you drag it,
   and its hair and clothes move with the model's physics (also when the window moves). While
   it speaks its mouth follows the voice; while it thinks it looks up; when it doesn't look at
   the screen it closes its eyes and turns its head.
@@ -485,7 +547,12 @@ On the Companion page, **Initiative** section:
   notification area or the page.
 - **What it talks about:** it greets you when you come back after a long break, warns you
   before schedules and when a scheduled agent has finished, suggests a break after an hour or
-  two of continuous use, comments on the screen now and then (off by default). If you allow
+  two of continuous use, comments on the screen now and then (off by default). With
+  "Notices when something changes on the screen" (off by default) it takes a glance every
+  minute, a grey thumbnail that never leaves the PC: if the screen changed a lot it really
+  looks and comments only if there's something interesting (at most every 12 minutes). When
+  the mouse stays still for a few seconds, a VRM character stops following it and looks
+  around a little, or looks at you. If you allow
   it, it knows the **name** of the program in the foreground, never the title.
 - **It never loads a model by itself:** if its local model isn't loaded, it waits. With a
   cloud model every message counts towards the spending limit. If it has nothing to say,

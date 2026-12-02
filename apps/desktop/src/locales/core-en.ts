@@ -129,6 +129,16 @@ export const CORE_EN: Record<string, string> = {
   "Sessione non trovata: forse è stata eliminata.": "Session not found: it may have been deleted.",
   "Troppi rinvii: il sito non porta a una pagina.": "Too many redirects: the site does not lead to a page.",
   "Un'installazione è già in corso.": "An installation is already in progress.",
+  "Il modello bozza scelto non va con questo modello: serve un modello più piccolo con lo stesso vocabolario.":
+    "The chosen draft model does not go with this model: it needs a smaller model with the same vocabulary.",
+  "Un adattatore LoRA scelto non c'è più accanto al modello: toglilo nella scheda del modello.":
+    "A chosen LoRA adapter is no longer next to the model: remove it in the model's card.",
+  "Il percorso di un adattatore LoRA contiene una virgola: llama.cpp non lo sa leggere. Rinomina la cartella o il file.":
+    "The path of a LoRA adapter contains a comma: llama.cpp cannot read it. Rename the folder or the file.",
+  "llama-server non ha accettato la forza degli adattatori LoRA.": "llama-server did not accept the strength of the LoRA adapters.",
+  "Non c'è una versione più recente di llama.cpp da installare.": "There is no newer version of llama.cpp to install.",
+  "La release più recente di llama.cpp non ha ancora i file per questa variante.":
+    "The latest llama.cpp release does not have the files for this variant yet.",
   "Si possono leggere solo pagine http:// o https://.": "Only http:// or https:// pages can be read.",
   "Indirizzo non valido.": "Invalid address.",
   "Il file scelto non è un backup di PersonAIly Hub.": "The chosen file is not a PersonAIly Hub backup.",
@@ -344,7 +354,8 @@ export const CORE_EN: Record<string, string> = {
   "Scegli un'immagine PNG, GIF, WebP, SVG o JPEG.": "Choose a PNG, GIF, WebP, SVG or JPEG image.",
   "L'immagine è troppo grande (al massimo 20 MB).": "The image is too big (at most 20 MB).",
   "La grandezza del companion va da 0,5 a 2.": "The companion's size goes from 0.5 to 2.",
-  "Altezza e larghezza del personaggio vanno dal 50% al 200%.": "The character's height and width go from 50% to 200%.",
+  "Parametri di generazione non validi.": "Invalid generation parameters.",
+  "Altezza e larghezza del personaggio vanno dal 50% al 300%.": "The character's height and width go from 50% to 300%.",
   "Al massimo 240 minuti prima di dormire.": "At most 240 minutes before sleeping.",
   "La voce Piper del personaggio è un modello .onnx con il suo tokens.txt.":
     "The character's Piper voice is an .onnx model with its tokens.txt.",
@@ -372,6 +383,21 @@ export const CORE_EN: Record<string, string> = {
   "Il modello non ha risposto.": "The model didn't answer.",
   "Scrivi due righe sul personaggio.": "Write a couple of lines about the character.",
   "La descrizione è troppo lunga: al massimo 2000 caratteri.": "The description is too long: at most 2000 characters.",
+  // Sintesi vocale in file (ADR 0039)
+  "Windows non ha il codificatore MP3 (Media Foundation): nelle edizioni \"N\" si aggiunge con il Media Feature Pack (Impostazioni → App → Funzionalità facoltative). Intanto puoi salvare in WAV.":
+    "Windows has no MP3 encoder (Media Foundation): on \"N\" editions add it with the Media Feature Pack (Settings → Apps → Optional features). Meanwhile you can save as WAV.",
+  "Si possono aprire solo file .txt e .md.": "Only .txt and .md files can be opened.",
+  "Il file non è in UTF-8: salvalo in UTF-8 e riprova.": "The file is not in UTF-8: save it as UTF-8 and try again.",
+  "Non c'è niente da leggere in questo testo.": "There is nothing to read in this text.",
+  "Lingua non disponibile: scegli italiano o inglese.": "Language not available: choose Italian or English.",
+  "Scegli dove salvare il file audio.": "Choose where to save the audio file.",
+  "La destinazione è una cartella, non un file.": "The destination is a folder, not a file.",
+  "La cartella in cui salvare il file audio non esiste.": "The folder to save the audio file in does not exist.",
+  "Il file audio non c'è più.": "The audio file is no longer there.",
+  "La creazione del file audio è stata interrotta.": "Creating the audio file was interrupted.",
+  "Il file WAV supererebbe i 4 GB: usa l'MP3 o dividi il testo.": "The WAV file would exceed 4 GB: use MP3 or split the text.",
+  "Su questo sistema la sintesi vocale salva solo in WAV, per ora.": "On this system text to speech saves only as WAV, for now.",
+  "La creazione di file audio non è disponibile qui.": "Creating audio files is not available here.",
 };
 
 /** Testi con parti variabili: espressione → sostituzione, provate in ordine. */
@@ -433,6 +459,13 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
   [/^Sessione (\d+) di (.*?), stato: (\w+)\.(.*)$/s, "Session $1 of $2, status: $3.$4"],
   [/^Ripristino non riuscito per:\n(.*)$/s, "Restore failed for:\n$1"],
   [/^Scrivere il file (.*) \((\d+) caratteri\)$/s, "Write the file $1 ($2 characters)"],
+  [/^Creare il file audio (.*) \((\d+) caratteri da leggere\)$/s, "Create the audio file $1 ($2 characters to read)"],
+  [/^Creato il file audio (.*) \((.*)\)\.$/s, "Created the audio file $1 ($2)."],
+  [
+    /^Il testo è troppo lungo: al massimo (\d+) caratteri \(circa 3-4 ore di parlato\)\.$/s,
+    "The text is too long: at most $1 characters (about 3-4 hours of speech).",
+  ],
+  [/^Voce sconosciuta: (.*?)\. Le voci disponibili: (.*)\.$/s, "Unknown voice: $1. Available voices: $2."],
   [/^Modificare il file (.*)$/s, "Edit the file $1"],
   [/^Cercare sul web: (.*)$/s, "Search the web: $1"],
   [
