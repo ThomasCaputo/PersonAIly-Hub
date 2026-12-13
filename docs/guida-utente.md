@@ -129,7 +129,9 @@ premi **Aggiorna modelli**.
 - Il pannello a destra contiene i parametri (temperatura, top-p, contesto…), salvati per ogni
   modello, e il prompt di sistema, che invece è della conversazione: ognuna ha il suo e una
   nuova parte vuota. Anche il modello scelto resta legato alla conversazione e si ritrova
-  riaprendola. I preset con nome (parametri e prompt) si esportano e importano.
+  riaprendola. I preset con nome (parametri e prompt) si esportano e importano. La
+  conversazione del companion fa eccezione: risponde sempre il suo personaggio, anche se gli
+  scrivi dalla Chat, e il prompt di sistema si cambia dalla pagina Companion.
 - **Parametri solo per questa chat:** con la casella in cima ai parametri accesa, temperatura,
   top-p e gli altri valgono solo per la conversazione aperta (partono da quelli del modello e
   li cambi senza toccare le altre chat); una ramificazione se li porta dietro. Spenta,
@@ -585,10 +587,12 @@ Nella pagina Companion, sezione **Iniziativa**:
 
 ### Scheda del personaggio
 
-Modificando un personaggio, sotto il carattere c'è la **scheda**: chi è, temperamento e
-tratti, come parla (lunghezza delle risposte, emoji, lingua, esempi di battute), che rapporto
-ha con te, i suoi limiti e quanto è chiacchierone. Tutto facoltativo: l'app la trasforma nel
-prompt di sistema. **Mostra il prompt che ne esce**, **Prova** (una domanda al modello senza
+Modificando un personaggio c'è la **scheda**: chi è, temperamento e tratti, come parla
+(lunghezza delle risposte, emoji, lingua, esempi di battute), che rapporto ha con te, i suoi
+limiti e quanto è chiacchierone. Tutto facoltativo: l'app la trasforma nel prompt di sistema.
+Sotto, **Altro sul carattere** accoglie in testo libero quello che non sta nei campi (o tutto
+il carattere, per chi preferisce scriverlo a modo suo, come nei personaggi importati): nel
+prompt va prima della scheda. **Mostra il prompt che ne esce**, **Prova** (una domanda al modello senza
 toccare la sua conversazione) e **Riempi da una descrizione** (la scrive il modello del
 companion da due righe; rileggila prima di salvare).
 

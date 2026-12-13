@@ -108,6 +108,7 @@ impl Core {
             model: model.and_then(|json| serde_json::from_str(&json).ok()),
             system_prompt: system_prompt.unwrap_or_default(),
             sampling: sampling.and_then(|json| serde_json::from_str(&json).ok()),
+            companion: self.is_companion_conversation(conversation_id),
         })
     }
 

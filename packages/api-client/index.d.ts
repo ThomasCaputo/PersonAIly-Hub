@@ -367,7 +367,8 @@ attachments?: Array<string>, model: ModelRef,
  */
 sampling?: SamplingParams, 
 /**
- * Assente: quello della conversazione (vuoto se non ne ha).
+ * Assente: quello della conversazione (vuoto se non ne ha). Nella
+ * conversazione del companion non conta: vale il suo personaggio.
  */
 systemPrompt?: string, };
 

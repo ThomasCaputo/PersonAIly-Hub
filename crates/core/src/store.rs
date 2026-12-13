@@ -232,6 +232,25 @@ const MIGRATIONS: &[&str] = &[
     "
     ALTER TABLE conversations ADD COLUMN sampling TEXT;
     ",
+    // 17 — la galleria della pagina Immagini e video (ADR 0040): il file,
+    //      la descrizione e la richiesta in JSON per rifarla
+    "
+    CREATE TABLE media (
+        id               INTEGER PRIMARY KEY,
+        kind             TEXT    NOT NULL,
+        path             TEXT    NOT NULL,
+        prompt           TEXT    NOT NULL,
+        negative_prompt  TEXT    NOT NULL DEFAULT '',
+        model_id         TEXT    NOT NULL,
+        model_name       TEXT    NOT NULL,
+        origin           TEXT    NOT NULL,
+        seed             INTEGER,
+        width            INTEGER NOT NULL,
+        height           INTEGER NOT NULL,
+        request          TEXT    NOT NULL,
+        created_at       TEXT    NOT NULL DEFAULT (datetime('now'))
+    );
+    ",
 ];
 
 /// Caratteri del risultato conservati nel registro delle azioni.

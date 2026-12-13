@@ -270,10 +270,36 @@ pub fn new_id(name: &str) -> String {
     )
 }
 
+/// L'indirizzo base da salvare: senza spazi ai lati, senza `/` finale e senza
+/// l'endpoint che spesso si incolla al posto dell'indirizzo base
+/// (`…/v1/chat/completions` invece di `…/v1`): l'app lo aggiunge da sé.
+pub fn base_url(kind: ProviderKind, url: &str) -> String {
+    let endpoints: &[&str] = match kind {
+        ProviderKind::OpenaiCompatible => &["/chat/completions", "/models"],
+        ProviderKind::Anthropic => &["/v1/messages", "/v1/models"],
+    };
+    let mut base = url.trim().trim_end_matches('/');
+    for endpoint in endpoints {
+        let cut = base.len().saturating_sub(endpoint.len());
+        if base.is_char_boundary(cut) && base[cut..].eq_ignore_ascii_case(endpoint) {
+            base = base[..cut].trim_end_matches('/');
+            break;
+        }
+    }
+    base.to_string()
+}
+
 /// Controlla i dati inseriti dall'utente prima di salvarli.
 pub fn validate(provider: &Provider) -> Result<()> {
     if provider.name.trim().is_empty() {
         return Err(Error::msg("Dai un nome al provider."));
+    }
+    // Uno spazio dentro l'indirizzo (es. un pezzo di comando incollato per
+    // sbaglio) diventerebbe `%20` e porterebbe a pagine che non esistono.
+    if provider.base().chars().any(char::is_whitespace) {
+        return Err(Error::msg(
+            "L'indirizzo contiene uno spazio: incolla solo l'indirizzo, ad esempio https://api.esempio.com/v1.",
+        ));
     }
     // Si guarda il nome del computer vero, non l'inizio del testo:
     // `http://localhost.altro-sito.it` non è questo computer.
@@ -380,6 +406,39 @@ mod tests {
         assert!(validate(&provider("http://[::1]:8080/v1")).is_ok());
         assert!(validate(&provider("ftp://api.example.com/v1")).is_err());
         assert!(validate(&provider("api.example.com")).is_err());
+        assert!(validate(&provider("https://api.example.com/v1 -s")).is_err());
+    }
+
+    #[test]
+    fn toglie_l_endpoint_incollato_per_sbaglio() {
+        use ProviderKind::{Anthropic, OpenaiCompatible as Openai};
+        let groq = "https://api.groq.com/openai/v1";
+        assert_eq!(base_url(Openai, " https://api.groq.com/openai/v1/ "), groq);
+        assert_eq!(
+            base_url(Openai, "https://api.groq.com/openai/v1/chat/completions"),
+            groq
+        );
+        assert_eq!(
+            base_url(Openai, "https://api.groq.com/openai/v1/models/"),
+            groq
+        );
+        assert_eq!(
+            base_url(Openai, "https://api.example.com/v1/CHAT/Completions"),
+            "https://api.example.com/v1"
+        );
+        // Un percorso che solo somiglia resta com'è.
+        assert_eq!(
+            base_url(Openai, "https://api.example.com/v1/my-models"),
+            "https://api.example.com/v1/my-models"
+        );
+        assert_eq!(
+            base_url(Anthropic, "https://api.anthropic.com/v1/messages"),
+            "https://api.anthropic.com"
+        );
+        assert_eq!(
+            base_url(Anthropic, "https://api.anthropic.com"),
+            "https://api.anthropic.com"
+        );
     }
 
     #[test]

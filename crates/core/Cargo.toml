@@ -34,6 +34,7 @@ thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["process", "sync", "time", "rt", "macros", "net", "io-util"] }
 zip = { version = "9.5.1", default-features = false, features = ["deflate"] }
 jiff = "1.0.3"
+zune-jpeg = "0.5.15"
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["rt", "macros", "time"] }

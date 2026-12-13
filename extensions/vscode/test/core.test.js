@@ -195,3 +195,13 @@ test("completamento in linea: niente doppioni del testo dopo il cursore", () => 
   assert.equal(cleanCompletion("return x;  \n", "\n}"), "return x;");
   assert.equal(cleanCompletion("   \n", ""), "");
 });
+
+test("completamento in linea: riconosce i modelli per il codice", () => {
+  const { looksLikeCodeModel } = require("../out/infill.js");
+  for (const name of ["Qwen2.5 Coder 7B Instruct", "codegemma-7b", "Codestral 22B", "starcoder2-3b", "DeepSeek-Coder-V2-Lite", "Devstral Small", "granite-8b-code-base"]) {
+    assert.equal(looksLikeCodeModel(name), true, name);
+  }
+  for (const name of ["Qwen2.5 7B Instruct", "Gemma 3 1B", "Llama 3.1 8B", "Firefly v5"]) {
+    assert.equal(looksLikeCodeModel(name), false, name);
+  }
+});

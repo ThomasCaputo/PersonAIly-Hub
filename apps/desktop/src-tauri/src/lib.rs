@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex};
 use app_core::DownloadState;
 use app_core::agents::{Agent, AgentSession, LiveState};
 use app_core::chat::ChatEvent;
+use app_core::diffusion::SdVariant;
 use app_core::hub::{HubFile, HubRepo};
 use app_core::instance::InstanceKind;
 use app_core::local::install::{Phase, Progress, Variant};
@@ -22,6 +23,9 @@ use app_core::local::runtime::LoadedModel;
 use app_core::local::{LoadParams, Preset, SamplingParams};
 use app_core::mcp::{McpServerConfig, McpToolInfo};
 use app_core::mcp_oauth::{LoginStart, OAuthStatus};
+use app_core::media::{
+    ImageRequest, MediaActivity, MediaItem, MediaSettings, MediaStatus, SdUpdate, UserModelKind,
+};
 use app_core::models::ModelInfo;
 use app_core::named_presets::NamedPreset;
 use app_core::providers::Provider;
@@ -1199,6 +1203,172 @@ fn save_transcription(core: CoreState<'_>, id: u64, path: String) -> CmdResult<(
         .map_err(text)
 }
 
+// ── Immagini e video (ADR 0040) ─────────────────────────────────────────
+
+#[tauri::command]
+async fn media_status(core: CoreState<'_>) -> CmdResult<MediaStatus> {
+    Ok(core.media_status().await)
+}
+
+#[tauri::command(async)]
+fn media_activity(core: CoreState<'_>) -> MediaActivity {
+    core.media_activity()
+}
+
+#[tauri::command(async)]
+fn set_media_settings(core: CoreState<'_>, settings: MediaSettings) -> CmdResult<()> {
+    core.set_media_settings(&settings).map_err(text)
+}
+
+#[tauri::command]
+async fn media_devices(core: CoreState<'_>) -> CmdResult<Vec<app_core::diffusion::Device>> {
+    core.media_devices().await.map_err(text)
+}
+
+/// Avvia l'installazione e torna subito: avanzamento ed esito sono in
+/// `media_activity`. `latest` prende l'ultima build pubblicata.
+#[tauri::command]
+fn start_sd_install(core: CoreState<'_>, variant: SdVariant, latest: bool) {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = core.install_sd(variant, latest).await;
+    });
+}
+
+#[tauri::command]
+fn dismiss_sd_install(core: CoreState<'_>) {
+    core.dismiss_sd_install();
+}
+
+#[tauri::command]
+async fn check_sd_update(core: CoreState<'_>, force: bool) -> CmdResult<SdUpdate> {
+    core.check_sd_update(force).await.map_err(text)
+}
+
+#[tauri::command]
+async fn remove_sd(core: CoreState<'_>, dir_name: String) -> CmdResult<()> {
+    core.remove_sd(&dir_name).await.map_err(text)
+}
+
+/// Avvia il download e torna subito: l'avanzamento è in `media_activity`.
+#[tauri::command]
+fn start_media_model_download(core: CoreState<'_>, id: String) {
+    let core = core.inner().clone();
+    tauri::async_runtime::spawn(async move {
+        // L'esito, errori compresi, finisce nello stato del download.
+        let _ = core.download_media_model(&id).await;
+    });
+}
+
+#[tauri::command]
+fn cancel_media_download(core: CoreState<'_>, id: String) {
+    core.cancel_media_download(&id);
+}
+
+#[tauri::command]
+fn dismiss_media_download(core: CoreState<'_>, id: String) {
+    core.dismiss_media_download(&id);
+}
+
+#[tauri::command]
+async fn remove_media_model(core: CoreState<'_>, id: String) -> CmdResult<()> {
+    core.remove_media_model(&id).await.map_err(text)
+}
+
+/// Aggiunge un modello di immagini scelto dall'utente (fase 2 dell'ADR 0040).
+#[tauri::command]
+async fn add_media_model(
+    core: CoreState<'_>,
+    path: String,
+    kind: UserModelKind,
+    base: Option<String>,
+    name: String,
+) -> CmdResult<String> {
+    core.add_media_model(&path, kind, base, &name)
+        .await
+        .map_err(text)
+}
+
+#[tauri::command]
+async fn add_media_lora(core: CoreState<'_>, path: String, name: String) -> CmdResult<String> {
+    core.add_media_lora(&path, &name).await.map_err(text)
+}
+
+#[tauri::command]
+async fn remove_media_lora(core: CoreState<'_>, id: String) -> CmdResult<()> {
+    core.remove_media_lora(&id).await.map_err(text)
+}
+
+/// L'immagine di partenza di una modifica, in byte: la pagina la mostra e
+/// ci fa dipingere la zona.
+#[tauri::command(async)]
+fn media_source_image(core: CoreState<'_>, path: String) -> CmdResult<tauri::ipc::Response> {
+    core.media_source_image(&path)
+        .map(tauri::ipc::Response::new)
+        .map_err(text)
+}
+
+#[tauri::command(async)]
+fn start_image_job(core: CoreState<'_>, request: ImageRequest) -> CmdResult<u64> {
+    core.inner().start_image_job(&request).map_err(text)
+}
+
+#[tauri::command]
+fn cancel_media_job(core: CoreState<'_>, id: u64) {
+    core.cancel_media_job(id);
+}
+
+#[tauri::command]
+fn dismiss_media_job(core: CoreState<'_>, id: u64) {
+    core.dismiss_media_job(id);
+}
+
+/// L'ultima anteprima di un lavoro, in byte (PNG): niente base64 nel JSON.
+#[tauri::command(async)]
+fn media_job_preview(core: CoreState<'_>, id: u64) -> tauri::ipc::Response {
+    tauri::ipc::Response::new(core.media_job_preview(id).unwrap_or_default())
+}
+
+#[tauri::command(async)]
+fn media_items(core: CoreState<'_>) -> CmdResult<Vec<MediaItem>> {
+    core.media_items().map_err(text)
+}
+
+#[tauri::command(async)]
+fn media_item_image(core: CoreState<'_>, id: i64) -> CmdResult<tauri::ipc::Response> {
+    core.media_item_bytes(id)
+        .map(tauri::ipc::Response::new)
+        .map_err(text)
+}
+
+#[tauri::command(async)]
+fn media_item_thumbnail(core: CoreState<'_>, id: i64) -> CmdResult<tauri::ipc::Response> {
+    core.media_item_thumbnail(id)
+        .map(tauri::ipc::Response::new)
+        .map_err(text)
+}
+
+/// Il file di una voce della galleria, per usarlo come immagine di partenza.
+#[tauri::command(async)]
+fn media_item_path(core: CoreState<'_>, id: i64) -> CmdResult<String> {
+    core.media_item_file(id)
+        .map(|p| p.to_string_lossy().into_owned())
+        .map_err(text)
+}
+
+/// Mostra in Esplora file un'immagine della galleria: il percorso lo dà il nucleo.
+#[tauri::command(async)]
+fn reveal_media_item(app: tauri::AppHandle, core: CoreState<'_>, id: i64) -> CmdResult<()> {
+    use tauri_plugin_opener::OpenerExt;
+    let file = core.media_item_file(id).map_err(text)?;
+    app.opener().reveal_item_in_dir(file).map_err(text)
+}
+
+#[tauri::command(async)]
+fn delete_media_item(core: CoreState<'_>, id: i64) -> CmdResult<()> {
+    core.delete_media_item(id).map_err(text)
+}
+
 // ── Voce in chat (ADR 0032) ─────────────────────────────────────────────
 
 #[tauri::command(async)]
@@ -2064,6 +2234,32 @@ pub fn run() {
             dismiss_transcription,
             transcription_text,
             save_transcription,
+            media_status,
+            media_activity,
+            set_media_settings,
+            media_devices,
+            start_sd_install,
+            dismiss_sd_install,
+            check_sd_update,
+            remove_sd,
+            start_media_model_download,
+            cancel_media_download,
+            dismiss_media_download,
+            remove_media_model,
+            add_media_model,
+            add_media_lora,
+            remove_media_lora,
+            media_source_image,
+            start_image_job,
+            cancel_media_job,
+            dismiss_media_job,
+            media_job_preview,
+            media_items,
+            media_item_image,
+            media_item_thumbnail,
+            media_item_path,
+            reveal_media_item,
+            delete_media_item,
             voice_status,
             voice_settings,
             set_voice_settings,

@@ -949,17 +949,24 @@ function CompanionEditor({
           onChange={(e) => set({ license: e.target.value })}
         />
       </div>
-      <div className="field">
-        <label htmlFor="companion-personality">{t("Carattere (il prompt di sistema del companion)")}</label>
-        <textarea
-          id="companion-personality"
-          rows={6}
-          value={text.personality}
-          maxLength={8000}
-          onChange={(e) => set({ personality: e.target.value })}
-        />
-      </div>
-      <ProfileEditor id={id} text={text} onChange={(profile) => set({ profile })} />
+      <ProfileEditor id={id} text={text} onChange={(profile) => set({ profile })}>
+        <div className="field">
+          <label htmlFor="companion-personality">{t("Altro sul carattere (testo libero)")}</label>
+          <textarea
+            id="companion-personality"
+            rows={6}
+            value={text.personality}
+            maxLength={8000}
+            placeholder={t("quello che non sta nella scheda, o tutto il carattere scritto a modo tuo")}
+            onChange={(e) => set({ personality: e.target.value })}
+          />
+          <p className="dim note">
+            {t(
+              "Va all'inizio del prompt di sistema, prima della scheda: non ripetere qui quello che hai già scritto nei campi sopra.",
+            )}
+          </p>
+        </div>
+      </ProfileEditor>
       <button className="btn primary" onClick={() => run(() => companionApi.saveText(id, text))}>
         {t("Salva")}
       </button>

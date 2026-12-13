@@ -33,6 +33,7 @@ const TranscriptionArea = lazy(() =>
   import("./areas/TranscriptionArea").then((m) => ({ default: m.TranscriptionArea })),
 );
 const SpeechArea = lazy(() => import("./areas/SpeechArea").then((m) => ({ default: m.SpeechArea })));
+const MediaArea = lazy(() => import("./areas/MediaArea").then((m) => ({ default: m.MediaArea })));
 const CompareArea = lazy(() => import("./areas/CompareArea").then((m) => ({ default: m.CompareArea })));
 const CompanionArea = lazy(() => import("./areas/CompanionArea").then((m) => ({ default: m.CompanionArea })));
 const SettingsArea = lazy(() => import("./areas/SettingsArea").then((m) => ({ default: m.SettingsArea })));
@@ -50,6 +51,9 @@ const ICONS = {
   // Un altoparlante con le onde del suono.
   speech:
     "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
+  // Una cornice con montagne: le immagini.
+  media:
+    "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z",
   // Un piccolo pino, come Pino, il companion di base.
   companion: "M12 2 6 10h3l-4 6h6v5h2v-5h6l-4-6h3z",
   settings:
@@ -63,6 +67,7 @@ const AREAS = [
   { id: "models", label: msg("Modelli") },
   { id: "transcription", label: msg("Trascrizione") },
   { id: "speech", label: msg("Sintesi vocale") },
+  { id: "media", label: msg("Immagini e video") },
   { id: "companion", label: msg("Companion") },
   { id: "settings", label: msg("Impostazioni") },
 ] as const;
@@ -417,6 +422,7 @@ export default function App() {
             )}
             {areaId === "transcription" && <TranscriptionArea />}
             {areaId === "speech" && <SpeechArea />}
+            {areaId === "media" && <MediaArea />}
             {areaId === "companion" && <CompanionArea status={status} providers={providers} />}
             {areaId === "settings" && <SettingsArea />}
           </Suspense>

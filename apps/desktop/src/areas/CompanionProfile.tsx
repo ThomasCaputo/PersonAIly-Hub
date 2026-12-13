@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { companionApi, EMPTY_PROFILE, type CompanionText, type Profile } from "../companion/api";
 import { msg, t, tc } from "../i18n";
 
@@ -58,10 +58,13 @@ export function ProfileEditor({
   id,
   text,
   onChange,
+  children,
 }: {
   id: string;
   text: CompanionText;
   onChange: (profile: Profile) => void;
+  /** Il carattere in testo libero: sta dopo la scheda, prima di anteprima e prova. */
+  children?: ReactNode;
 }) {
   const profile: Profile = { ...EMPTY_PROFILE, ...(text.profile ?? {}) };
   const [description, setDescription] = useState("");
@@ -114,7 +117,7 @@ export function ProfileEditor({
       <h3>{t("Scheda del personaggio")}</h3>
       <p className="dim note">
         {t(
-          "Tutti i campi sono facoltativi: l'app li trasforma nel prompt di sistema, dopo il carattere scritto sopra. Gli esempi di battute sono il modo più efficace per fissare uno stile.",
+          "Tutti i campi sono facoltativi: l'app li trasforma nel prompt di sistema del companion. Gli esempi di battute sono il modo più efficace per fissare uno stile.",
         )}
       </p>
       <div className="field">
@@ -254,6 +257,8 @@ export function ProfileEditor({
           />
         </div>
       </fieldset>
+
+      {children}
 
       <div className="row">
         <button className="btn" onClick={showPreview}>

@@ -124,7 +124,9 @@ OpenRouter, Groq, Mistral, Google AI Studio…). Paste the API key and press **R
 - The right-hand panel holds the parameters (temperature, top-p, context…), saved per model,
   and the system prompt, which belongs to the conversation instead: each one has its own and a
   new one starts empty. The chosen model also stays with the conversation and comes back when
-  you reopen it. Named presets (parameters and prompt) can be exported and imported.
+  you reopen it. Named presets (parameters and prompt) can be exported and imported. The
+  companion's conversation is the exception: its character always answers, even when you write
+  to it from the Chat, and its system prompt is changed from the Companion page.
 - **Parameters for this chat only:** with the box at the top of the parameters on,
   temperature, top-p and the rest apply only to the open conversation (they start from the
   model's ones and you change them without touching other chats); a branch takes them along.
@@ -575,10 +577,12 @@ On the Companion page, **Initiative** section:
 
 ### Character sheet
 
-When editing a character, below the personality there is the **sheet**: who it is,
-temperament and traits, how it talks (reply length, emoji, language, example lines), its
-relationship with you, its own limits and how chatty it is. All optional: the app turns it
-into the system prompt. **Show the resulting prompt**, **Try** (a question to the model
+When editing a character there is the **sheet**: who it is, temperament and traits, how it
+talks (reply length, emoji, language, example lines), its relationship with you, its own
+limits and how chatty it is. All optional: the app turns it into the system prompt. Below it,
+**More about the character** takes in free text what doesn't fit the fields (or the whole
+character, for those who prefer to write it their own way, as in imported characters): in the
+prompt it comes before the sheet. **Show the resulting prompt**, **Try** (a question to the model
 without touching its conversation) and **Fill in from a description** (the companion's model
 writes it from a couple of lines; read it again before saving).
 

@@ -13,6 +13,7 @@ pub mod chat;
 pub mod companion;
 pub mod companion_profile;
 pub mod context;
+pub mod diffusion;
 pub mod error;
 mod export;
 pub mod gguf;
@@ -22,9 +23,11 @@ pub mod local;
 pub mod log;
 pub mod mcp;
 pub mod mcp_oauth;
+pub mod media;
 pub mod memory;
 pub mod models;
 pub mod named_presets;
+pub mod picture;
 pub mod plugins;
 pub mod providers;
 pub mod rag;
@@ -403,6 +406,9 @@ pub struct ConversationSetup {
     /// Parametri di generazione solo per questa conversazione; `None` = quelli
     /// del modello (il suo preset).
     pub sampling: Option<SamplingParams>,
+    /// È la conversazione del companion: il prompt di sistema è quello del
+    /// suo personaggio, e `system_prompt` non si usa.
+    pub companion: bool,
 }
 
 /// Un provider con le informazioni che servono all'interfaccia.
@@ -488,6 +494,8 @@ pub struct Core {
     schedule_events: tokio::sync::broadcast::Sender<schedules::ScheduleEvent>,
     /// whisper.cpp e i lavori di trascrizione (ADR 0031).
     transcription: transcription::TranscriptionState,
+    /// stable-diffusion.cpp, i lavori di immagini e la galleria (ADR 0040).
+    media: media::MediaState,
     /// Microfono e lettura ad alta voce (ADR 0032).
     voice: voice::VoiceState,
     /// I file audio della sintesi vocale (ADR 0039).
@@ -765,6 +773,7 @@ impl Core {
             loading_alongside: tokio::sync::Mutex::new(()),
             schedule_events: tokio::sync::broadcast::channel(32).0,
             transcription: Default::default(),
+            media: Default::default(),
             voice: Default::default(),
             speech_files: Default::default(),
             engine_release: Mutex::new(None),

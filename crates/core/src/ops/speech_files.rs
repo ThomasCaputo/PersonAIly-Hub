@@ -417,15 +417,7 @@ impl Core {
             .format
             .or_else(|| AudioFormat::from_extension(&destination))
             .unwrap_or_default();
-        // L'estensione segue il formato: "voce" diventa "voce.mp3".
-        let destination = if AudioFormat::from_extension(&destination) == Some(format) {
-            destination
-        } else {
-            let mut name = destination.file_name().unwrap_or_default().to_os_string();
-            name.push(".");
-            name.push(format.extension());
-            destination.with_file_name(name)
-        };
+        let destination = with_audio_extension(destination, format);
         if destination.is_dir() {
             return Err(Error::msg("La destinazione è una cartella, non un file."));
         }
@@ -521,6 +513,22 @@ fn too_long() -> String {
     )
 }
 
+/// L'estensione segue il formato: "voce" diventa "voce.mp3" e "voce.wav",
+/// chiesto in MP3, "voce.mp3" (non "voce.wav.mp3"). Il file resta nella
+/// stessa cartella: cambia solo il nome.
+fn with_audio_extension(destination: PathBuf, format: AudioFormat) -> PathBuf {
+    match AudioFormat::from_extension(&destination) {
+        Some(current) if current == format => destination,
+        Some(_) => destination.with_extension(format.extension()),
+        None => {
+            let mut name = destination.file_name().unwrap_or_default().to_os_string();
+            name.push(".");
+            name.push(format.extension());
+            destination.with_file_name(name)
+        }
+    }
+}
+
 /// "3 min 20 s", "45 s".
 fn duration_text(secs: f64) -> String {
     let secs = secs.round() as u64;
@@ -540,5 +548,32 @@ mod tests {
         assert_eq!(duration_text(45.2), "45 s");
         assert_eq!(duration_text(200.0), "3 min 20 s");
         assert_eq!(duration_text(3_725.0), "1 h 2 min");
+    }
+
+    #[test]
+    fn l_estensione_segue_il_formato() {
+        let path = |p: &str| PathBuf::from(p);
+        let mp3 = AudioFormat::Mp3;
+        assert_eq!(
+            with_audio_extension(path(r"C:\a\voce"), mp3),
+            path(r"C:\a\voce.mp3")
+        );
+        assert_eq!(
+            with_audio_extension(path(r"C:\a\voce.mp3"), mp3),
+            path(r"C:\a\voce.mp3")
+        );
+        assert_eq!(
+            with_audio_extension(path(r"C:\a\voce.WAV"), mp3),
+            path(r"C:\a\voce.mp3")
+        );
+        assert_eq!(
+            with_audio_extension(path(r"C:\a\voce.wav"), AudioFormat::Wav),
+            path(r"C:\a\voce.wav")
+        );
+        // Un'estensione che non è audio resta nel nome.
+        assert_eq!(
+            with_audio_extension(path(r"C:\a\cap.1"), mp3),
+            path(r"C:\a\cap.1.mp3")
+        );
     }
 }

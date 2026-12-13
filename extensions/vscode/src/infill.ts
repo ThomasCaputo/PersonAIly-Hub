@@ -34,3 +34,13 @@ export function cleanCompletion(completion: string, suffix: string): string {
   }
   return text;
 }
+
+/**
+ * Se il nome fa pensare a un modello per il codice, addestrato al
+ * "fill-in-the-middle". Un modello generico (es. Qwen2.5 Instruct) ha spesso
+ * i token FIM nel vocabolario, quindi llama-server accetta la richiesta, ma
+ * risponde con testo a caso: in quel caso si avvisa una volta, senza bloccare.
+ */
+export function looksLikeCodeModel(name: string): boolean {
+  return /cod(e|er|ing|estral)|starcoder|devstral|santacoder|refact|fim/i.test(name);
+}

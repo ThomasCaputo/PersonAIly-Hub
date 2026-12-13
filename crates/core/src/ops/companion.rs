@@ -461,17 +461,9 @@ impl Core {
         let model = settings.model.unwrap_or(ModelRef::Local { path: None });
         let conversation_id = self.companion_conversation()?;
         let sampling = self.preset(&self.target(&model)?.preset_key())?.sampling;
-        let system_prompt = self.companion_system_prompt()?;
-        self.send_message(
-            conversation_id,
-            text,
-            &[],
-            &sampling,
-            &system_prompt,
-            &model,
-            on_event,
-        )
-        .await
+        // Il prompt del personaggio lo mette `send_with`, come per la Chat.
+        self.send_message(conversation_id, text, &[], &sampling, "", &model, on_event)
+            .await
     }
 
     /// Ferma la risposta e la lettura del companion.

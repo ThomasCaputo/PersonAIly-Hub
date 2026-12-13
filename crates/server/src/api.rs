@@ -310,11 +310,24 @@ pub(crate) struct RenameBody {
     title: String,
 }
 
+/// Un id sbagliato è un 404, non un "fatto" che non ha fatto nulla.
+async fn require_conversation(state: &ApiState, id: i64) -> ApiResult<()> {
+    if blocking(&state.core, move |core| core.conversation_exists(id)).await? {
+        Ok(())
+    } else {
+        Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "Conversazione non trovata.",
+        ))
+    }
+}
+
 async fn rename_conversation(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
     ApiJson(body): ApiJson<RenameBody>,
 ) -> ApiResult<StatusCode> {
+    require_conversation(&state, id).await?;
     blocking(&state.core, move |core| {
         core.rename_conversation(id, &body.title)
     })
@@ -326,6 +339,7 @@ async fn delete_conversation(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
 ) -> ApiResult<StatusCode> {
+    require_conversation(&state, id).await?;
     blocking(&state.core, move |core| core.delete_conversation(id)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -334,6 +348,7 @@ async fn messages(
     State(state): State<ApiState>,
     Path(id): Path<i64>,
 ) -> ApiResult<Json<Vec<Message>>> {
+    require_conversation(&state, id).await?;
     Ok(Json(
         blocking(&state.core, move |core| core.messages_for_display(id)).await?,
     ))
@@ -373,7 +388,8 @@ pub(crate) struct SendBody {
     /// Assenti: si usano quelli del preset del modello.
     #[ts(optional)]
     sampling: Option<SamplingParams>,
-    /// Assente: quello della conversazione (vuoto se non ne ha).
+    /// Assente: quello della conversazione (vuoto se non ne ha). Nella
+    /// conversazione del companion non conta: vale il suo personaggio.
     #[ts(optional)]
     system_prompt: Option<String>,
 }

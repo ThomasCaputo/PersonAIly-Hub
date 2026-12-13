@@ -149,6 +149,8 @@ export function ChatArea({
   const [draft, setDraft] = useState("");
   // Prompt di sistema della conversazione aperta (vuoto per una nuova).
   const [systemPrompt, setSystemPrompt] = useState("");
+  // È la conversazione del companion: il prompt lo dà il suo personaggio.
+  const [companionChat, setCompanionChat] = useState(false);
   const promptSaveTimer = useRef<number | undefined>(undefined);
   // Parametri solo per questa conversazione; `null` = quelli del modello (il preset).
   const [chatSampling, setChatSampling] = useState<SamplingParams | null>(null);
@@ -387,6 +389,7 @@ export function ChatArea({
   // Modello e prompt di sistema della conversazione aperta: si ritrovano
   // com'erano. Una conversazione nuova parte senza prompt e con il modello in uso.
   useEffect(() => {
+    setCompanionChat(false);
     if (activeId === null) {
       setSystemPrompt("");
       setChatSampling(null);
@@ -398,6 +401,7 @@ export function ChatArea({
       .then((setup) => {
         if (!current) return;
         setSystemPrompt(setup.systemPrompt);
+        setCompanionChat(setup.companion === true);
         setChatSampling(setup.sampling ?? null);
         if (setup.model) onModelChange(setup.model);
       })
@@ -1167,6 +1171,7 @@ export function ChatArea({
             loaded={isCloud ? null : loaded}
             systemPrompt={systemPrompt}
             onSystemPromptChange={changeSystemPrompt}
+            companion={companionChat}
             supported={isCloud ? (provider?.supportedParams ?? []) : null}
             onChange={(next) => (chatSampling ? changeChatSampling(next.sampling) : onPresetChange(next))}
             onOpenModels={onOpenModels}

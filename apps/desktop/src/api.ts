@@ -178,6 +178,8 @@ export type ConversationSetup = {
   systemPrompt: string;
   /** Parametri solo per questa conversazione; `null` = quelli del modello. */
   sampling: SamplingParams | null;
+  /** La conversazione del companion: il prompt è quello del personaggio. */
+  companion?: boolean;
 };
 
 export type Message = {
@@ -731,6 +733,206 @@ export function isAudioPath(path: string): boolean {
 /** Come il nucleo indica tra gli allegati la trascrizione finita di un file audio. */
 export const transcriptionRef = (id: number) => `trascrizione:${id}`;
 
+// ── Immagini e video (ADR 0040) ─────────────────────────────────────────
+
+export type SdVariant = "cuda" | "vulkan" | "cpu";
+export type InstalledSd = { dirName: string; variant: SdVariant | null };
+
+export type MediaSettings = {
+  variant: SdVariant | null;
+  /** Il dispositivo (`CUDA0`, `Vulkan1`, `CPU`…); `null` = lo sceglie il motore. */
+  device: string | null;
+  model: string | null;
+  outputDir: string | null;
+  pngMetadata: boolean;
+  /** Tempi misurati sul PC, li scrive il nucleo. */
+  timings: Record<string, number>;
+  /** Il modello per modificare a parole, per rifare una zona, per ingrandire. */
+  editModel: string | null;
+  inpaintModel: string | null;
+  upscaleModel: string | null;
+  /** Li scrive solo il nucleo (si aggiungono con `addMediaModel`/`addMediaLora`). */
+  userModels: UserModel[];
+  loras: UserLora[];
+};
+
+export type UserModelKind = "sd1" | "sdxl" | "variant";
+export type UserModel = {
+  id: string;
+  name: string;
+  kind: UserModelKind;
+  file: string;
+  size: number;
+  base: string | null;
+};
+export type UserLora = { id: string; name: string; file: string; size: number };
+
+export type ModelUse = "createImage" | "editImage" | "inpaint" | "upscale";
+export type EditMode = "create" | "instruct" | "inpaint" | "outpaint" | "upscale";
+export type Expand = { left: number; top: number; right: number; bottom: number };
+export type MediaLoraChoice = { id: string; weight: number };
+
+export type MediaFit = "gpu" | "offload" | "tooBig" | "cpu" | "unmeasured";
+
+export type MemoryNeed = {
+  gpuBytes: number;
+  tiledGpuBytes: number;
+  offloadGpuBytes: number;
+  offloadRamBytes: number;
+};
+
+export type MediaModelInfo = {
+  id: string;
+  name: string;
+  quant: string;
+  displayName: string;
+  files: { file: string; repo: string; sizeBytes: number; ready: boolean; shared: boolean }[];
+  ready: boolean;
+  downloadBytes: number;
+  missingBytes: number;
+  license: string;
+  licenseUrl: string;
+  commercial: boolean;
+  steps: number;
+  cfg: number;
+  /** Usa "cosa evitare". */
+  negative: boolean;
+  baseSide: number;
+  maxMegapixels: number;
+  sizeMultiple: number;
+  fast: boolean;
+  memory: MemoryNeed;
+  /** La VRAM che userà alla misura di base (VAE intero se c'entra, se no a riquadri). */
+  vramBytes: number;
+  fit: MediaFit;
+  secsPerStepMp: number | null;
+  uses: ModelUse[];
+  /** Aggiunto dall'utente: non si scarica, si toglie e basta. */
+  user: boolean;
+  /** Riceve l'immagine da modificare come riferimento (modelli di modifica). */
+  reference: boolean;
+  maskStrength: number | null;
+};
+
+export type MediaStatus = {
+  build: string;
+  recommendedVariant: SdVariant;
+  variants: { variant: SdVariant; downloadBytes: number }[];
+  engines: InstalledSd[];
+  active: string | null;
+  settings: MediaSettings;
+  models: MediaModelInfo[];
+  recommendedModel: string | null;
+  /** Il modello proposto per ogni uso (`editImage`, `inpaint`, `upscale`). */
+  recommendedByUse: Partial<Record<ModelUse, string>>;
+  memory: { ramTotalBytes: number; gpuName: string | null; vramTotalBytes: number | null };
+  outputDir: string;
+  hasNvidia: boolean;
+};
+
+export type MemoryMode = "auto" | "freeGpu" | "offload";
+
+export type ImageRequest = {
+  model: string;
+  prompt: string;
+  negativePrompt: string;
+  width: number;
+  height: number;
+  count: number;
+  seed: number | null;
+  steps: number | null;
+  cfg: number | null;
+  initImage: string | null;
+  strength: number | null;
+  memory: MemoryMode;
+  mode?: EditMode;
+  /** L'immagine da modificare, per i modi di "Modifica". */
+  sourceImage?: string | null;
+  /** La zona dipinta, PNG come `data:` URL (solo in andata: il nucleo la salva). */
+  maskPng?: string | null;
+  maskFile?: string | null;
+  expand?: Expand;
+  /** Di quanto ingrandire: 2 o 4. */
+  scale?: number;
+  loras?: MediaLoraChoice[];
+};
+
+export type MemoryChoice = {
+  needBytes: number;
+  freeBytes: number;
+  canFreeGpu: boolean;
+  offloadGpuBytes: number;
+  offloadRamBytes: number;
+  ramAvailableBytes: number;
+};
+
+export type MediaJob = {
+  id: number;
+  phase: "queued" | "running" | "done" | "failed" | "cancelled";
+  request: ImageRequest;
+  modelName: string;
+  stage: string;
+  image: number;
+  step: number;
+  steps: number;
+  elapsedSecs: number;
+  estimateSecs: number | null;
+  error: string | null;
+  memoryChoice: MemoryChoice | null;
+  results: number[];
+  previewRev: number;
+  offload: boolean;
+  freedGpu: boolean;
+};
+
+export type MediaActivity = {
+  jobs: MediaJob[];
+  downloads: DownloadState[];
+  installing: boolean;
+  install: {
+    variant: SdVariant;
+    build: string;
+    progress: InstallProgress | null;
+    running: boolean;
+    error: string | null;
+  } | null;
+  server: { modelName: string | null; offload: boolean } | null;
+};
+
+export type SdUpdate = {
+  variant: SdVariant;
+  current: string | null;
+  latest: string;
+  publishedAt: string | null;
+  available: boolean;
+  downloadBytes: number;
+};
+
+export type MediaItem = {
+  id: number;
+  kind: string;
+  path: string;
+  prompt: string;
+  negativePrompt: string;
+  modelId: string;
+  modelName: string;
+  origin: string;
+  seed: number | null;
+  width: number;
+  height: number;
+  request: Partial<ImageRequest> | null;
+  createdAt: string;
+  exists: boolean;
+};
+
+export type SdDevice = { name: string; description: string };
+
+/** I byte di un'immagine dal nucleo come indirizzo `blob:` (da liberare con `URL.revokeObjectURL`). */
+function pngUrl(bytes: ArrayBuffer): string | null {
+  if (bytes.byteLength === 0) return null;
+  return URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
+}
+
 /** Un allegato già salvato con un messaggio, ripreso in un ramo (nel nucleo `STORED_PREFIX`). */
 const STORED_PREFIX = "allegato:";
 export const storedAttachmentRef = (messageId: number, index: number, name: string) =>
@@ -939,6 +1141,36 @@ export const api = {
   dismissTranscription: (id: number) => invoke<void>("dismiss_transcription", { id }),
   transcriptionText: (id: number, srt: boolean) => invoke<string>("transcription_text", { id, srt }),
   saveTranscription: (id: number, path: string) => invoke<void>("save_transcription", { id, path }),
+
+  mediaStatus: () => invoke<MediaStatus>("media_status"),
+  mediaActivity: () => invoke<MediaActivity>("media_activity"),
+  setMediaSettings: (settings: MediaSettings) => invoke<void>("set_media_settings", { settings }),
+  mediaDevices: () => invoke<SdDevice[]>("media_devices"),
+  startSdInstall: (variant: SdVariant, latest: boolean) => invoke<void>("start_sd_install", { variant, latest }),
+  dismissSdInstall: () => invoke<void>("dismiss_sd_install"),
+  checkSdUpdate: (force: boolean) => invoke<SdUpdate>("check_sd_update", { force }),
+  removeSd: (dirName: string) => invoke<void>("remove_sd", { dirName }),
+  startMediaModelDownload: (id: string) => invoke<void>("start_media_model_download", { id }),
+  cancelMediaDownload: (id: string) => invoke<void>("cancel_media_download", { id }),
+  dismissMediaDownload: (id: string) => invoke<void>("dismiss_media_download", { id }),
+  removeMediaModel: (id: string) => invoke<void>("remove_media_model", { id }),
+  addMediaModel: (path: string, kind: UserModelKind, base: string | null, name: string) =>
+    invoke<string>("add_media_model", { path, kind, base, name }),
+  addMediaLora: (path: string, name: string) => invoke<string>("add_media_lora", { path, name }),
+  removeMediaLora: (id: string) => invoke<void>("remove_media_lora", { id }),
+  /** L'immagine di partenza di una modifica come `blob:` (PNG o JPEG: il browser riconosce il tipo). */
+  mediaSourceImage: async (path: string) => pngUrl(await invoke<ArrayBuffer>("media_source_image", { path })),
+  startImageJob: (request: ImageRequest) => invoke<number>("start_image_job", { request }),
+  cancelMediaJob: (id: number) => invoke<void>("cancel_media_job", { id }),
+  dismissMediaJob: (id: number) => invoke<void>("dismiss_media_job", { id }),
+  /** L'anteprima del lavoro come `blob:` (null se non ce n'è ancora). */
+  mediaJobPreview: async (id: number) => pngUrl(await invoke<ArrayBuffer>("media_job_preview", { id })),
+  mediaItems: () => invoke<MediaItem[]>("media_items"),
+  mediaItemImage: async (id: number) => pngUrl(await invoke<ArrayBuffer>("media_item_image", { id })),
+  mediaItemThumbnail: async (id: number) => pngUrl(await invoke<ArrayBuffer>("media_item_thumbnail", { id })),
+  mediaItemPath: (id: number) => invoke<string>("media_item_path", { id }),
+  revealMediaItem: (id: number) => invoke<void>("reveal_media_item", { id }),
+  deleteMediaItem: (id: number) => invoke<void>("delete_media_item", { id }),
   setEngineVariant: (variant: EngineVariant) => invoke<void>("set_engine_variant", { variant }),
   removeEngine: (dirName: string) => invoke<InstalledEngine[]>("remove_engine", { dirName }),
   installEngine: (variant: EngineVariant, onProgress: (progress: InstallProgress) => void) => {

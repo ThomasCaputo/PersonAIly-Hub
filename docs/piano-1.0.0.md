@@ -85,6 +85,19 @@ Funzioni scritte e coperte dai test automatici, ma mai provate in condizioni ver
   (provato con Google AI Studio).
 - Più modelli locali caricati insieme (questione aperta n. 3 dell'[architettura](architettura.md)).
 - OAuth per i server MCP remoti e prompt MCP.
+- [ ] **Immagini e video** ([ADR 0040](adr/0040-immagini-e-video.md)), in 6 fasi; stop dopo
+      la fase 1 per la prova dal vivo.
+  - [x] Fase 1: motore stable-diffusion.cpp, catalogo, Immagini → Crea in locale, galleria
+        (fatta il 03-12-2026, aspetta la prova dal vivo; restano per dopo le code parallele
+        su più GPU e i modelli aggiunti dall'utente, che arrivano con la fase 2).
+  - [x] Fase 2: Immagini → Modifica in locale (a parole, su una zona, allarga, ingrandisci
+        ×2/×4), LoRA e modelli aggiunti dall'utente (fatta il 03-12-2026; nucleo provato dal
+        vivo con Z-Image e Real-ESRGAN, i modelli di modifica sono da scaricare e provare;
+        restano le code parallele su più GPU).
+  - [ ] Fase 3: servizi cloud per le immagini (OpenAI, Google).
+  - [ ] Fase 4: Video → Crea in locale con MP4 di Media Foundation; video cloud.
+  - [ ] Fase 5: Video → Modifica.
+  - [ ] Fase 6: strumenti `create_image`/`edit_image` e API locale.
 
 ### Firma degli eseguibili
 

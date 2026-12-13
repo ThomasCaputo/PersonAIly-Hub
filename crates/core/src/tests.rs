@@ -187,9 +187,18 @@ fn la_cronologia_chiude_le_chiamate_rimaste_aperte() {
 /// Un servizio compatibile OpenAI finto: a ogni richiesta risponde con il
 /// prossimo flusso SSE dell'elenco. Restituisce l'indirizzo base.
 fn fake_service(replies: Vec<Vec<serde_json::Value>>) -> String {
+    fake_service_recording(replies).0
+}
+
+/// Come [`fake_service`], e tiene il testo di ogni richiesta ricevuta.
+fn fake_service_recording(
+    replies: Vec<Vec<serde_json::Value>>,
+) -> (String, Arc<Mutex<Vec<String>>>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let seen = requests.clone();
     std::thread::spawn(move || {
         for (stream, chunks) in listener.incoming().zip(replies) {
             let mut stream = stream.unwrap();
@@ -214,6 +223,9 @@ fn fake_service(replies: Vec<Vec<serde_json::Value>>) -> String {
                     break;
                 }
             }
+            seen.lock()
+                .unwrap()
+                .push(String::from_utf8_lossy(&request).into_owned());
             let mut body = String::new();
             for chunk in chunks {
                 body.push_str(&format!("data: {chunk}\n\n"));
@@ -227,7 +239,7 @@ fn fake_service(replies: Vec<Vec<serde_json::Value>>) -> String {
             );
         }
     });
-    format!("http://127.0.0.1:{port}/v1")
+    (format!("http://127.0.0.1:{port}/v1"), requests)
 }
 
 fn command_call(command: &str) -> Vec<serde_json::Value> {
@@ -2578,5 +2590,41 @@ fn ogni_personaggio_ha_altezza_e_larghezza_sue() {
     core.set_character_size(&copy, Some(tall)).unwrap();
     core.delete_companion(&copy).unwrap();
     assert!(core.companion_settings().sizes.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn nella_conversazione_del_companion_parla_sempre_il_personaggio() {
+    let dir = std::env::temp_dir().join(format!("core-companion-chat-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let core = Core::new(&dir.join("dati")).unwrap();
+    let (url, requests) = fake_service_recording(vec![final_text("Ciao!"), final_text("Arr!")]);
+    let provider = fake_provider(&core, "Finto", url);
+    let model = cloud(&provider, "m");
+    let companion = core.companion_conversation().unwrap();
+    let normal = core.create_conversation().unwrap().id;
+    assert!(core.conversation_setup(companion).unwrap().companion);
+    assert!(!core.conversation_setup(normal).unwrap().companion);
+
+    // Dalla Chat, con un prompt suo: al modello arriva il personaggio.
+    for id in [companion, normal] {
+        core.send_message(
+            id,
+            "Ciao",
+            &[],
+            &SamplingParams::default(),
+            "Parla come un pirata",
+            &model,
+            |_| {},
+        )
+        .await
+        .unwrap();
+    }
+    let requests = requests.lock().unwrap();
+    assert!(requests[0].contains("Pino") && !requests[0].contains("pirata"));
+    assert!(requests[1].contains("pirata") && !requests[1].contains("Pino"));
+    drop(requests);
+
+    drop(core);
     let _ = std::fs::remove_dir_all(&dir);
 }

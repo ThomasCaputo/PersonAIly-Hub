@@ -11,6 +11,7 @@ pub(crate) mod engine;
 pub(crate) mod library;
 pub(crate) mod mcp_oauth;
 pub(crate) mod mcp_servers;
+pub(crate) mod media;
 pub(crate) mod memory;
 pub(crate) mod plugins;
 pub(crate) mod providers;

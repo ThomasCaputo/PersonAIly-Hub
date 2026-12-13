@@ -67,20 +67,20 @@ pub fn build_number(name: &str) -> Option<u64> {
 }
 
 #[derive(Deserialize)]
-struct GhRelease {
-    tag_name: String,
+pub(crate) struct GhRelease {
+    pub(crate) tag_name: String,
     #[serde(default)]
-    published_at: Option<String>,
+    pub(crate) published_at: Option<String>,
     #[serde(default)]
-    draft: bool,
+    pub(crate) draft: bool,
     #[serde(default)]
-    prerelease: bool,
+    pub(crate) prerelease: bool,
     #[serde(default)]
-    assets: Vec<GhAsset>,
+    pub(crate) assets: Vec<GhAsset>,
 }
 
 #[derive(Deserialize)]
-struct GhAsset {
+pub(crate) struct GhAsset {
     name: String,
     size: u64,
     /// `sha256:<64 cifre esadecimali>`; manca nelle release più vecchie.
@@ -116,13 +116,13 @@ fn stable_version(tag: &str) -> bool {
     })
 }
 
-fn read_release(json: &str) -> Result<GhRelease> {
+pub(crate) fn read_release(json: &str) -> Result<GhRelease> {
     serde_json::from_str(json)
         .map_err(|e| Error::msg(format!("risposta di GitHub non valida: {e}")))
 }
 
 /// Gli archivi della release che hanno un nome sicuro e un'impronta.
-fn release_files(assets: Vec<GhAsset>) -> Vec<ReleaseFile> {
+pub(crate) fn release_files(assets: Vec<GhAsset>) -> Vec<ReleaseFile> {
     assets
         .into_iter()
         .filter(|a| safe_file_name(&a.name) && a.size > 0)
@@ -238,7 +238,7 @@ impl LatestRelease {
 }
 
 /// Una richiesta breve a GitHub; il corpo non oltre `limit` byte.
-async fn get(http: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
+pub(crate) async fn get(http: &reqwest::Client, url: &str, limit: usize) -> Result<Vec<u8>> {
     let mut response = http
         .get(url)
         // GitHub rifiuta le richieste all'API senza User-Agent.

@@ -5,10 +5,13 @@
 // l'impostazione "personailyHub.inlineCompletion".
 
 import * as vscode from "vscode";
-import type { InfillBody, InfillReply } from "../../../packages/api-client";
+import type { InfillBody, InfillReply, RuntimeStatus } from "../../../packages/api-client";
 import { CoreError, type CoreClient } from "./core";
 import { t, tc } from "./i18n";
-import { cleanCompletion, contextAround } from "./infill";
+import { cleanCompletion, contextAround, looksLikeCodeModel } from "./infill";
+
+/** Ogni quanto, al massimo, si guarda quale modello sta completando. */
+const MODEL_CHECK_MS = 60_000;
 
 /** Attesa prima di chiedere: si risparmia il modello mentre si scrive veloce. */
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -16,6 +19,9 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export class InlineCompletion implements vscode.InlineCompletionItemProvider {
   /** L'ultimo errore mostrato: lo stesso non si ripete a ogni tasto. */
   private shownError: string | null = null;
+  /** I modelli già segnalati come poco adatti, e quando si è guardato l'ultima volta. */
+  private readonly warnedModels = new Set<string>();
+  private lastModelCheck = 0;
 
   constructor(
     private readonly core: CoreClient,
@@ -43,6 +49,7 @@ export class InlineCompletion implements vscode.InlineCompletionItemProvider {
       const body: InfillBody = { prefix, suffix, maxTokens: 128 };
       const reply = await this.core.request<InfillReply>("POST", "/api/infill", body, abort.signal);
       this.shownError = null;
+      void this.checkModel();
       const text = cleanCompletion(reply.text, suffix);
       if (!text || token.isCancellationRequested) return [];
       return [new vscode.InlineCompletionItem(text, new vscode.Range(position, position))];
@@ -61,6 +68,31 @@ export class InlineCompletion implements vscode.InlineCompletionItemProvider {
       return [];
     } finally {
       subscription.dispose();
+    }
+  }
+
+  /**
+   * Avvisa, una volta per modello, se quello caricato non sembra un modello
+   * per il codice: risponderebbe, ma con proposte senza senso. Non blocca nulla.
+   */
+  private async checkModel(): Promise<void> {
+    const now = Date.now();
+    if (now - this.lastModelCheck < MODEL_CHECK_MS) return;
+    this.lastModelCheck = now;
+    try {
+      const status = await this.core.request<RuntimeStatus>("GET", "/api/status");
+      const model = status.loaded;
+      if (!model || this.warnedModels.has(model.modelPath)) return;
+      if (looksLikeCodeModel(`${model.modelName} ${model.modelPath}`)) return;
+      this.warnedModels.add(model.modelPath);
+      vscode.window.showWarningMessage(
+        t(
+          "PersonAIly Hub: {model} non sembra un modello per il codice: le proposte in linea potrebbero essere poco utili. Per il completamento in linea carica un modello come Qwen2.5-Coder.",
+          { model: model.modelName },
+        ),
+      );
+    } catch (e) {
+      this.log(t("Completamento in linea: {error}", { error: (e as Error).message }));
     }
   }
 }

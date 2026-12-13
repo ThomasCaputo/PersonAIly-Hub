@@ -52,7 +52,7 @@ impl Core {
         api_key: Option<&str>,
     ) -> Result<ProviderInfo> {
         provider.name = provider.name.trim().to_string();
-        provider.base_url = provider.base().trim().to_string();
+        provider.base_url = providers::base_url(provider.kind, &provider.base_url);
         providers::validate(&provider)?;
 
         let mut all = self.stored_providers()?;

@@ -17,6 +17,8 @@ type Props = {
   /** Il prompt di sistema è della conversazione, non del modello. */
   systemPrompt: string;
   onSystemPromptChange: (prompt: string) => void;
+  /** La conversazione del companion: il prompt è quello del personaggio. */
+  companion?: boolean;
   onOpenModels: () => void;
 };
 
@@ -62,6 +64,7 @@ export function ParamsPanel({
   onOwnSamplingChange,
   systemPrompt,
   onSystemPromptChange,
+  companion = false,
   onOpenModels,
 }: Props) {
   const shows = (param: string) => supported === null || supported.includes(param);
@@ -84,19 +87,27 @@ export function ParamsPanel({
         onApply={(named) => {
           setStopText(named.sampling.stop.join(", "));
           onChange({ ...preset, sampling: named.sampling });
-          onSystemPromptChange(named.systemPrompt);
+          if (!companion) onSystemPromptChange(named.systemPrompt);
         }}
       />
 
       <div className="field">
-        <label htmlFor="system-prompt">{t("Prompt di sistema")}</label>
-        <textarea
-          id="system-prompt"
-          rows={4}
-          value={systemPrompt}
-          placeholder={t("Istruzioni per questa conversazione")}
-          onChange={(e) => onSystemPromptChange(e.target.value)}
-        />
+        <label htmlFor={companion ? undefined : "system-prompt"}>{t("Prompt di sistema")}</label>
+        {companion ? (
+          <p className="dim note">
+            {t(
+              "Questa è la conversazione del companion: risponde sempre il suo personaggio. Il carattere si cambia nella pagina Companion.",
+            )}
+          </p>
+        ) : (
+          <textarea
+            id="system-prompt"
+            rows={4}
+            value={systemPrompt}
+            placeholder={t("Istruzioni per questa conversazione")}
+            onChange={(e) => onSystemPromptChange(e.target.value)}
+          />
+        )}
       </div>
 
       <label className="check">

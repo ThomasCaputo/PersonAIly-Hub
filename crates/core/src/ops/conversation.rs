@@ -148,6 +148,15 @@ impl Core {
         self.store().list_conversations(query)
     }
 
+    /// Se la conversazione c'è (per l'API, che deve dire 404 a un id sbagliato).
+    pub fn conversation_exists(&self, id: i64) -> Result<bool> {
+        match self.store().conversation(id) {
+            Ok(_) => Ok(true),
+            Err(Error::Store(rusqlite::Error::QueryReturnedNoRows)) => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
     pub fn rename_conversation(&self, id: i64, title: &str) -> Result<()> {
         self.store().rename_conversation(id, title)
     }
@@ -350,6 +359,15 @@ impl Core {
         model: &ModelRef,
         mut on_event: impl FnMut(ChatEvent),
     ) -> Result<SendOutcome> {
+        // La conversazione del companion parla sempre con il suo personaggio,
+        // anche aperta nella Chat o dall'API: il prompt di chi chiama non conta.
+        let character_prompt;
+        let system_prompt = if self.is_companion_conversation(conversation_id) {
+            character_prompt = self.companion_system_prompt()?;
+            character_prompt.as_str()
+        } else {
+            system_prompt
+        };
         // Prima si verifica di poter raggiungere il modello, poi si salva il messaggio.
         let target = self.target(model)?;
         // Riaprendo la conversazione si ritrova il modello con cui si parlava.

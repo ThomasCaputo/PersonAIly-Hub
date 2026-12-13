@@ -100,4 +100,6 @@ export const EN: Record<string, string> = {
   "non riuscito": "failed",
   "interrotto": "interrupted",
   "Completamento in linea: {error}": "Inline completion: {error}",
+  "PersonAIly Hub: {model} non sembra un modello per il codice: le proposte in linea potrebbero essere poco utili. Per il completamento in linea carica un modello come Qwen2.5-Coder.":
+    "PersonAIly Hub: {model} doesn't look like a code model: inline suggestions may not be useful. For inline completion, load a model such as Qwen2.5-Coder.",
 };
