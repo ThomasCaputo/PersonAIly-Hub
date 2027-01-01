@@ -301,6 +301,7 @@ impl RunControl {
         self.cancel.notify_waiters();
         self.cancel.notify_one();
         // Chi è in pausa deve accorgersi dell'arresto.
+        self.resume.notify_waiters();
         self.resume.notify_one();
     }
 
@@ -314,6 +315,7 @@ impl RunControl {
 
     pub fn resume(&self) {
         self.paused.store(false, Ordering::SeqCst);
+        self.resume.notify_waiters();
         self.resume.notify_one();
     }
 
@@ -324,8 +326,14 @@ impl RunControl {
     /// Punto di controllo tra un passo e l'altro: se è stata chiesta una
     /// pausa aspetta di riprendere. `false` se nel frattempo è stato fermato.
     pub async fn checkpoint(&self) -> bool {
-        while self.is_paused() && !self.is_stopped() {
-            self.resume.notified().await;
+        loop {
+            let notified = self.resume.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            if !self.is_paused() || self.is_stopped() {
+                break;
+            }
+            notified.await;
         }
         !self.is_stopped()
     }

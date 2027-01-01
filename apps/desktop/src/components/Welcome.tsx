@@ -305,9 +305,11 @@ function LocalSetup({
               <p>
                 {engine.recommended === "cuda"
                   ? t("Hai una GPU NVIDIA: installo la versione CUDA ({size}).", { size: size(engine.downloadBytes) })
-                  : t("Installo la versione Vulkan, adatta alle GPU AMD e Intel ({size}).", {
-                      size: size(engine.downloadBytes),
-                    })}
+                  : engine.recommended === "cpu"
+                    ? t("Installo la versione per processore ({size}).", { size: size(engine.downloadBytes) })
+                    : t("Installo la versione Vulkan, adatta alle GPU AMD e Intel ({size}).", {
+                        size: size(engine.downloadBytes),
+                      })}
               </p>
               {install ? (
                 <Progress

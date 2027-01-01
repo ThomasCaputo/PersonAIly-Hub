@@ -131,7 +131,7 @@ describe("pianificazioni", () => {
       enabled: true,
     });
     // Salvato, si torna all'elenco.
-    expect(text()).toContain("Avvia con Windows");
+    expect(text()).toContain("Avvia con il sistema");
   });
 
   it("l'elenco mostra quando parte e fa partire subito il compito", async () => {

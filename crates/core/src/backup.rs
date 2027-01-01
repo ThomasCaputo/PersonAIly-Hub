@@ -76,7 +76,7 @@ fn write_zip(snapshot: &Path, data_dir: &Path, dest: &Path) -> Result<BackupInfo
     let partial = dest.with_extension("zip.part");
     let zip_error = |e: zip::result::ZipError| Error::msg(format!("backup non riuscito: {e}"));
     {
-        let mut zip = zip::ZipWriter::new(File::create(&partial)?);
+        let mut zip = zip::ZipWriter::new(crate::instance::create_private_file(&partial)?);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         zip.start_file(MANIFEST_NAME, options).map_err(zip_error)?;
@@ -147,7 +147,7 @@ fn extract(source: &Path, pending: &Path) -> Result<BackupInfo> {
             .read_to_string(&mut text)?;
         serde_json::from_str(&text).map_err(|_| not_a_backup())?
     };
-    std::fs::create_dir_all(pending)?;
+    crate::instance::ensure_private_dir(pending)?;
     let too_big = || {
         Error::msg(format!(
             "Il backup è troppo grande da ripristinare (più di {} GB estratto).",
@@ -221,10 +221,11 @@ pub fn apply_pending(data_dir: &Path) -> Result<bool> {
         let _ = std::fs::remove_dir_all(&pending);
         return Ok(false);
     }
+    let schema = store::schema_of(&db).unwrap_or(0);
     let aside = data_dir
         .join("backups")
         .join(format!("before-restore-{}", crate::log::file_stamp()));
-    std::fs::create_dir_all(&aside)?;
+    crate::instance::ensure_private_dir(&aside)?;
 
     // Gli spostamenti fatti, per tornare indietro se uno fallisce a metà:
     // altrimenti l'app ripartirebbe con un archivio vuoto (i dati veri sarebbero
@@ -244,10 +245,13 @@ pub fn apply_pending(data_dir: &Path) -> Result<bool> {
         step(data_dir.join(PRESETS_DIR), aside.join(PRESETS_DIR))?;
         step(db.clone(), data_dir.join(DB_NAME))?;
         step(pending.join(PRESETS_DIR), data_dir.join(PRESETS_DIR))?;
-        // Skill, plugin e personaggi si sostituiscono solo se il backup ne ha: uno fatto
-        // prima che esistessero non deve far sparire quelli installati dopo.
+        // Per i backup vecchi (fatti prima che skill, plugin e personaggi
+        // esistessero tutti nello schema 15+) si sostituisce solo ciò che il
+        // backup contiene; per i backup moderni si sposta da parte anche una
+        // cartella assente nel backup, così le aggiunte fatte dopo il backup
+        // non restano attive per sbaglio.
         for folder in [SKILLS_DIR, PLUGINS_DIR, COMPANIONS_DIR] {
-            if pending.join(folder).exists() {
+            if pending.join(folder).exists() || schema >= 15 {
                 step(data_dir.join(folder), aside.join(folder))?;
                 step(pending.join(folder), data_dir.join(folder))?;
             }

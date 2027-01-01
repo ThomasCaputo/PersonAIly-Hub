@@ -42,10 +42,28 @@ pub struct MediaSettings {
     pub inpaint_model: Option<String>,
     /// Il modello per ingrandire.
     pub upscale_model: Option<String>,
+    /// Il modello locale per creare video (Wan 2.2); `None` = il primo scaricato.
+    pub video_model: Option<String>,
+    /// Il modello locale per modificare video (Wan 2.1 VACE); `None` = il primo scaricato.
+    pub video_edit_model: Option<String>,
     /// I modelli aggiunti dall'utente (li scrive solo il nucleo).
     pub user_models: Vec<UserModel>,
     /// I LoRA aggiunti dall'utente (li scrive solo il nucleo).
     pub loras: Vec<UserLora>,
+    /// L'ultimo provider cloud scelto dall'utente (resta una scelta esplicita
+    /// dell'utente: la pagina si apre sempre in locale).
+    pub cloud_provider_id: Option<String>,
+    /// L'ultimo modello cloud scelto dall'utente.
+    pub cloud_model: Option<String>,
+    /// L'ultimo provider cloud scelto per i video.
+    pub cloud_video_provider_id: Option<String>,
+    /// L'ultimo modello cloud scelto per i video.
+    pub cloud_video_model: Option<String>,
+    /// Provider cloud scelto nelle Impostazioni per gli strumenti in chat,
+    /// agenti e companion (`create_image` / `edit_image`); `None` = locale (GE-3).
+    pub tool_provider_id: Option<String>,
+    /// Modello cloud per gli strumenti, quando `tool_provider_id` è impostato.
+    pub tool_cloud_model: Option<String>,
 }
 
 impl Default for MediaSettings {
@@ -60,10 +78,28 @@ impl Default for MediaSettings {
             edit_model: None,
             inpaint_model: None,
             upscale_model: None,
+            video_model: None,
+            video_edit_model: None,
             user_models: Vec::new(),
             loras: Vec::new(),
+            cloud_provider_id: None,
+            cloud_model: None,
+            cloud_video_provider_id: None,
+            cloud_video_model: None,
+            tool_provider_id: None,
+            tool_cloud_model: None,
         }
     }
+}
+
+/// Un modello locale di immagini pronto per l'API locale (`GET /api/media/models`).
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiMediaModel {
+    pub id: String,
+    pub name: String,
+    pub uses: Vec<crate::diffusion::ModelUse>,
+    pub base_side: u32,
 }
 
 /// Che tipo di modello ha aggiunto l'utente.
@@ -80,6 +116,15 @@ pub enum UserModelKind {
     Variant,
 }
 
+/// Un file secondario (es. VAE, text encoder, high-noise) caricato dall'utente
+/// per sostituire uno slot del modello base.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserModelSlot {
+    pub file: String,
+    pub size: u64,
+}
+
 /// Un modello aggiunto dall'utente scegliendo un suo file.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -94,6 +139,10 @@ pub struct UserModel {
     /// Per `Variant`: il modello del catalogo da cui prende gli altri file.
     #[serde(default)]
     pub base: Option<String>,
+    /// File secondari personalizzati (slot → file e dimensione) al posto di
+    /// quelli del modello base (es. `vae`, `t5xxl`, `high_noise_diffusion_model`).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_files: std::collections::BTreeMap<String, UserModelSlot>,
 }
 
 /// Un LoRA aggiunto dall'utente, in `models/diffusion/loras`.
@@ -122,6 +171,30 @@ pub enum EditMode {
     Outpaint,
     /// Ingrandisce ×2 o ×4.
     Upscale,
+    /// Video → Crea (locale con Wan 2.2, oppure cloud con OpenAI / Google Veo).
+    CreateVideo,
+    /// Video → Modifica → Ingrandisci fotogramma per fotogramma con Real-ESRGAN.
+    UpscaleVideo,
+    /// Video → Modifica → Cambia stile o contenuto a parole (Wan VACE in locale o cloud).
+    EditVideo,
+    /// Video → Modifica → Continua partendo dall'ultimo fotogramma (locale o cloud).
+    ExtendVideo,
+}
+
+impl EditMode {
+    pub fn is_video(self) -> bool {
+        matches!(
+            self,
+            Self::CreateVideo | Self::UpscaleVideo | Self::EditVideo | Self::ExtendVideo
+        )
+    }
+
+    pub fn is_video_edit(self) -> bool {
+        matches!(
+            self,
+            Self::UpscaleVideo | Self::EditVideo | Self::ExtendVideo
+        )
+    }
 }
 
 /// Di quanti pixel allargare la tela, per lato.
@@ -176,6 +249,8 @@ pub enum Fit {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ComponentInfo {
+    /// Nome dello slot (`diffusion_model`, `vae`, `t5xxl`, …).
+    pub slot: String,
     pub file: String,
     pub repo: String,
     pub size_bytes: u64,
@@ -224,6 +299,8 @@ pub struct MediaModelInfo {
     pub reference: bool,
     /// Il valore suo di "quanto cambiare la zona", se ne ha uno.
     pub mask_strength: Option<f32>,
+    /// Parametri video (solo per i modelli di creazione video).
+    pub video: Option<crate::diffusion::VideoDefaults>,
 }
 
 /// La memoria del PC, per le stime.
@@ -233,6 +310,48 @@ pub struct MediaMemory {
     pub ram_total_bytes: u64,
     pub gpu_name: Option<String>,
     pub vram_total_bytes: Option<u64>,
+}
+
+/// Quale famiglia di API cloud usa un provider per le immagini (ADR 0040).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CloudMediaService {
+    OpenAi,
+    Google,
+}
+
+impl CloudMediaService {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::OpenAi => "OpenAI",
+            Self::Google => "Google Gemini",
+        }
+    }
+}
+
+/// Un modello di immagini offerto da un servizio cloud.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudMediaModel {
+    pub id: String,
+    pub name: String,
+}
+
+/// Un provider già configurato che sa creare o modificare immagini nel cloud.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudMediaProvider {
+    pub id: String,
+    pub name: String,
+    pub service: CloudMediaService,
+    pub has_key: bool,
+    pub models: Vec<CloudMediaModel>,
+    /// `true` se l'elenco dei modelli di immagini è stato scaricato dal servizio.
+    pub fetched: bool,
+    /// I modelli video disponibili (Sora / Veo).
+    pub video_models: Vec<CloudMediaModel>,
+    /// `true` se l'elenco dei modelli video è stato scaricato dal servizio.
+    pub video_fetched: bool,
 }
 
 /// Tutto ciò che mostra la pagina Immagini e video.
@@ -247,6 +366,8 @@ pub struct MediaStatus {
     pub active: Option<String>,
     pub settings: MediaSettings,
     pub models: Vec<MediaModelInfo>,
+    /// I provider cloud configurati che supportano le immagini (OpenAI, Google).
+    pub cloud_providers: Vec<CloudMediaProvider>,
     /// Il modello proposto per questo PC.
     pub recommended_model: Option<String>,
     /// Quello proposto per ogni uso (`editImage`, `inpaint`, `upscale`).
@@ -307,6 +428,31 @@ pub struct ImageRequest {
     /// Di quanto ingrandire: 2 o 4.
     pub scale: u32,
     pub loras: Vec<LoraChoice>,
+    /// `None` = modello locale; `Some(id)` = provider cloud configurato.
+    pub provider_id: Option<String>,
+    /// Qualità per i servizi cloud (`auto`, `low`, `medium`, `high`, o `1K`/`2K`/`4K`).
+    pub cloud_quality: Option<String>,
+    /// Formato/proporzione per i servizi cloud (`auto`, `1024x1024`, `16:9`…).
+    pub cloud_format: Option<String>,
+    /// Ultimo fotogramma facoltativo per i video (interpolazione tra due immagini).
+    pub end_image: Option<String>,
+    /// Durata richiesta per i video, in secondi.
+    pub duration_secs: Option<u32>,
+    /// Fotogrammi al secondo per i video locali.
+    pub fps: Option<u32>,
+    /// Fotogrammi totali per i video locali (forma `4n + 1` per Wan).
+    pub video_frames: Option<u32>,
+    /// Video sorgente (file MP4/MOV/AVI o cartella di PNG) per Video → Modifica.
+    pub source_video: Option<String>,
+    /// Identificatore lato servizio di un video cloud (es. `vid_...` di OpenAI Sora),
+    /// utile per il remix diretto.
+    pub cloud_video_id: Option<String>,
+}
+
+impl ImageRequest {
+    pub fn is_cloud(&self) -> bool {
+        self.provider_id.as_deref().is_some_and(|id| !id.is_empty())
+    }
 }
 
 /// Perché il lavoro aspetta una scelta sulla memoria.
@@ -331,6 +477,8 @@ pub struct MediaJobInfo {
     pub phase: JobPhase,
     pub request: ImageRequest,
     pub model_name: String,
+    /// `"local"`, oppure il nome del provider cloud.
+    pub origin: String,
     /// La fase del motore (`loading`, `conditioning`, `sampling`, `vae_decode`…).
     pub stage: String,
     /// L'immagine a cui sta lavorando (da 1) e il passo.
@@ -351,6 +499,10 @@ pub struct MediaJobInfo {
     pub offload: bool,
     /// Ha scaricato i modelli di chat per liberare la GPU.
     pub freed_gpu: bool,
+    /// Avviso non bloccante al termine (es. video salvato come sequenza di PNG).
+    pub notice: Option<String>,
+    /// Avanzamento in percentuale (0–100) riportato da un servizio cloud video.
+    pub progress_percent: Option<u32>,
 }
 
 /// Un lavoro, con l'anteprima (che non va nell'elenco: pesa).
@@ -410,7 +562,7 @@ pub struct MediaActivity {
 #[serde(rename_all = "camelCase")]
 pub struct MediaItem {
     pub id: i64,
-    /// `image` (i video arriveranno con la fase 4).
+    /// `image` oppure `video`.
     pub kind: String,
     pub path: String,
     pub prompt: String,
@@ -518,6 +670,22 @@ pub fn png_parameters(
     text
 }
 
+/// Il testo "parameters" nei PNG creati con un servizio cloud (niente passi,
+/// seme o percorsi del PC).
+pub fn png_cloud_parameters(
+    prompt: &str,
+    width: u32,
+    height: u32,
+    model: &str,
+    origin: &str,
+) -> String {
+    format!(
+        "{}\nSize: {width}x{height}, Model: {model}, Origin: {origin}, Version: PersonAIly Hub {}",
+        prompt.trim(),
+        crate::version()
+    )
+}
+
 const MEDIA_COLUMNS: &str = "id, kind, path, prompt, negative_prompt, model_id, model_name, \
      origin, seed, width, height, request, created_at";
 
@@ -527,7 +695,7 @@ fn row_to_item(row: &rusqlite::Row<'_>) -> rusqlite::Result<MediaItem> {
     Ok(MediaItem {
         id: row.get(0)?,
         kind: row.get(1)?,
-        exists: std::path::Path::new(&path).is_file(),
+        exists: std::path::Path::new(&path).exists(),
         path,
         prompt: row.get(3)?,
         negative_prompt: row.get(4)?,

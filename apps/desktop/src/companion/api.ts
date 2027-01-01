@@ -170,8 +170,10 @@ export type CompanionSettings = {
   sizes?: Record<string, CharacterSize>;
 };
 
-export type AppVoice = { type: "app"; engine: "windows" | "piper"; id: string; rate?: number };
+export type AppVoice = { type: "app"; engine: "windows" | "piper" | "custom" | "sample"; id: string; rate?: number };
 export type PackPiperVoice = { type: "piper"; model: string; tokens: string; espeakData?: string; rate?: number };
+export type PackSampleVoice = { type: "sample"; audio: string; rate?: number };
+export type PackVoice = AppVoice | PackPiperVoice | PackSampleVoice;
 
 export type CompanionManifest = {
   format: number;
@@ -183,7 +185,7 @@ export type CompanionManifest = {
   avatar:
     | { type: "images"; states: Record<string, string>; emotions?: Record<string, string>; walkFacing?: Facing }
     | { type: "vrm"; file: string; emotions?: Record<string, string> };
-  voice?: AppVoice | PackPiperVoice;
+  voice?: PackVoice;
   profile?: Profile;
 };
 
@@ -272,7 +274,8 @@ export type CompanionStreamEvent =
   | { type: "reasoning"; text: string }
   | { type: "saved" }
   | { type: "toolRequest"; id: string; name: string; summary: string; arguments: unknown }
-  | { type: "modelSwitch"; from: string; to: string; reason: string };
+  | { type: "modelSwitch"; from: string; to: string; reason: string }
+  | { type: "media"; id: number };
 
 export type CompanionVoiceEvent =
   | { type: "level"; level: number }
@@ -338,6 +341,14 @@ export const companionApi = {
   pauseScreen: (minutes: number | null) => invoke<void>("companion_pause_screen", { minutes }),
   resumeScreen: () => invoke<void>("companion_resume_screen"),
   speak: (markdown: string, done: boolean) => invoke<void>("companion_speak", { markdown, done }),
+  setVoice: (id: string, voice: PackVoice | null) => invoke<void>("set_companion_voice", { id, voice }),
+  setVoiceSampleFile: (id: string, path: string, rate?: number | null) =>
+    invoke<void>("set_companion_voice_sample_file", { id, path, rate: rate ?? null }),
+  stopVoiceSample: (id: string, rate?: number | null) =>
+    invoke<void>("stop_voice_sample_for_companion", { id, rate: rate ?? null }),
+  setVoicePiper: (id: string, path: string, rate?: number | null) =>
+    invoke<void>("set_companion_voice_piper", { id, path, rate: rate ?? null }),
+  previewVoice: (id: string, sample: string) => invoke<void>("preview_companion_voice", { id, sample }),
   stop: () => invoke<void>("companion_stop"),
   conversation: () => invoke<number>("companion_conversation"),
   answer: (id: string, approval: "deny" | "once" | "always") => invoke<void>("answer_tool_request", { id, approval }),
@@ -359,4 +370,10 @@ export const companionApi = {
   tryProfile: (id: string, draft: CompanionText, question: string) =>
     invoke<string>("companion_try", { id, draft, question }),
   fillProfile: (description: string) => invoke<Profile>("companion_fill_profile", { description }),
+  /** Miniatura di un'immagine creata da `create_image`/`edit_image` (ADR 0040). */
+  mediaThumbnail: async (id: number): Promise<string | null> => {
+    const bytes = await invoke<ArrayBuffer>("media_item_thumbnail", { id });
+    return bytes.byteLength > 0 ? URL.createObjectURL(new Blob([bytes], { type: "image/png" })) : null;
+  },
+  revealMedia: (id: number) => invoke<void>("reveal_media_item", { id }),
 };

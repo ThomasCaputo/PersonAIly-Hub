@@ -48,7 +48,7 @@ pub struct SpeechFileRequest {
 }
 
 /// Una voce utilizzabile, per la pagina e per `GET /api/voices`.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SpeechVoice {
     pub engine: VoiceEngine,
@@ -130,6 +130,41 @@ impl Core {
                         commercial: Some(v.commercial),
                     }),
             );
+            let fallback = voice::any_espeak_data(&self.data_dir);
+            out.extend(
+                self.custom_voices()
+                    .into_iter()
+                    .filter(|v| {
+                        let dir = voice::custom_voice_dir(&self.data_dir, v);
+                        voice::sherpa::TtsModelFiles::find(&dir, fallback.as_deref()).is_some()
+                    })
+                    .map(|v| SpeechVoice {
+                        engine: VoiceEngine::Custom,
+                        id: v.id,
+                        name: v.name,
+                        language: v.language,
+                        license: None,
+                        license_url: None,
+                        commercial: None,
+                    }),
+            );
+            let custom_cloning = self.custom_cloning_model();
+            if voice::pocket_files(&self.data_dir, custom_cloning.as_deref()).is_some() {
+                out.extend(
+                    self.voice_samples()
+                        .into_iter()
+                        .filter(|v| voice::voice_sample_wav(&self.data_dir, &v.id).is_file())
+                        .map(|v| SpeechVoice {
+                            engine: VoiceEngine::Sample,
+                            id: v.id,
+                            name: v.name,
+                            language: v.language,
+                            license: None,
+                            license_url: None,
+                            commercial: None,
+                        }),
+                );
+            }
         }
         out
     }
@@ -193,7 +228,24 @@ impl Core {
             let get = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string);
             let text = get("text").ok_or_else(|| Error::msg("Manca il parametro \"text\"."))?;
             let path = get("path").ok_or_else(|| Error::msg("Manca il parametro \"path\"."))?;
-            let destination = tools::files::resolve(&path, folders)?;
+            let initial = tools::files::resolve(&path, folders)?;
+            if initial.is_dir() {
+                return Err(Error::msg("La destinazione è una cartella, non un file."));
+            }
+            let format_arg = get("format").and_then(|f| match f.to_ascii_lowercase().as_str() {
+                "wav" => Some(AudioFormat::Wav),
+                "mp3" => Some(AudioFormat::Mp3),
+                _ => None,
+            });
+            let effective_format = format_arg
+                .or_else(|| AudioFormat::from_extension(&initial))
+                .unwrap_or_default();
+            let with_ext = with_audio_extension(initial, effective_format);
+            // Ri-controlla il percorso dopo aver aggiunto l'estensione (evita che `.` diventi `cartella.mp3` fuori confine).
+            let destination = tools::files::resolve(&with_ext.to_string_lossy(), folders)?;
+            if destination.is_dir() {
+                return Err(Error::msg("La destinazione è una cartella, non un file."));
+            }
             let voice = match get("voice").filter(|v| !v.trim().is_empty()) {
                 Some(name) => self.find_voice(&name)?,
                 None => None,
@@ -201,11 +253,7 @@ impl Core {
             let request = SpeechFileRequest {
                 text,
                 destination: destination.to_string_lossy().into_owned(),
-                format: get("format").and_then(|f| match f.to_ascii_lowercase().as_str() {
-                    "wav" => Some(AudioFormat::Wav),
-                    "mp3" => Some(AudioFormat::Mp3),
-                    _ => None,
-                }),
+                format: format_arg,
                 voice,
                 language: get("language"),
                 rate: args.get("speed").and_then(Value::as_f64).map(|s| s as f32),
@@ -242,13 +290,18 @@ impl Core {
             Some(name) => self.find_voice(name)?,
             None => None,
         };
+        static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let dir = self.data_dir.join("tmp");
-        std::fs::create_dir_all(&dir)?;
+        crate::instance::ensure_private_dir(&dir)?;
         let unique = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or_default();
-        let destination = dir.join(format!("{API_TMP_PREFIX}{unique}.{}", format.extension()));
+        let seq = TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let destination = dir.join(format!(
+            "{API_TMP_PREFIX}{unique}-{seq}.{}",
+            format.extension()
+        ));
         let request = SpeechFileRequest {
             text: text.to_string(),
             destination: destination.to_string_lossy().into_owned(),
@@ -364,11 +417,54 @@ impl Core {
                         engine: VoiceEngine::Windows,
                         id: id.clone(),
                     }),
-                    SynthVoice::Piper { files, .. } => PIPER_VOICES
-                        .iter()
-                        .find(|v| voice::piper_files(&self.data_dir, v.id).as_ref() == Some(files))
-                        .map(|v| v.name.to_string())
-                        .unwrap_or_default(),
+                    SynthVoice::Sherpa {
+                        files,
+                        reference_wav,
+                        ..
+                    } => {
+                        if let Some(wav) = reference_wav {
+                            self.voice_samples()
+                                .into_iter()
+                                .find(|s| voice::voice_sample_wav(&self.data_dir, &s.id) == *wav)
+                                .map(|s| s.name)
+                                .unwrap_or_default()
+                        } else if let voice::sherpa::TtsModelFiles::Vits(vits) = files.as_ref() {
+                            PIPER_VOICES
+                                .iter()
+                                .find(|v| {
+                                    voice::piper_files(&self.data_dir, v.id).as_ref() == Some(vits)
+                                })
+                                .map(|v| v.name.to_string())
+                                .or_else(|| {
+                                    let fallback = voice::any_espeak_data(&self.data_dir);
+                                    self.custom_voices()
+                                        .into_iter()
+                                        .find(|v| {
+                                            let dir = voice::custom_voice_dir(&self.data_dir, v);
+                                            voice::sherpa::TtsModelFiles::find(
+                                                &dir,
+                                                fallback.as_deref(),
+                                            )
+                                            .as_ref()
+                                                == Some(files.as_ref())
+                                        })
+                                        .map(|v| v.name)
+                                })
+                                .unwrap_or_default()
+                        } else {
+                            let fallback = voice::any_espeak_data(&self.data_dir);
+                            self.custom_voices()
+                                .into_iter()
+                                .find(|v| {
+                                    let dir = voice::custom_voice_dir(&self.data_dir, v);
+                                    voice::sherpa::TtsModelFiles::find(&dir, fallback.as_deref())
+                                        .as_ref()
+                                        == Some(files.as_ref())
+                                })
+                                .map(|v| v.name)
+                                .unwrap_or_default()
+                        }
+                    }
                 };
                 (voice, name)
             }
@@ -391,6 +487,18 @@ impl Core {
             VoiceEngine::Piper => voice::piper_voice(&voice.id)
                 .map(|v| v.name.to_string())
                 .unwrap_or_else(|| voice.id.clone()),
+            VoiceEngine::Custom => self
+                .custom_voices()
+                .into_iter()
+                .find(|v| v.id == voice.id)
+                .map(|v| v.name)
+                .unwrap_or_else(|| voice.id.clone()),
+            VoiceEngine::Sample => self
+                .voice_samples()
+                .into_iter()
+                .find(|v| v.id == voice.id)
+                .map(|v| v.name)
+                .unwrap_or_else(|| voice.id.clone()),
             VoiceEngine::Windows => {
                 windows_tts::init_thread();
                 windows_tts::voices()
@@ -412,6 +520,9 @@ impl Core {
         let destination = PathBuf::from(request.destination.trim());
         if request.destination.trim().is_empty() || !destination.is_absolute() {
             return Err(Error::msg("Scegli dove salvare il file audio."));
+        }
+        if destination.is_dir() {
+            return Err(Error::msg("La destinazione è una cartella, non un file."));
         }
         let format = request
             .format

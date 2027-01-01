@@ -56,7 +56,14 @@ pub fn git_available() -> bool {
 /// Il repository separato di una cartella: uno per cartella, così le foto
 /// successive condividono i file uguali.
 fn repo_for(data_dir: &Path, folder: &Path) -> PathBuf {
-    let key = folder.to_string_lossy().to_lowercase();
+    let raw = folder.to_string_lossy();
+    // Su Windows i percorsi non distinguono maiuscole e minuscole; su Linux sì
+    // (`/App` e `/app` sono due cartelle diverse e non devono condividere lo stesso `.git`).
+    let key = if cfg!(windows) {
+        raw.to_lowercase()
+    } else {
+        raw.into_owned()
+    };
     let hash = Sha256::digest(key.as_bytes());
     let name: String = hash.iter().take(8).map(|b| format!("{b:02x}")).collect();
     data_dir.join("snapshots").join(format!("{name}.git"))
@@ -85,7 +92,7 @@ fn git(repo: &Path, folder: &Path) -> Command {
     cmd
 }
 
-fn run(mut cmd: Command) -> Result<String> {
+fn run_raw(mut cmd: Command) -> Result<Vec<u8>> {
     let output = cmd
         .output()
         .map_err(|e| Error::msg(format!("git non si avvia: {e}")))?;
@@ -93,7 +100,12 @@ fn run(mut cmd: Command) -> Result<String> {
         let err = String::from_utf8_lossy(&output.stderr);
         return Err(Error::msg(format!("git: {}", err.trim())));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    Ok(output.stdout)
+}
+
+fn run(cmd: Command) -> Result<String> {
+    let stdout = run_raw(cmd)?;
+    Ok(String::from_utf8_lossy(&stdout).trim().to_string())
 }
 
 /// Prepara il repository separato (la prima volta) e le esclusioni.
@@ -126,7 +138,8 @@ fn commit_all(repo: &Path, folder: &Path, message: &str, reference: &str) -> Res
     // I file troppo grandi escono dall'indice: la foto resta leggera.
     let mut list = git(repo, folder);
     list.args(["ls-files", "-z", "--cached"]);
-    let listed = run(list)?;
+    let listed_raw = run_raw(list)?;
+    let listed = String::from_utf8_lossy(&listed_raw);
     let big: Vec<&str> = listed
         .split('\0')
         .filter(|f| !f.is_empty())

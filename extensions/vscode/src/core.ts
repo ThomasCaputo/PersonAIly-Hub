@@ -54,6 +54,15 @@ export function findServer(
     const installed = join(env.LOCALAPPDATA, "PersonAIly Hub", "app-server.exe");
     if (exists(installed)) return installed;
   }
+  if (platform === "linux") {
+    for (const installed of [
+      "/usr/bin/app-server",
+      "/usr/local/bin/app-server",
+      ...(env.HOME ? [join(env.HOME, ".local", "bin", "app-server")] : []),
+    ]) {
+      if (exists(installed)) return installed;
+    }
+  }
   return "";
 }
 
@@ -66,6 +75,13 @@ export function readLock(dataDir: string): LockInfo | null {
   }
 }
 
+/** Confronta due percorsi: insensibile alle maiuscole su Windows, esatto su Linux/macOS. */
+export function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const win = /^[a-zA-Z]:[\\/]|^\\\\/.test(a) || /^[a-zA-Z]:[\\/]|^\\\\/.test(b);
+  return win ? a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase() : a === b;
+}
+
 /** `true` se il processo esiste ancora. */
 export function processAlive(pid: number): boolean {
   try {
@@ -74,6 +90,19 @@ export function processAlive(pid: number): boolean {
   } catch (e) {
     // EPERM: esiste, ma appartiene a un altro utente.
     return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** Verifica con una richiesta rapida che `lock` punti davvero a un nucleo PersonAIly Hub vivo (evita falsi positivi da PID riciclati). */
+async function probeLock(lock: LockInfo): Promise<boolean> {
+  try {
+    const response = await fetch(`http://127.0.0.1:${lock.port}/api/info`, {
+      headers: { Authorization: `Bearer ${lock.token}` },
+      signal: AbortSignal.timeout(1500),
+    });
+    return response.ok;
+  } catch {
+    return false;
   }
 }
 
@@ -137,37 +166,53 @@ export class CoreClient {
   private async connect(): Promise<LockInfo> {
     const dataDir = this.options.dataDir();
     const existing = readLock(dataDir);
-    if (existing && processAlive(existing.pid)) {
+    if (existing && processAlive(existing.pid) && (await probeLock(existing))) {
       this.lock = existing;
       return existing;
     }
     const serverPath = findServer(this.options.serverPath(), dataDir);
     if (!serverPath) {
+      const binary = process.platform === "win32" ? "app-server.exe" : "app-server";
       throw new CoreError(
         t(
-          "Il nucleo di PersonAIly Hub non è attivo e app-server.exe non si trova. Apri l'app desktop, oppure indica nell'impostazione “personailyHub.serverPath” il percorso di app-server.exe per avviarlo senza app.",
+          "Il nucleo di PersonAIly Hub non è attivo e {binary} non si trova. Apri l'app desktop, oppure indica nell'impostazione “personailyHub.serverPath” il percorso di {binary} per avviarlo senza app.",
+          { binary },
         ),
         0,
       );
     }
     this.options.log(t("Avvio del nucleo senza interfaccia: {path}", { path: serverPath }));
+    let spawnFailure: string | null = null;
+    let spawnedPid: number | undefined;
     try {
       const child = spawn(serverPath, ["--data-dir", dataDir], {
         detached: true,
         stdio: "ignore",
         windowsHide: true,
       });
-      child.on("error", (e) => this.options.log(t("Avvio non riuscito: {error}", { error: e.message })));
+      spawnedPid = child.pid;
+      child.once("error", (e) => {
+        spawnFailure = e.message;
+        this.options.log(t("Avvio non riuscito: {error}", { error: e.message }));
+      });
+      child.once("exit", (code, signal) => {
+        if (!this.lock) {
+          spawnFailure ??= `codice ${code ?? signal ?? "?"}`;
+        }
+      });
       child.unref();
     } catch (e) {
       throw new CoreError(t("Impossibile avviare {path}: {error}", { path: serverPath, error: (e as Error).message }), 0);
     }
-    this.spawnedByUs = true;
     for (let i = 0; i < 100; i++) {
+      if (spawnFailure !== null) {
+        throw new CoreError(t("Impossibile avviare {path}: {error}", { path: serverPath, error: spawnFailure }), 0);
+      }
       await sleep(200);
       const lock = readLock(dataDir);
-      if (lock && processAlive(lock.pid)) {
+      if (lock && processAlive(lock.pid) && (await probeLock(lock))) {
         this.lock = lock;
+        this.spawnedByUs = lock.kind === "server" && (spawnedPid === undefined || lock.pid === spawnedPid);
         return lock;
       }
     }

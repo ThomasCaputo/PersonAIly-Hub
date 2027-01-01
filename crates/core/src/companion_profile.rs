@@ -347,12 +347,21 @@ pub fn parse_filled(reply: &str) -> Result<Profile> {
     profile.traits.truncate(MAX_TRAITS);
     profile.examples.truncate(MAX_EXAMPLES);
     let mut profile = profile.normalized();
-    // Testi troppo lunghi si accorciano invece di rifiutare tutto.
-    let cut = |s: &mut String| {
-        if s.chars().count() > MAX_FIELD_CHARS {
-            *s = s.chars().take(MAX_FIELD_CHARS).collect();
+    let cut_n = |s: &mut String, max: usize| {
+        if s.chars().count() > max {
+            *s = s.chars().take(max).collect();
         }
     };
+    for s in [
+        &mut profile.species,
+        &mut profile.role,
+        &mut profile.temperament,
+    ] {
+        cut_n(s, MAX_SHORT_CHARS);
+    }
+    for t in &mut profile.traits {
+        cut_n(t, MAX_TRAIT_CHARS);
+    }
     for s in [
         &mut profile.appearance,
         &mut profile.backstory,
@@ -361,9 +370,16 @@ pub fn parse_filled(reply: &str) -> Result<Profile> {
         &mut profile.quirks,
         &mut profile.catchphrases,
         &mut profile.favorite_topics,
+        &mut profile.avoid,
+        &mut profile.never,
     ] {
-        cut(s);
+        cut_n(s, MAX_FIELD_CHARS);
     }
+    for ex in &mut profile.examples {
+        cut_n(&mut ex.user, MAX_FIELD_CHARS);
+        cut_n(&mut ex.reply, MAX_FIELD_CHARS);
+    }
+    let mut profile = profile.normalized();
     profile.validate()?;
     Ok(profile)
 }

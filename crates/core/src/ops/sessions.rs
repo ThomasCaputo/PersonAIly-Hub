@@ -153,18 +153,25 @@ impl Core {
     }
 
     /// Gli agenti delle sessioni che hanno affidato lavoro a questa, dalla più
-    /// vicina: la catena delle deleghe (AG-8).
-    pub(crate) fn session_ancestors(&self, id: i64) -> Result<Vec<i64>> {
+    /// vicina, insieme alla profondità effettiva nella catena delle deleghe (AG-8).
+    pub(crate) fn session_ancestors(&self, id: i64) -> Result<(u32, Vec<i64>)> {
         let store = self.store();
         let mut agents = Vec::new();
+        let mut depth = 0u32;
+        let mut visited = vec![id];
         let mut current = store.session(id)?.parent_session_id;
-        // Il limite protegge da catene rovinate nell'archivio.
-        while let Some(parent) = current.filter(|_| agents.len() < 16) {
+        // Il limite sui passi e `visited` proteggono da cicli o catene con `agent_id` nullo.
+        while let Some(parent) = current {
+            if visited.contains(&parent) || depth >= 16 {
+                break;
+            }
+            visited.push(parent);
+            depth += 1;
             let session = store.session(parent)?;
             agents.extend(session.agent_id);
             current = session.parent_session_id;
         }
-        Ok(agents)
+        Ok((depth, agents))
     }
 
     /// Esegue `delegate_task`: avvia una sessione dell'altro agente, la segue
@@ -197,6 +204,12 @@ impl Core {
                     names.join(", ")
                 )));
             };
+            let cancelled = run.control.cancel.notified();
+            tokio::pin!(cancelled);
+            cancelled.as_mut().enable();
+            if run.control.is_stopped() {
+                return None;
+            }
             let child = match self.create_session(agent.id, task) {
                 Ok(child) => child,
                 Err(e) => return Some(ToolOutput::error(e.to_string())),
@@ -208,10 +221,13 @@ impl Core {
             if run.unattended {
                 let _ = self.store().set_session_unattended(child.id, true);
             }
+            let session_fut = self.run_session(child.id);
+            tokio::pin!(session_fut);
             let result = tokio::select! {
-                result = self.run_session(child.id) => result,
-                _ = run.control.cancel.notified() => {
+                result = &mut session_fut => result,
+                _ = &mut cancelled => {
                     self.stop_session(child.id);
+                    let _ = session_fut.await;
                     return None;
                 }
             };
@@ -330,6 +346,29 @@ Ultima risposta:
     /// fermato o non arriva al limite di passi. Più sessioni possono girare
     /// insieme (AG-6); la stessa sessione una volta sola.
     pub async fn run_session(&self, id: i64) -> Result<()> {
+        struct SessionCleanup<'a> {
+            core: &'a Core,
+            id: i64,
+            status_saved: bool,
+        }
+        impl Drop for SessionCleanup<'_> {
+            fn drop(&mut self) {
+                self.core
+                    .sessions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&self.id);
+                self.core.forget_approvals(&format!("s{}", self.id));
+                if !self.status_saved {
+                    let _ = self.core.store().set_session_status(
+                        self.id,
+                        SessionStatus::Stopped,
+                        None,
+                    );
+                }
+            }
+        }
+
         let live = Arc::new(LiveSession::new());
         {
             let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
@@ -338,6 +377,11 @@ Ultima risposta:
             }
             sessions.insert(id, live.clone());
         }
+        let mut cleanup = SessionCleanup {
+            core: self,
+            id,
+            status_saved: false,
+        };
         let _ = self
             .store()
             .set_session_status(id, SessionStatus::Running, None);
@@ -357,12 +401,8 @@ Ultima risposta:
             }
         };
         let saved = self.store().set_session_status(id, status, note.as_deref());
-
-        self.sessions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&id);
-        self.forget_approvals(&format!("s{id}"));
+        cleanup.status_saved = saved.is_ok();
+        drop(cleanup);
         saved?;
         result.map(|_| ())
     }
@@ -446,6 +486,8 @@ Ultima risposta:
             }
             None => String::new(),
         };
+        // Creazione e modifica di immagini (ADR 0040), quando un modello è pronto.
+        defs.extend(self.media_tool_defs());
 
         // I server MCP dell'agente partono con la sessione e si chiudono con lei.
         let mut servers = self.mcp_servers_for(&agent.mcp_servers)?;
@@ -469,8 +511,7 @@ Ultima risposta:
         let delegation = if agent.delegates.is_empty() {
             None
         } else {
-            let ancestors = self.session_ancestors(id)?;
-            let depth = ancestors.len() as u32;
+            let (depth, ancestors) = self.session_ancestors(id)?;
             let store = self.store();
             let agents: Vec<Agent> = agent
                 .delegates
@@ -547,7 +588,7 @@ Ultima risposta:
                 }
                 // Il cambio resta visibile nel nome del modello su ogni messaggio
                 // dell'agente e nel registro diagnostico.
-                ChatEvent::ModelSwitch { .. } => {}
+                ChatEvent::ModelSwitch { .. } | ChatEvent::Media { .. } => {}
             }
         };
         self.run_rounds(

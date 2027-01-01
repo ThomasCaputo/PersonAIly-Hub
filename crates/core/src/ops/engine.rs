@@ -31,9 +31,10 @@ impl Core {
         // llama.cpp risulterebbe "non installato".
         let installed = self.engine().ok().map(|e| e.dir_name);
         // Con una GPU NVIDIA si usa CUDA; altrimenti Vulkan, che copre AMD e Intel.
-        let has_nvidia = tokio::task::spawn_blocking(|| sysmon::snapshot().gpu.is_some())
-            .await
-            .unwrap_or(false);
+        let has_nvidia =
+            tokio::task::spawn_blocking(|| sysmon::snapshot().gpu.is_some_and(|g| g.is_nvidia()))
+                .await
+                .unwrap_or(false);
         let recommended = if has_nvidia {
             Variant::Cuda
         } else {
@@ -183,7 +184,8 @@ impl Core {
             .installing
             .try_lock()
             .map_err(|_| Error::msg("Un'installazione è in corso: riprova quando finisce."))?;
-        if let Some(dir) = engine.exe.parent() {
+        let dir = local::runtime::bin_dir(&self.data_dir).join(&engine.dir_name);
+        if dir.is_dir() {
             std::fs::remove_dir_all(dir)?;
         }
         Ok(())
@@ -411,6 +413,24 @@ impl Core {
 
     /// Carica un modello con le scelte di [`LoadOptions`].
     pub async fn load_model_with(
+        &self,
+        model_path: &str,
+        params: &LoadParams,
+        options: LoadOptions,
+    ) -> Result<LoadedModel> {
+        let replace = options.replace_others || !self.preferences().multi_model;
+        // Serializza i caricamenti concorrenti in modalità multi-modello, così
+        // il controllo di `max_local_models` e la stima della memoria libera non
+        // possono essere superati da due richieste parallele.
+        let _loading = if !replace {
+            Some(self.loading_alongside.lock().await)
+        } else {
+            None
+        };
+        self.load_model_inner(model_path, params, options).await
+    }
+
+    async fn load_model_inner(
         &self,
         model_path: &str,
         params: &LoadParams,
@@ -668,7 +688,7 @@ impl Core {
         if others > 0 && !self.check_load_async(path, &params, false).await?.fits {
             return Ok(None);
         }
-        self.load_model_with(
+        self.load_model_inner(
             path,
             &params,
             LoadOptions {

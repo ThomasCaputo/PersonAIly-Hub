@@ -22,7 +22,14 @@ pub fn log_name(index: usize) -> String {
 /// Windows maiuscole e barre non contano.
 pub fn key(path: &str) -> String {
     if cfg!(windows) {
-        path.trim().replace('/', "\\").to_lowercase()
+        let norm = path.trim().replace('/', "\\").to_lowercase();
+        if let Some(unc) = norm.strip_prefix(r"\\?\unc\") {
+            format!(r"\\{unc}")
+        } else if let Some(plain) = norm.strip_prefix(r"\\?\") {
+            plain.to_string()
+        } else {
+            norm
+        }
     } else {
         path.trim().to_string()
     }

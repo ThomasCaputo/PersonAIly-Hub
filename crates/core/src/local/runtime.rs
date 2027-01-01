@@ -71,6 +71,57 @@ pub struct InstalledEngine {
     pub exe: PathBuf,
 }
 
+/// Assicura che un binario estratto sia eseguibile su Unix (`chmod +x`):
+/// gli archivi `.zip` scaricati da GitHub spesso non conservano i bit POSIX.
+fn ensure_executable(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(path) {
+            let mode = meta.permissions().mode();
+            if mode & 0o111 == 0 {
+                let _ = std::fs::set_permissions(
+                    path,
+                    std::fs::Permissions::from_mode(mode | 0o755),
+                );
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Cerca un eseguibile dentro una cartella di installazione: direttamente
+/// nella radice, in sottocartelle note (`Release`, `bin`, `build/bin`) o una
+/// cartella dentro (gli archivi `.tar.gz` di Linux racchiudono tutto in una
+/// cartella con il nome della build).
+pub(crate) fn find_exe_in_dir(dir: &Path, name: &str) -> Option<PathBuf> {
+    for candidate in [
+        dir.join(name),
+        dir.join("Release").join(name),
+        dir.join("bin").join(name),
+        dir.join("build").join("bin").join(name),
+    ] {
+        if candidate.is_file() {
+            ensure_executable(&candidate);
+            return Some(candidate);
+        }
+    }
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let sub = entry.path();
+        if !sub.is_dir() {
+            continue;
+        }
+        for candidate in [sub.join(name), sub.join("bin").join(name)] {
+            if candidate.is_file() {
+                ensure_executable(&candidate);
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
 /// Le versioni installate, per numero di build (`b9999` prima di `b12110`);
 /// le cartelle dal nome inatteso per prime, in ordine alfabetico.
 pub fn installed_engines(data_dir: &Path) -> Vec<InstalledEngine> {
@@ -79,10 +130,13 @@ pub fn installed_engines(data_dir: &Path) -> Vec<InstalledEngine> {
         .flatten()
         .flatten()
         .filter_map(|entry| {
-            let exe = entry.path().join(SERVER_EXE);
             let dir_name = entry.file_name().to_string_lossy().into_owned();
             // Le cartelle di lavoro dell'installazione (`.tmp`, `_download`) non contano.
-            (exe.is_file() && !dir_name.ends_with(".tmp")).then(|| InstalledEngine {
+            if dir_name.ends_with(".tmp") || dir_name.starts_with('_') {
+                return None;
+            }
+            let exe = find_exe_in_dir(&entry.path(), SERVER_EXE)?;
+            Some(InstalledEngine {
                 variant: Variant::from_dir_name(&dir_name),
                 dir_name,
                 exe,
@@ -264,8 +318,9 @@ impl LocalRuntime {
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(CREATE_NO_WINDOW);
+        configure_unix_engine(&mut cmd, exe, Some(&self.bin_dir().join(&engine.dir_name)));
 
-        let mut child = cmd.spawn()?;
+        let mut child = spawn_engine(cmd)?;
         let pid = child.id().unwrap_or(0);
         self.bind_to_app_lifetime(&child);
 
@@ -365,6 +420,116 @@ pub(crate) fn bind_to_job(job: &mut Option<win32job::Job>, child: &Child) {
     }
     if let (Some(job), Some(handle)) = (job.as_ref(), child.raw_handle()) {
         let _ = job.assign_process(handle as _);
+    }
+}
+
+/// Su Linux/Unix imposta `LD_LIBRARY_PATH` perché l'eseguibile trovi le sue
+/// `.so` (comprese `../lib`, `../lib64` e le librerie CUDA estratte in cartelle sorelle).
+pub(crate) fn configure_unix_engine(cmd: &mut Command, exe: &Path, install_root: Option<&Path>) {
+    #[cfg(unix)]
+    {
+        ensure_executable(exe);
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        let mut push_dir = |p: PathBuf| {
+            if p.is_dir() && !dirs.iter().any(|d| d == &p) {
+                dirs.push(p);
+            }
+        };
+        if let Some(parent) = exe.parent() {
+            push_dir(parent.to_path_buf());
+            push_dir(parent.join("lib"));
+            push_dir(parent.join("lib64"));
+            if let Some(grand) = parent.parent() {
+                push_dir(grand.join("lib"));
+                push_dir(grand.join("lib64"));
+            }
+        }
+        if let Some(root) = install_root {
+            push_dir(root.to_path_buf());
+            push_dir(root.join("lib"));
+            push_dir(root.join("lib64"));
+            if let Ok(entries) = std::fs::read_dir(root) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_dir() {
+                        push_dir(p.clone());
+                        push_dir(p.join("lib"));
+                        push_dir(p.join("lib64"));
+                    }
+                }
+            }
+        }
+        if !dirs.is_empty() {
+            let mut entries: Vec<std::ffi::OsString> =
+                dirs.into_iter().map(PathBuf::into_os_string).collect();
+            if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+                entries.extend(std::env::split_paths(&existing).map(PathBuf::into_os_string));
+            }
+            if let Ok(joined) = std::env::join_paths(entries) {
+                cmd.env("LD_LIBRARY_PATH", joined);
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (cmd, exe, install_root);
+}
+
+/// Avvia un processo motore (`llama-server`, `whisper-server`, `sd-server`, …).
+///
+/// Su Linux `PR_SET_PDEATHSIG` invia il segnale quando termina il *thread*
+/// che ha chiamato `fork()`, non l'intero processo: eseguirlo su un thread
+/// effimero del pool di Tokio ucciderebbe il server appena quel thread va a
+/// riposo. Per questo su Linux tutti i motori nascono da un unico thread
+/// permanente dedicato che vive quanto il processo dell'app.
+pub(crate) fn spawn_engine(mut cmd: Command) -> std::io::Result<Child> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::sync::{OnceLock, mpsc};
+        type Job = (
+            Command,
+            tokio::runtime::Handle,
+            mpsc::Sender<std::io::Result<Child>>,
+        );
+        static SPAWNER: OnceLock<mpsc::Sender<Job>> = OnceLock::new();
+
+        let Ok(rt_handle) = tokio::runtime::Handle::try_current() else {
+            return cmd.spawn();
+        };
+        let tx = SPAWNER.get_or_init(|| {
+            let (tx, rx) = mpsc::channel::<Job>();
+            std::thread::Builder::new()
+                .name("engine-spawner".into())
+                .spawn(move || {
+                    let parent_pid = unsafe { libc::getpid() };
+                    while let Ok((mut cmd, handle, reply)) = rx.recv() {
+                        // SAFETY: eseguite nel figlio subito dopo `fork()`, tutte async-signal-safe.
+                        unsafe {
+                            cmd.pre_exec(move || {
+                                libc::setpgid(0, 0);
+                                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                                if libc::getppid() != parent_pid {
+                                    libc::_exit(1);
+                                }
+                                Ok(())
+                            });
+                        }
+                        let _guard = handle.enter();
+                        let _ = reply.send(cmd.spawn());
+                    }
+                })
+                .expect("avvio thread engine-spawner");
+            tx
+        });
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send((cmd, rt_handle, reply_tx))
+            .map_err(|_| std::io::Error::other("spawner dei motori non disponibile"))?;
+        reply_rx
+            .recv()
+            .map_err(|_| std::io::Error::other("nessuna risposta dallo spawner dei motori"))?
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        cmd.spawn()
     }
 }
 

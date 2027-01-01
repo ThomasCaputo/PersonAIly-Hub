@@ -78,8 +78,14 @@ pub fn decode(bytes: &[u8]) -> Result<Rgba> {
 
 fn decode_png(bytes: &[u8]) -> Result<Rgba> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16,
+    );
     let mut reader = decoder.read_info().map_err(unreadable)?;
+    let (w, h) = (reader.info().width, reader.info().height);
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        return Err(unreadable("dimensioni non valide o superiori al limite"));
+    }
     let mut buffer = vec![
         0;
         reader
@@ -174,10 +180,25 @@ pub fn encode_mask(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+/// Scrive una maschera come PNG RGBA con trasparenza per l'API di OpenAI:
+/// i pixel da rifare (`>= 128`) diventano trasparenti (`alpha = 0`), quelli
+/// da tenere restano opachi (`alpha = 255`).
+pub fn encode_alpha_mask(mask: &[u8], width: u32, height: u32) -> Result<Vec<u8>> {
+    let mut rgba = Rgba::new(width, height);
+    let max_pixels = (width as usize).saturating_mul(height as usize);
+    for (i, &v) in mask.iter().take(max_pixels).enumerate() {
+        let alpha = if v >= 128 { 0 } else { 255 };
+        rgba.pixels[i * 4..i * 4 + 4].copy_from_slice(&[0, 0, 0, alpha]);
+    }
+    encode_png(&rgba)
+}
+
 /// I pesi di un ricampionamento lineare su un asse: per ogni pixel di
 /// uscita, il primo pixel di entrata e i pesi. Allargando è un'interpolazione
 /// bilineare; rimpicciolendo, una media sull'area coperta (niente scalette).
 fn axis_weights(from: u32, to: u32) -> Vec<(usize, Vec<f32>)> {
+    let from = from.max(1);
+    let to = to.max(1);
     let scale = f64::from(from) / f64::from(to);
     let support = scale.max(1.0);
     (0..to)
@@ -274,12 +295,42 @@ pub fn mask_from_png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
     Ok((mask, image.width, image.height))
 }
 
+/// La maschera nel formato dell'API di OpenAI (`POST /v1/images/edits`):
+/// i pixel trasparenti (`alpha < 255`) indicano la zona da rifare. Se il PNG
+/// è tutto opaco (maschera in scala di grigi) vale la convenzione bianco = da
+/// rifare come in [`mask_from_png`].
+pub fn mask_from_openai_png(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32)> {
+    if !is_png(bytes) {
+        return Err(Error::msg("La maschera deve essere un PNG."));
+    }
+    let image = decode_png(bytes)?;
+    let pixels = image.pixels.as_chunks::<4>().0;
+    let has_transparency = pixels.iter().any(|p| p[3] < 255);
+    let mask = if has_transparency {
+        pixels.iter().map(|p| 255 - p[3]).collect()
+    } else {
+        pixels.iter().map(|p| p[0].max(p[1]).max(p[2])).collect()
+    };
+    Ok((mask, image.width, image.height))
+}
+
 /// Allarga la tela: i pixel nuovi ripetono quelli del bordo, così il modello
 /// parte da colori che c'entrano. Restituisce anche la maschera (255 = parte
 /// nuova da creare).
 pub fn pad(image: &Rgba, left: u32, top: u32, right: u32, bottom: u32) -> (Rgba, Vec<u8>) {
-    let width = image.width + left + right;
-    let height = image.height + top + bottom;
+    if image.width == 0 || image.height == 0 {
+        return (Rgba::new(1, 1), vec![255u8; 1]);
+    }
+    let width = image
+        .width
+        .saturating_add(left)
+        .saturating_add(right)
+        .min(MAX_SIDE);
+    let height = image
+        .height
+        .saturating_add(top)
+        .saturating_add(bottom)
+        .min(MAX_SIDE);
     let mut out = Rgba::new(width, height);
     let mut mask = vec![255u8; width as usize * height as usize];
     for y in 0..height {
@@ -289,7 +340,10 @@ pub fn pad(image: &Rgba, left: u32, top: u32, right: u32, bottom: u32) -> (Rgba,
             let from = image.at(sx, sy);
             let to = out.at(x, y);
             out.pixels[to..to + 4].copy_from_slice(&image.pixels[from..from + 4]);
-            let inside = x >= left && x < left + image.width && y >= top && y < top + image.height;
+            let inside = x >= left
+                && x < left.saturating_add(image.width)
+                && y >= top
+                && y < top.saturating_add(image.height);
             if inside {
                 mask[y as usize * width as usize + x as usize] = 0;
             }
@@ -304,22 +358,25 @@ pub fn pad(image: &Rgba, left: u32, top: u32, right: u32, bottom: u32) -> (Rgba,
 /// (zona allargata) a 0 a `2 * radius` pixel da lì. Tempo lineare nei pixel,
 /// qualunque sia il raggio.
 pub fn feather(mask: &[u8], width: u32, height: u32, radius: u32) -> Vec<u8> {
-    let on: Vec<u32> = mask.iter().map(|&v| u32::from(v >= 128) * 255).collect();
+    if width == 0 || height == 0 {
+        return Vec::new();
+    }
+    let on: Vec<u64> = mask.iter().map(|&v| u64::from(v >= 128) * 255).collect();
     if radius == 0 {
         return on.iter().map(|&v| v as u8).collect();
     }
     let (w, h, r) = (width as usize, height as usize, radius as usize);
     // Allargare = c'è almeno un pixel pieno nella finestra.
     let near = box_sum(&box_sum(&on, w, h, r, true), w, h, r, false);
-    let grown: Vec<u32> = near.iter().map(|&c| if c > 0 { 255 } else { 0 }).collect();
+    let grown: Vec<u64> = near.iter().map(|&c| if c > 0 { 255 } else { 0 }).collect();
     // Sfumare = la media nella finestra (ai bordi, solo la parte dentro).
     let sums = box_sum(&box_sum(&grown, w, h, r, true), w, h, r, false);
-    let span = |i: usize, len: usize| (i + r).min(len - 1) - i.saturating_sub(r) + 1;
+    let span = |i: usize, len: usize| i.saturating_add(r).min(len - 1) - i.saturating_sub(r) + 1;
     let mut out = vec![0u8; w * h];
     for y in 0..h {
         let rows = span(y, h);
         for x in 0..w {
-            let area = (rows * span(x, w)) as u32;
+            let area = (rows * span(x, w)) as u64;
             out[y * w + x] = (sums[y * w + x] / area.max(1)) as u8;
         }
     }
@@ -327,8 +384,8 @@ pub fn feather(mask: &[u8], width: u32, height: u32, radius: u32) -> Vec<u8> {
 }
 
 /// La somma nella finestra di `r` pixel per parte, lungo le righe
-/// (`horizontal`) o le colonne, con una somma scorrevole.
-fn box_sum(src: &[u32], w: usize, h: usize, r: usize, horizontal: bool) -> Vec<u32> {
+/// (`horizontal`) o le colonne, con una somma scorrevole in `u64` (nessun overflow).
+fn box_sum(src: &[u64], w: usize, h: usize, r: usize, horizontal: bool) -> Vec<u64> {
     let (lines, len) = if horizontal { (h, w) } else { (w, h) };
     let at = |line: usize, i: usize| {
         if horizontal {
@@ -337,15 +394,15 @@ fn box_sum(src: &[u32], w: usize, h: usize, r: usize, horizontal: bool) -> Vec<u
             i * w + line
         }
     };
-    let mut out = vec![0u32; src.len()];
-    let mut prefix = vec![0u32; len + 1];
+    let mut out = vec![0u64; src.len()];
+    let mut prefix = vec![0u64; len + 1];
     for line in 0..lines {
         for i in 0..len {
             prefix[i + 1] = prefix[i] + src[at(line, i)];
         }
         for i in 0..len {
             let lo = i.saturating_sub(r);
-            let hi = (i + r).min(len - 1);
+            let hi = i.saturating_add(r).min(len - 1);
             out[at(line, i)] = prefix[hi + 1] - prefix[lo];
         }
     }
@@ -489,5 +546,21 @@ mod tests {
                 .unwrap(),
             (2, 1)
         );
+    }
+
+    #[test]
+    fn maschera_openai_trasparente_e_opaca() {
+        // Convenzione OpenAI: pixel trasparente = da rifare (255), opaco = da tenere (0).
+        let alpha_png = encode_alpha_mask(&[255, 0], 2, 1).unwrap();
+        let (mask, w, h) = mask_from_openai_png(&alpha_png).unwrap();
+        assert_eq!((mask, w, h), (vec![255, 0], 2, 1));
+        // Maschera tutta opaca (bianco = da rifare, nero = da tenere).
+        let bw = Rgba {
+            width: 2,
+            height: 1,
+            pixels: vec![0, 0, 0, 255, 255, 255, 255, 255],
+        };
+        let (mask_bw, w, h) = mask_from_openai_png(&encode_png(&bw).unwrap()).unwrap();
+        assert_eq!((mask_bw, w, h), (vec![0, 255], 2, 1));
     }
 }

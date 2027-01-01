@@ -80,6 +80,8 @@ impl Core {
         let mut all = self.stored_providers()?;
         all.retain(|p| p.id != id);
         self.store_providers(&all)?;
+        self.remove_cached_cloud_image_models(id);
+        self.remove_cached_cloud_video_models(id);
         secrets::delete_api_key(id)
     }
 
@@ -98,6 +100,21 @@ impl Core {
         stored.models = models;
         let updated = stored.clone();
         self.store_providers(&all)?;
+        // Se il provider è anche uno dei servizi cloud per immagini e video
+        // (OpenAI, Google), aggiorna in silenzio i loro elenchi.
+        if providers::images::detect_service(&updated).is_some() {
+            if let Ok(image_models) =
+                providers::images::fetch_image_models(&self.cloud_http, &updated, &key).await
+            {
+                self.save_cached_cloud_image_models(id, image_models);
+            }
+            if let Ok(video_models) =
+                providers::videos::fetch_video_models(&self.cloud_http, &updated, &key).await
+                && !video_models.is_empty()
+            {
+                self.save_cached_cloud_video_models(id, video_models);
+            }
+        }
         Ok(Self::provider_info(updated))
     }
 }

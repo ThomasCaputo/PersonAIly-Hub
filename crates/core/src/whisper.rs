@@ -67,21 +67,36 @@ impl WhisperVariant {
         Self::ALL.into_iter().find(|v| v.id() == id)
     }
 
-    /// Gli archivi della variante (Windows x64), con le impronte pubblicate
-    /// nella release (controllate il 29-11-2026).
+    /// Gli archivi della variante per la piattaforma corrente (Windows x64 o
+    /// Linux x64), con le impronte pubblicate nella release.
     pub fn files(self) -> &'static [EngineFile] {
-        match self {
-            // Contiene anche le librerie CUDA 12.4 di NVIDIA.
-            Self::Cuda => &[EngineFile {
-                name: "whisper-bin-win-cuda-12.4.0-x64.zip",
-                size: 735_571_214,
-                sha256: "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039",
-            }],
-            Self::Cpu => &[EngineFile {
-                name: "whisper-blas-bin-x64.zip",
-                size: 21_955_392,
-                sha256: "98a4691eb23a3a2afe91b0773bea5b2b4bcd5e7432a49e588724e84268711f11",
-            }],
+        #[cfg(target_os = "linux")]
+        {
+            match self {
+                // whisper.cpp non pubblica una build CUDA per Linux.
+                Self::Cuda => &[],
+                Self::Cpu => &[EngineFile {
+                    name: "whisper-bin-ubuntu-x64.tar.gz",
+                    size: 10_413_708,
+                    sha256: "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd",
+                }],
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            match self {
+                // Contiene anche le librerie CUDA 12.4 di NVIDIA.
+                Self::Cuda => &[EngineFile {
+                    name: "whisper-bin-win-cuda-12.4.0-x64.zip",
+                    size: 735_571_214,
+                    sha256: "34f872ce724ca1ff0a4afca481853e5ee74250f8cb22153e499f953562846039",
+                }],
+                Self::Cpu => &[EngineFile {
+                    name: "whisper-blas-bin-x64.zip",
+                    size: 21_955_392,
+                    sha256: "98a4691eb23a3a2afe91b0773bea5b2b4bcd5e7432a49e588724e84268711f11",
+                }],
+            }
         }
     }
 
@@ -129,11 +144,9 @@ pub fn installed(data_dir: &Path) -> Vec<InstalledWhisper> {
             if dir_name.ends_with(".tmp") || dir_name.starts_with('_') {
                 return None;
             }
-            // Gli archivi ufficiali mettono tutto in `Release/`.
-            let dir = entry.path();
-            let exe = [dir.join("Release").join(SERVER_EXE), dir.join(SERVER_EXE)]
-                .into_iter()
-                .find(|p| p.is_file())?;
+            // Gli archivi ufficiali mettono tutto in `Release/` (Windows) o in
+            // una sottocartella con il nome dell'archivio (Linux).
+            let exe = crate::local::runtime::find_exe_in_dir(&entry.path(), SERVER_EXE)?;
             Some(InstalledWhisper {
                 variant: WhisperVariant::from_dir_name(&dir_name),
                 dir_name,
@@ -356,18 +369,42 @@ pub fn translates(path: &str) -> bool {
 /// `true` se il file inizia come un modello di whisper.cpp (`ggml`, scritto
 /// al contrario perché è un numero a 32 bit little-endian).
 pub fn looks_like_model(path: &Path) -> bool {
+    file_magic(path) == Some(*b"lmgg")
+}
+
+/// `true` se il file ha un formato riconosciuto per il motore scelto:
+/// - Whisper accetta i file `ggml` (`lmgg`, di solito `.bin`).
+/// - Parakeet accetta sia `ggml` (`lmgg`) sia `GGUF` (`.gguf` / `.bin`).
+pub fn looks_like_transcription_model(path: &Path, engine: Option<ModelEngine>) -> bool {
+    let Some(magic) = file_magic(path) else {
+        return false;
+    };
+    if &magic == b"lmgg" {
+        return true;
+    }
+    if &magic == b"GGUF" {
+        let inferred = engine.unwrap_or_else(|| engine_of(&path.to_string_lossy()));
+        return inferred == ModelEngine::Parakeet;
+    }
+    false
+}
+
+fn file_magic(path: &Path) -> Option<[u8; 4]> {
     use std::io::Read;
     let mut magic = [0u8; 4];
     File::open(path)
         .and_then(|mut f| f.read_exact(&mut magic))
-        .is_ok()
-        && &magic == b"lmgg"
+        .ok()?;
+    Some(magic)
 }
 
-/// Il nome da mostrare di un modello: il file senza `ggml-` e `.bin`.
+/// Il nome da mostrare di un modello: il file senza `ggml-` e `.bin`/`.gguf`.
 pub fn model_name(path: &str) -> String {
     let name = path.rsplit(['\\', '/']).next().unwrap_or(path);
-    let name = name.strip_suffix(".bin").unwrap_or(name);
+    let name = name
+        .strip_suffix(".bin")
+        .or_else(|| name.strip_suffix(".gguf"))
+        .unwrap_or(name);
     name.strip_prefix("ggml-").unwrap_or(name).to_string()
 }
 
@@ -465,7 +502,8 @@ impl WhisperServer {
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(crate::local::runtime::CREATE_NO_WINDOW);
-        let mut child = cmd.spawn()?;
+        crate::local::runtime::configure_unix_engine(&mut cmd, &config.exe, None);
+        let mut child = crate::local::runtime::spawn_engine(cmd)?;
         #[cfg(windows)]
         let job = {
             let mut job = None;
@@ -654,7 +692,8 @@ pub async fn parakeet_transcribe(
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(crate::local::runtime::CREATE_NO_WINDOW);
-    let child = cmd.spawn()?;
+    crate::local::runtime::configure_unix_engine(&mut cmd, &config.exe, None);
+    let child = crate::local::runtime::spawn_engine(cmd)?;
     #[cfg(windows)]
     let _job = {
         let mut job = None;
@@ -857,7 +896,11 @@ mod tests {
     fn varianti_e_catalogo_coerenti() {
         for variant in WhisperVariant::ALL {
             for file in variant.files() {
-                assert!(file.name.ends_with(".zip"));
+                assert!(
+                    file.name.ends_with(".zip") || file.name.ends_with(".tar.gz"),
+                    "{}",
+                    file.name
+                );
                 assert_eq!(file.sha256.len(), 64);
             }
             assert_eq!(
@@ -865,6 +908,7 @@ mod tests {
                 Some(variant)
             );
         }
+        assert!(!WhisperVariant::Cpu.files().is_empty());
         for model in CATALOG {
             assert_eq!(model.sha256.len(), 64);
             assert!(model.file.starts_with("ggml-") && model.file.ends_with(".bin"));

@@ -1,15 +1,25 @@
 import { useEffect, useRef, useState } from "react";
+import { open } from "@tauri-apps/plugin-dialog";
 import {
   api,
   onVoiceEvent,
   size,
   type PiperVoiceInfo,
+  type UserVoiceModel,
   type VoiceRef,
+  type VoiceSampleInfo,
   type VoiceSettings,
   type VoiceStatus,
 } from "../api";
 import { num, t, tc } from "../i18n";
 import { shortcutFromEvent, shortcutLabel } from "../voice";
+
+const AUDIO_SAMPLE_FILTER = [
+  { name: "Audio", extensions: ["wav", "mp3", "m4a", "flac", "ogg", "oga", "aac", "mp4", "m4b"] },
+];
+const ONNX_FILTER = [{ name: "ONNX", extensions: ["onnx"] }];
+const POCKET_NAME = "Pocket TTS (clonazione vocale)";
+const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
 /** Ogni quanto si rilegge lo stato mentre si scarica qualcosa. */
 const POLL_MS = 1000;
@@ -54,6 +64,17 @@ export function VoiceSection() {
   const [confirm, setConfirm] = useState<Licensed | null>(null);
   const [capturing, setCapturing] = useState(false);
   const [speaking, setSpeaking] = useState<string | null>(null);
+  const [sampling, setSampling] = useState(false);
+  const [sampleLevel, setSampleLevel] = useState(0);
+  const [sampleName, setSampleName] = useState("");
+  const [sampleLang, setSampleLang] = useState("multi");
+  const [addingModel, setAddingModel] = useState<{
+    path: string;
+    name: string;
+    language: string;
+    speakerId: number;
+  } | null>(null);
+  const [busyAction, setBusyAction] = useState(false);
   const timer = useRef<number | null>(null);
 
   const refresh = () => api.voiceStatus().then(setStatus).catch((e) => setError(String(e)));
@@ -65,6 +86,7 @@ export function VoiceSection() {
     onVoiceEvent((event) => {
       if (event.type === "speaking") setSpeaking(event.key);
       if (event.type === "speakError") setError(event.message);
+      if (event.type === "level") setSampleLevel(event.level);
     }).then((unlisten) => {
       if (gone) unlisten();
       else stop = unlisten;
@@ -120,6 +142,162 @@ export function VoiceSection() {
     refresh();
   };
 
+  const pickCustomDictation = async () => {
+    const picked = await open({ directory: true, title: t("Scegli la cartella del modello di dettatura") });
+    if (typeof picked !== "string") return;
+    setError(null);
+    await api.setCustomDictationModel(picked).catch((e) => setError(String(e)));
+    refresh();
+  };
+
+  const clearCustomDictation = async () => {
+    setError(null);
+    await api.setCustomDictationModel(null).catch((e) => setError(String(e)));
+    refresh();
+  };
+
+  const pickCustomCloning = async () => {
+    const picked = await open({ directory: true, title: t("Scegli la cartella del modello Pocket TTS") });
+    if (typeof picked !== "string") return;
+    setError(null);
+    await api.setCustomCloningModel(picked).catch((e) => setError(String(e)));
+    refresh();
+  };
+
+  const clearCustomCloning = async () => {
+    setError(null);
+    await api.setCustomCloningModel(null).catch((e) => setError(String(e)));
+    refresh();
+  };
+
+  const removeCloningModel = async () => {
+    if (!status.cloningModel) return;
+    setError(null);
+    await api.removePiperVoice(status.cloningModel.id).catch((e) => setError(String(e)));
+    refresh();
+  };
+
+  const addSampleFromFile = async () => {
+    const picked = await open({ title: t("Scegli il file audio della voce"), filters: AUDIO_SAMPLE_FILTER });
+    if (typeof picked !== "string") return;
+    setBusyAction(true);
+    setError(null);
+    try {
+      await api.addVoiceSampleFromFile(picked, sampleName, sampleLang);
+      setSampleName("");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyAction(false);
+      refresh();
+    }
+  };
+
+  const startSampleRecording = async () => {
+    setError(null);
+    try {
+      await api.startVoiceSample();
+      setSampling(true);
+      setSampleLevel(0);
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
+  const stopSampleRecording = async () => {
+    setBusyAction(true);
+    setError(null);
+    try {
+      await api.stopVoiceSample(sampleName, sampleLang);
+      setSampleName("");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setSampling(false);
+      setSampleLevel(0);
+      setBusyAction(false);
+      refresh();
+    }
+  };
+
+  const cancelSampleRecording = async () => {
+    setSampling(false);
+    setSampleLevel(0);
+    await api.cancelVoiceSample().catch(() => {});
+  };
+
+  const samplingRef = useRef(false);
+  samplingRef.current = sampling;
+  useEffect(
+    () => () => {
+      if (samplingRef.current) api.cancelVoiceSample().catch(() => {});
+    },
+    [],
+  );
+
+  const removeSample = async (sample: VoiceSampleInfo) => {
+    setError(null);
+    await api.removeVoiceSample(sample.id).catch((e) => setError(String(e)));
+    refresh();
+  };
+
+  const pickCustomVoiceFile = async () => {
+    const picked = await open({ title: t("Scegli il modello vocale (.onnx)"), filters: ONNX_FILTER });
+    if (typeof picked !== "string") return;
+    setAddingModel({
+      path: picked,
+      name: fileName(picked).replace(/\.onnx$/i, ""),
+      language: "auto",
+      speakerId: 0,
+    });
+  };
+
+  const pickCustomVoiceDir = async () => {
+    const picked = await open({ directory: true, title: t("Scegli la cartella del modello vocale") });
+    if (typeof picked !== "string") return;
+    setAddingModel({
+      path: picked,
+      name: fileName(picked),
+      language: "multi",
+      speakerId: 0,
+    });
+  };
+
+  const confirmAddCustomVoice = async () => {
+    if (!addingModel) return;
+    setBusyAction(true);
+    setError(null);
+    try {
+      await api.addCustomVoiceModel(
+        addingModel.path,
+        addingModel.name,
+        addingModel.language,
+        addingModel.speakerId,
+      );
+      setAddingModel(null);
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusyAction(false);
+      refresh();
+    }
+  };
+
+  const removeCustomVoice = async (model: UserVoiceModel) => {
+    setError(null);
+    await api.removeCustomVoiceModel(model.id).catch((e) => setError(String(e)));
+    refresh();
+  };
+
+  const previewRef = (voice: VoiceRef, lang: Lang) => {
+    if (speaking === "anteprima") {
+      api.stopReading().catch(() => {});
+      return;
+    }
+    setError(null);
+    api.previewVoice(voice, SAMPLES[lang]).catch((e) => setError(String(e)));
+  };
+
   const remove = async (voice: PiperVoiceInfo) => {
     setError(null);
     try {
@@ -133,24 +311,29 @@ export function VoiceSection() {
     refresh();
   };
 
+  const customVoices = status.customVoices ?? [];
+  const voiceSamples = status.voiceSamples ?? [];
+  const cloning = status.cloningModel;
+
   const preview = (lang: Lang) => {
     const chosen = lang === "it" ? settings.voiceIt : settings.voiceEn;
     const voice =
       chosen ??
       (() => {
         const system = status.systemVoices.find((v) => v.language.toLowerCase().startsWith(lang));
-        return system ? ({ engine: "windows", id: system.id } as VoiceRef) : null;
+        if (system) return { engine: "windows", id: system.id } as VoiceRef;
+        const piper = status.piperVoices.find((v) => v.language === lang && v.installed);
+        if (piper) return { engine: "piper", id: piper.id } as VoiceRef;
+        const custom = customVoices.find((v) => v.language === lang || v.language === "multi");
+        if (custom) return { engine: "custom", id: custom.id } as VoiceRef;
+        const sample = voiceSamples.find((v) => v.language === lang || v.language === "multi");
+        return sample ? ({ engine: "sample", id: sample.id } as VoiceRef) : null;
       })();
     if (!voice) {
       setError(t("Non c'è una voce per questa lingua: scaricane una qui sotto."));
       return;
     }
-    if (speaking === "anteprima") {
-      api.stopReading().catch(() => {});
-      return;
-    }
-    setError(null);
-    api.previewVoice(voice, SAMPLES[lang]).catch((e) => setError(String(e)));
+    previewRef(voice, lang);
   };
 
   const voiceField = (lang: Lang) => {
@@ -158,15 +341,17 @@ export function VoiceSection() {
     const system = status.systemVoices.filter((v) => v.language.toLowerCase().startsWith(lang));
     const others = status.systemVoices.filter((v) => !v.language.toLowerCase().startsWith(lang));
     const piper = status.piperVoices.filter((v) => v.language === lang && v.installed);
+    const custom = customVoices.filter((v) => v.language === lang || v.language === "multi");
+    const samples = voiceSamples.filter((v) => v.language === lang || v.language === "multi");
     const id = `voice-${lang}`;
     return (
       <div className="field">
         <label htmlFor={id}>{lang === "it" ? t("Voce per l'italiano") : t("Voce per l'inglese")}</label>
         <div className="row">
           <select id={id} value={encode(settings[key])} onChange={(e) => save({ [key]: decode(e.target.value) })}>
-            <option value="">{t("Automatica (la prima voce di Windows in questa lingua)")}</option>
+            <option value="">{t("Automatica (la prima voce disponibile in questa lingua)")}</option>
             {system.length > 0 && (
-              <optgroup label={t("Voci di Windows")}>
+              <optgroup label={t("Voci di sistema")}>
                 {system.map((v) => (
                   <option key={v.id} value={encode({ engine: "windows", id: v.id })}>
                     {v.name}
@@ -183,8 +368,26 @@ export function VoiceSection() {
                 ))}
               </optgroup>
             )}
+            {custom.length > 0 && (
+              <optgroup label={t("Modelli vocali caricati")}>
+                {custom.map((v) => (
+                  <option key={v.id} value={encode({ engine: "custom", id: v.id })}>
+                    {v.name} ({v.kind})
+                  </option>
+                ))}
+              </optgroup>
+            )}
+            {samples.length > 0 && (
+              <optgroup label={t("Voci campionate")}>
+                {samples.map((v) => (
+                  <option key={v.id} value={encode({ engine: "sample", id: v.id })}>
+                    {v.name}
+                  </option>
+                ))}
+              </optgroup>
+            )}
             {others.length > 0 && (
-              <optgroup label={t("Altre voci di Windows")}>
+              <optgroup label={t("Altre voci di sistema")}>
                 {others.map((v) => (
                   <option key={v.id} value={encode({ engine: "windows", id: v.id })}>
                     {v.name} ({v.language})
@@ -243,7 +446,7 @@ export function VoiceSection() {
           value={settings.inputDevice ?? ""}
           onChange={(e) => save({ inputDevice: e.target.value || null })}
         >
-          <option value="">{t("Quello predefinito di Windows")}</option>
+          <option value="">{t("Quello predefinito del sistema")}</option>
           {status.inputs.map((d) => (
             <option key={d.id} value={d.id}>
               {d.name}
@@ -259,7 +462,7 @@ export function VoiceSection() {
           value={settings.outputDevice ?? ""}
           onChange={(e) => save({ outputDevice: e.target.value || null })}
         >
-          <option value="">{t("Quello predefinito di Windows")}</option>
+          <option value="">{t("Quello predefinito del sistema")}</option>
           {status.outputs.map((d) => (
             <option key={d.id} value={d.id}>
               {d.name}
@@ -383,9 +586,275 @@ export function VoiceSection() {
                   {t("Scarica")}
                 </button>
               )}
+              <button className="btn" onClick={pickCustomDictation}>
+                {t("Carica cartella locale…")}
+              </button>
             </div>
           </li>
         </ul>
+      )}
+      {dictation.customPath && (
+        <p className="dim note">
+          {t("Modello dettatura personalizzato:")} <span className="mono">{dictation.customPath}</span>{" "}
+          <button className="btn-link" onClick={clearCustomDictation}>
+            {t("Usa quello del catalogo")}
+          </button>
+        </p>
+      )}
+
+      <h3>{t("Voci campionate (clonazione vocale)")}</h3>
+      <p className="dim note">
+        {t(
+          "Usa una tua voce o un campione audio di pochi secondi (caricato da file o registrato dal microfono) per chat, sintesi vocale e companion. Funziona sul processore con Pocket TTS (italiano, inglese e altre 4 lingue).",
+        )}
+      </p>
+      {status.sherpaAvailable && cloning && (
+        <>
+          {(() => {
+            const cloningState = downloadOf(cloning.id);
+            return (
+              <ul className="voice-list">
+                <li className="voice-item">
+                  <div>
+                    <strong>{POCKET_NAME}</strong>{" "}
+                    <span className="dim">
+                      {size(cloning.sizeBytes)} · {cloning.license}
+                      {cloning.installed && ` · ${t("pronto")}`}
+                    </span>
+                    {cloningState?.running && (
+                      <span className="dim block">
+                        {t("Scarico: {done} di {total}", {
+                          done: size(cloningState.doneBytes),
+                          total: size(cloningState.totalBytes),
+                        })}
+                      </span>
+                    )}
+                    {cloningState?.error && <span className="error block">{tc(cloningState.error)}</span>}
+                  </div>
+                  <div className="row">
+                    {cloning.installed && !cloning.customPath ? (
+                      <button className="btn" onClick={removeCloningModel}>
+                        {t("Elimina")}
+                      </button>
+                    ) : cloningState?.error ? (
+                      <button className="btn" onClick={() => api.dismissVoiceDownload(cloning.id).then(refresh)}>
+                        {t("Chiudi")}
+                      </button>
+                    ) : !cloning.installed ? (
+                      <button
+                        className="btn"
+                        disabled={downloading}
+                        onClick={() =>
+                          setConfirm({
+                            id: cloning.id,
+                            name: POCKET_NAME,
+                            license: cloning.license,
+                            licenseUrl: cloning.licenseUrl,
+                            sizeBytes: cloning.sizeBytes,
+                            commercial: true,
+                            model: true,
+                          })
+                        }
+                      >
+                        {t("Scarica")}
+                      </button>
+                    ) : null}
+                    <button className="btn" onClick={pickCustomCloning}>
+                      {t("Carica cartella locale…")}
+                    </button>
+                  </div>
+                </li>
+              </ul>
+            );
+          })()}
+          {cloning.customPath && (
+            <p className="dim note">
+              {t("Modello Pocket TTS personalizzato:")} <span className="mono">{cloning.customPath}</span>{" "}
+              <button className="btn-link" onClick={clearCustomCloning}>
+                {t("Usa quello del catalogo")}
+              </button>
+            </p>
+          )}
+        </>
+      )}
+      {voiceSamples.length > 0 && (
+        <ul className="voice-list">
+          {voiceSamples.map((s) => (
+            <li key={s.id} className="voice-item">
+              <div>
+                <strong>{s.name}</strong>{" "}
+                <span className="dim">
+                  {s.language === "it"
+                    ? t("italiano")
+                    : s.language === "en"
+                      ? t("inglese")
+                      : t("multilingua")}{" "}
+                  · {num(s.durationSecs, { maximumFractionDigits: 1 })} s · {size(s.sizeBytes)}
+                </span>
+              </div>
+              <div className="row">
+                <button className="btn" onClick={() => api.playVoiceSample(s.id).catch((e) => setError(String(e)))}>
+                  {t("Ascolta campione")}
+                </button>
+                <button
+                  className="btn"
+                  disabled={!cloning?.installed}
+                  onClick={() => previewRef({ engine: "sample", id: s.id }, s.language === "en" ? "en" : "it")}
+                >
+                  {speaking === "anteprima" ? t("Ferma") : t("Prova")}
+                </button>
+                <button className="btn-link" onClick={() => removeSample(s)}>
+                  {t("Elimina")}
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="field">
+        <div className="row">
+          <input
+            aria-label={t("Nome della voce campionata")}
+            placeholder={t("Nome della voce (es. Mia voce)")}
+            value={sampleName}
+            maxLength={60}
+            onChange={(e) => setSampleName(e.target.value)}
+          />
+          <select
+            aria-label={t("Lingua della voce")}
+            value={sampleLang}
+            onChange={(e) => setSampleLang(e.target.value)}
+          >
+            <option value="multi">{t("Multilingua (IT / EN)")}</option>
+            <option value="it">{t("Italiano")}</option>
+            <option value="en">{t("Inglese")}</option>
+          </select>
+        </div>
+        <div className="row">
+          {!sampling ? (
+            <>
+              <button className="btn" disabled={busyAction} onClick={addSampleFromFile}>
+                {t("Carica file audio…")}
+              </button>
+              <button className="btn" disabled={busyAction} onClick={startSampleRecording}>
+                {t("Campiona dal microfono")}
+              </button>
+            </>
+          ) : (
+            <>
+              <button className="btn primary" disabled={busyAction} onClick={stopSampleRecording}>
+                {t("Ferma e salva campione")}
+              </button>
+              <button className="btn" disabled={busyAction} onClick={cancelSampleRecording}>
+                {t("Annulla")}
+              </button>
+              <span className="dim">
+                {t("Registrazione in corso (3–15 secondi consigliati)…")}{" "}
+                {Math.round(Math.min(1, sampleLevel * 3) * 100)}%
+              </span>
+            </>
+          )}
+        </div>
+      </div>
+
+      <h3>{t("Modelli vocali caricati da te")}</h3>
+      <p className="dim note">
+        {t(
+          "Aggiungi un tuo modello vocale: un file Piper (.onnx con il suo .onnx.json accanto, convertito automaticamente) oppure una cartella di modello TTS per sherpa-onnx (Piper/VITS, Kokoro o Matcha).",
+        )}
+      </p>
+      {customVoices.length > 0 && (
+        <ul className="voice-list">
+          {customVoices.map((v) => (
+            <li key={v.id} className="voice-item">
+              <div>
+                <strong>{v.name}</strong>{" "}
+                <span className="dim">
+                  {v.kind} ·{" "}
+                  {v.language === "it"
+                    ? t("italiano")
+                    : v.language === "en"
+                      ? t("inglese")
+                      : t("multilingua")}{" "}
+                  · {size(v.sizeBytes)}
+                </span>
+              </div>
+              <div className="row">
+                <button
+                  className="btn"
+                  disabled={!status.sherpaInstalled}
+                  onClick={() => previewRef({ engine: "custom", id: v.id }, v.language === "en" ? "en" : "it")}
+                >
+                  {speaking === "anteprima" ? t("Ferma") : t("Prova")}
+                </button>
+                <button className="btn-link" onClick={() => removeCustomVoice(v)}>
+                  {v.owned ? t("Elimina") : t("Togli")}
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      {!addingModel ? (
+        <div className="row">
+          <button className="btn" disabled={busyAction} onClick={pickCustomVoiceFile}>
+            {t("Carica modello (.onnx)…")}
+          </button>
+          <button className="btn" disabled={busyAction} onClick={pickCustomVoiceDir}>
+            {t("Carica cartella modello…")}
+          </button>
+        </div>
+      ) : (
+        <div className="estimate">
+          <span className="mono block">{addingModel.path}</span>
+          <div className="field">
+            <label htmlFor="custom-voice-name">{t("Nome")}</label>
+            <input
+              id="custom-voice-name"
+              value={addingModel.name}
+              onChange={(e) => setAddingModel({ ...addingModel, name: e.target.value })}
+            />
+          </div>
+          <div className="row">
+            <div className="field">
+              <label htmlFor="custom-voice-lang">{t("Lingua")}</label>
+              <select
+                id="custom-voice-lang"
+                value={addingModel.language}
+                onChange={(e) => setAddingModel({ ...addingModel, language: e.target.value })}
+              >
+                <option value="auto">{t("Automatica (dal modello)")}</option>
+                <option value="it">{t("Italiano")}</option>
+                <option value="en">{t("Inglese")}</option>
+                <option value="multi">{t("Multilingua")}</option>
+              </select>
+            </div>
+            <div className="field">
+              <label htmlFor="custom-voice-sid">{t("Voce / Speaker ID")}</label>
+              <input
+                id="custom-voice-sid"
+                type="number"
+                min={0}
+                value={addingModel.speakerId}
+                onChange={(e) =>
+                  setAddingModel({ ...addingModel, speakerId: Math.max(0, Number(e.target.value) || 0) })
+                }
+              />
+            </div>
+          </div>
+          <div className="row">
+            <button
+              className="btn primary"
+              disabled={busyAction || addingModel.name.trim() === ""}
+              onClick={confirmAddCustomVoice}
+            >
+              {busyAction ? t("Aggiunta…") : t("Aggiungi")}
+            </button>
+            <button className="btn-link" disabled={busyAction} onClick={() => setAddingModel(null)}>
+              {t("Annulla")}
+            </button>
+          </div>
+        </div>
       )}
 
       <h3>{t("Voci Piper")}</h3>
@@ -393,7 +862,7 @@ export function VoiceSection() {
         <>
           <p className="dim note">
             {t(
-              "Più naturali delle voci di Windows. Girano sul processore con sherpa-onnx {version} ({size}), che si scarica insieme alla prima voce. Ogni voce ha la sua licenza.",
+              "Voci neurali locali: girano sul processore con sherpa-onnx {version} ({size}), che si scarica insieme alla prima voce. Ogni voce ha la sua licenza.",
               { version: status.sherpaVersion, size: size(status.sherpaBytes) },
             )}
             {status.sherpaInstalled && ` ${t("sherpa-onnx è installato.")}`}

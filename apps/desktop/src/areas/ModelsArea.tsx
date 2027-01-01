@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import {
   api,
@@ -16,23 +16,50 @@ import {
 
 import { EngineSection } from "../components/EngineSection";
 import { HubSection } from "../components/HubSection";
+import { InfoTip } from "../components/InfoTip";
 import { ProvidersSection } from "../components/ProvidersSection";
 import { msg, num, t, tc, tn } from "../i18n";
+
+const FallbackSection = lazy(() => import("../components/FallbackSection").then((m) => ({ default: m.FallbackSection })));
+const SpendSection = lazy(() => import("../components/SpendSection").then((m) => ({ default: m.SpendSection })));
+const VoiceSection = lazy(() => import("../components/VoiceSection").then((m) => ({ default: m.VoiceSection })));
+const TranscriptionArea = lazy(() =>
+  import("./TranscriptionArea").then((m) => ({ default: m.TranscriptionArea })),
+);
+const MediaArea = lazy(() => import("./MediaArea").then((m) => ({ default: m.MediaArea })));
+
+export type ModelsTab = "llm" | "audio" | "media";
 
 type Props = {
   status: RuntimeStatus | null;
   onStatusChange: () => void;
   providers: ProviderInfo[];
   onProvidersChange: () => void;
+  initialTab?: ModelsTab;
+  tabNonce?: number;
 };
 
-export function ModelsArea({ status, onStatusChange, providers, onProvidersChange }: Props) {
+export function ModelsArea({
+  status,
+  onStatusChange,
+  providers,
+  onProvidersChange,
+  initialTab = "llm",
+  tabNonce = 0,
+}: Props) {
+  const [tab, setTab] = useState<ModelsTab>(initialTab);
+  const [llmView, setLlmView] = useState<"local" | "cloud" | "engine">("local");
+  const [rightPanel, setRightPanel] = useState<"inspector" | "hub">("inspector");
   const [folders, setFolders] = useState<string[]>([]);
   const [models, setModels] = useState<ModelInfo[] | null>(null);
   // File di supporto che non vanno con nessun modello (ADR 0037).
   const [orphans, setOrphans] = useState<SupportFile[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setTab(initialTab);
+  }, [initialTab, tabNonce]);
 
   const rescan = useCallback(() => {
     setModels(null);
@@ -44,9 +71,10 @@ export function ModelsArea({ status, onStatusChange, providers, onProvidersChang
   }, []);
 
   useEffect(() => {
+    if (tab !== "llm") return;
     api.modelFolders().then(setFolders).catch((e) => setError(String(e)));
     rescan();
-  }, [rescan]);
+  }, [rescan, tab]);
 
   const saveFolders = async (next: string[]) => {
     setFolders(next);
@@ -62,86 +90,280 @@ export function ModelsArea({ status, onStatusChange, providers, onProvidersChang
   };
 
   const loadedPaths = (status?.models ?? []).map((m) => m.modelPath);
+  const selectedModel = models?.find((m) => m.path === selected) ?? null;
 
   return (
-    <div className="page">
-      <h1>{t("Modelli")}</h1>
-
-      <ProvidersSection providers={providers} onChange={onProvidersChange} />
-
-      <EngineSection />
-
-      <section className="section">
-        <div className="section-head">
-          <h2>{t("Cartelle")}</h2>
-          <div className="row">
-            <button className="btn" onClick={rescan}>
-              {t("Aggiorna")}
-            </button>
-            <button className="btn" onClick={addFolder}>
-              {t("Aggiungi cartella")}
-            </button>
-          </div>
-        </div>
-        {folders.length === 0 && <p className="dim">{t("Aggiungi una cartella che contiene file .gguf per iniziare.")}</p>}
-        {folders.map((folder) => (
-          <div key={folder} className="folder">
-            <span className="mono">{folder}</span>
-            <button className="btn-link" onClick={() => saveFolders(folders.filter((f) => f !== folder))}>
-              {t("Rimuovi")}
-            </button>
-          </div>
-        ))}
-      </section>
-
-      {error && <p className="error" role="alert">{tc(error)}</p>}
-
-      <HubSection folders={folders} status={status} onDownloaded={rescan} />
-
-      {status && status.models.length > 0 && <LoadedModels status={status} onStatusChange={onStatusChange} />}
-
-      <section className="section">
-        <h2>{t("Modelli locali")}</h2>
-        {models === null && <p className="dim">{t("Ricerca dei modelli…")}</p>}
-        {models?.length === 0 && folders.length > 0 && (
-          <p className="dim">{t("Nessun file .gguf trovato nelle cartelle indicate.")}</p>
-        )}
-        {models?.map((model) => (
-          <ModelCard
-            key={model.path}
-            model={model}
-            open={selected === model.path}
-            onToggle={() => setSelected(selected === model.path ? null : model.path)}
-            isLoaded={loadedPaths.includes(model.path)}
-            othersLoaded={loadedPaths.some((p) => p !== model.path)}
-            multiModel={status?.multiModel ?? false}
-            busy={status?.loading ?? false}
-            onStatusChange={onStatusChange}
-            allModels={models ?? []}
+    <div className="workspace">
+      <div className="workspace-bar">
+        <div className="workspace-title">
+          <h1>{t("Modelli e motori")}</h1>
+          <InfoTip
+            text={t(
+              "Centro unico per gestire motori locali (llama.cpp, whisper.cpp, stable-diffusion.cpp), download, voci Piper, provider cloud, modelli di riserva e spesa.",
+            )}
           />
-        ))}
-        {orphans.length > 0 && (
-          <details className="advanced">
-            <summary>{t("File di supporto senza modello ({n})", { n: orphans.length })}</summary>
-            <p className="dim note">
-              {t(
-                "Questi file aiutano un modello (immagini, previsione di più token, LoRA) ma nella loro cartella non c'è un modello con cui vanno. Non si possono usare da soli: se non ti servono, puoi cancellarli.",
-              )}
-            </p>
-            {orphans.map((file) => (
-              <div key={file.path} className="folder">
-                <span>
-                  <span className="mono">{file.path}</span>
-                  <span className="dim">
-                    {" · "}
-                    {t(SUPPORT_LABEL[file.kind])} · {gb(file.sizeBytes)} GB
-                  </span>
-                </span>
-              </div>
-            ))}
-          </details>
+        </div>
+
+        <div className="workspace-tabs" role="tablist">
+          <button
+            role="tab"
+            aria-selected={tab === "llm"}
+            className={tab === "llm" ? "workspace-tab active" : "workspace-tab"}
+            onClick={() => setTab("llm")}
+          >
+            {t("LLM")}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "audio"}
+            className={tab === "audio" ? "workspace-tab active" : "workspace-tab"}
+            onClick={() => setTab("audio")}
+          >
+            {t("Audio e voci")}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "media"}
+            className={tab === "media" ? "workspace-tab active" : "workspace-tab"}
+            onClick={() => setTab("media")}
+          >
+            {t("Immagini e video")}
+          </button>
+        </div>
+
+        {tab === "llm" && (
+          <div className="workspace-tabs" role="tablist">
+            <button
+              role="tab"
+              aria-selected={llmView === "local"}
+              className={llmView === "local" ? "workspace-tab active" : "workspace-tab"}
+              onClick={() => setLlmView("local")}
+            >
+              {t("Locali e HF")}
+            </button>
+            <button
+              role="tab"
+              aria-selected={llmView === "cloud"}
+              className={llmView === "cloud" ? "workspace-tab active" : "workspace-tab"}
+              onClick={() => setLlmView("cloud")}
+            >
+              {t("Cloud, riserva e spesa")}
+            </button>
+            <button
+              role="tab"
+              aria-selected={llmView === "engine"}
+              className={llmView === "engine" ? "workspace-tab active" : "workspace-tab"}
+              onClick={() => setLlmView("engine")}
+            >
+              {t("Motore")}
+            </button>
+          </div>
         )}
-      </section>
+      </div>
+
+      {tab === "llm" && llmView === "local" && (
+        <div className="workspace-body cols-2-wide">
+          <section className="pane">
+            <div className="pane-head">
+              <h2>
+                {t("Modelli locali")}
+                <InfoTip text={t("Aggiungi una cartella che contiene file .gguf per iniziare.")} />
+              </h2>
+              <div className="row">
+                <button className="btn compact" onClick={rescan}>
+                  {t("Aggiorna")}
+                </button>
+                <button className="btn compact" onClick={addFolder}>
+                  {t("Aggiungi cartella")}
+                </button>
+              </div>
+            </div>
+            <div className="pane-body">
+              {status && status.models.length > 0 && <LoadedModels status={status} onStatusChange={onStatusChange} />}
+
+              {folders.length > 0 && (
+                <details className="advanced">
+                  <summary>{t("Cartelle ({n})", { n: folders.length })}</summary>
+                  {folders.map((folder) => (
+                    <div key={folder} className="folder">
+                      <span className="mono">{folder}</span>
+                      <button className="btn-link" onClick={() => saveFolders(folders.filter((f) => f !== folder))}>
+                        {t("Rimuovi")}
+                      </button>
+                    </div>
+                  ))}
+                </details>
+              )}
+              {folders.length === 0 && (
+                <p className="dim">{t("Aggiungi una cartella che contiene file .gguf per iniziare.")}</p>
+              )}
+
+              {error && <p className="error" role="alert">{tc(error)}</p>}
+              {models === null && <p className="dim">{t("Ricerca dei modelli…")}</p>}
+              {models?.length === 0 && folders.length > 0 && (
+                <p className="dim">{t("Nessun file .gguf trovato nelle cartelle indicate.")}</p>
+              )}
+
+              {models?.map((model) => (
+                <ModelListRow
+                  key={model.path}
+                  model={model}
+                  open={selected === model.path}
+                  isLoaded={loadedPaths.includes(model.path)}
+                  onToggle={() => {
+                    const next = selected === model.path ? null : model.path;
+                    setSelected(next);
+                    if (next) setRightPanel("inspector");
+                  }}
+                />
+              ))}
+
+              {orphans.length > 0 && (
+                <details className="advanced">
+                  <summary>{t("File di supporto senza modello ({n})", { n: orphans.length })}</summary>
+                  <p className="dim note">
+                    {t(
+                      "Questi file aiutano un modello (immagini, previsione di più token, LoRA) ma nella loro cartella non c'è un modello con cui vanno. Non si possono usare da soli: se non ti servono, puoi cancellarli.",
+                    )}
+                  </p>
+                  {orphans.map((file) => (
+                    <div key={file.path} className="folder">
+                      <span>
+                        <span className="mono">{file.path}</span>
+                        <span className="dim">
+                          {" · "}
+                          {t(SUPPORT_LABEL[file.kind])} · {gb(file.sizeBytes)} GB
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </details>
+              )}
+            </div>
+          </section>
+
+          <section className="pane">
+            <div className="pane-head">
+              <h2>
+                {rightPanel === "hub"
+                  ? t("Scarica da Hugging Face")
+                  : selectedModel
+                    ? selectedModel.name
+                    : t("Configurazione e download")}
+              </h2>
+              <div className="workspace-tabs" role="tablist">
+                <button
+                  role="tab"
+                  aria-selected={rightPanel === "inspector"}
+                  className={rightPanel === "inspector" ? "workspace-tab active" : "workspace-tab"}
+                  onClick={() => setRightPanel("inspector")}
+                >
+                  {t("Parametri")}
+                </button>
+                <button
+                  role="tab"
+                  aria-selected={rightPanel === "hub"}
+                  className={rightPanel === "hub" ? "workspace-tab active" : "workspace-tab"}
+                  onClick={() => setRightPanel("hub")}
+                >
+                  {t("Hugging Face")}
+                </button>
+              </div>
+            </div>
+            <div className="pane-body">
+              {rightPanel === "hub" ? (
+                <HubSection folders={folders} status={status} onDownloaded={rescan} />
+              ) : selectedModel ? (
+                <ModelInspector
+                  key={selectedModel.path}
+                  model={selectedModel}
+                  isLoaded={loadedPaths.includes(selectedModel.path)}
+                  othersLoaded={loadedPaths.some((p) => p !== selectedModel.path)}
+                  multiModel={status?.multiModel ?? false}
+                  busy={status?.loading ?? false}
+                  onStatusChange={onStatusChange}
+                  allModels={models ?? []}
+                />
+              ) : (
+                <div className="empty">
+                  <p className="dim">{t("Seleziona un modello a sinistra per configurarlo e caricarlo, oppure passa a Hugging Face per scaricarne uno nuovo.")}</p>
+                  <button className="btn" onClick={() => setRightPanel("hub")}>
+                    {t("Cerca su Hugging Face")}
+                  </button>
+                </div>
+              )}
+            </div>
+          </section>
+        </div>
+      )}
+
+      {tab === "llm" && llmView === "cloud" && (
+        <Suspense fallback={<p className="dim pane-body">{t("Caricamento…")}</p>}>
+          <div className="workspace-body cols-3">
+            <section className="pane">
+              <div className="pane-body">
+                <ProvidersSection providers={providers} onChange={onProvidersChange} />
+              </div>
+            </section>
+            <section className="pane">
+              <div className="pane-body">
+                <FallbackSection />
+              </div>
+            </section>
+            <section className="pane">
+              <div className="pane-body">
+                <SpendSection />
+              </div>
+            </section>
+          </div>
+        </Suspense>
+      )}
+
+      {tab === "llm" && llmView === "engine" && (
+        <div className="workspace-body cols-2 compact-panes">
+          <section className="pane">
+            <div className="pane-body">
+              <EngineSection />
+            </div>
+          </section>
+          {status && status.models.length > 0 && (
+            <section className="pane">
+              <div className="pane-body">
+                <LoadedModels status={status} onStatusChange={onStatusChange} />
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {tab === "audio" && (
+        <Suspense fallback={<p className="dim pane-body">{t("Caricamento…")}</p>}>
+          <div className="workspace-body cols-2">
+            <section className="pane">
+              <div className="pane-head">
+                <h2>{t("Trascrizione (whisper.cpp)")}</h2>
+              </div>
+              <div className="pane-body">
+                <TranscriptionArea mode="models" />
+              </div>
+            </section>
+            <section className="pane">
+              <div className="pane-head">
+                <h2>{t("Voce, sintesi e microfono")}</h2>
+              </div>
+              <div className="pane-body">
+                <VoiceSection />
+              </div>
+            </section>
+          </div>
+        </Suspense>
+      )}
+
+      {tab === "media" && (
+        <Suspense fallback={<p className="dim pane-body">{t("Caricamento…")}</p>}>
+          <MediaArea mode="models" />
+        </Suspense>
+      )}
     </div>
   );
 }
@@ -155,10 +377,60 @@ const SUPPORT_LABEL: Record<SupportFile["kind"], string> = {
 /** Il nome di un file, senza cartella. */
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-type CardProps = {
+function modelDetails(model: ModelInfo): string {
+  return [
+    model.sizeLabel,
+    model.quantization,
+    `${gb(model.sizeBytes)} GB`,
+    model.architecture,
+    model.parts > 1 && t("diviso in {n} file", { n: model.parts }),
+    model.mmproj && t("legge le immagini"),
+    model.mtp && t("MTP"),
+    (model.loras?.length ?? 0) > 0 && t("{n} LoRA", { n: model.loras?.length ?? 0 }),
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function ModelListRow({
+  model,
+  open,
+  isLoaded,
+  onToggle,
+}: {
   model: ModelInfo;
   open: boolean;
+  isLoaded: boolean;
   onToggle: () => void;
+}) {
+  const details = modelDetails(model);
+  return (
+    <div className={isLoaded || open ? "card loaded" : "card"}>
+      <button className="card-head" aria-expanded={open} onClick={onToggle}>
+        <div className="card-lead">
+          <span className="card-icon" aria-hidden="true">
+            <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor">
+              <path d="M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z" />
+            </svg>
+          </span>
+          <div>
+            <div className="card-title">
+              {model.name}
+              {isLoaded && <span className="badge">{t("Caricato")}</span>}
+            </div>
+            <div className="dim">{model.error ? t("Non leggibile: {error}", { error: tc(model.error) }) : details}</div>
+          </div>
+        </div>
+        <span className="dim" aria-hidden="true">
+          {open ? "▾" : "▸"}
+        </span>
+      </button>
+    </div>
+  );
+}
+
+type InspectorProps = {
+  model: ModelInfo;
   isLoaded: boolean;
   /** Ci sono altri modelli caricati (con "Più modelli insieme" acceso, restano). */
   othersLoaded: boolean;
@@ -169,38 +441,41 @@ type CardProps = {
   allModels: ModelInfo[];
 };
 
-function ModelCard({
+function ModelInspector({
   model,
-  open,
-  onToggle,
   isLoaded,
   othersLoaded,
   multiModel,
   busy,
   onStatusChange,
   allModels,
-}: CardProps) {
+}: InspectorProps) {
   const [preset, setPreset] = useState<Preset | null>(null);
   const [check, setCheck] = useState<LoadCheck | null>(null);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (open && !preset) {
-      api.getPreset(model.path).then(setPreset).catch((e) => setError(String(e)));
-    }
-  }, [open, preset, model.path]);
+    let current = true;
+    api
+      .getPreset(model.path)
+      .then((p) => current && setPreset(p))
+      .catch((e) => current && setError(String(e)));
+    return () => {
+      current = false;
+    };
+  }, [model.path]);
 
   // Ricalcola la stima a ogni modifica dei parametri di caricamento.
   const load = preset?.load;
   useEffect(() => {
-    if (!open || !load) return;
+    if (!load) return;
     let current = true;
     api.checkLoad(model.path, load).then((c) => current && setCheck(c)).catch(() => {});
     return () => {
       current = false;
     };
-  }, [open, load, model.path, isLoaded]);
+  }, [load, model.path, isLoaded]);
 
   const setLoad = (patch: Partial<LoadParams>) => {
     if (preset) setPreset({ ...preset, load: { ...preset.load, ...patch } });
@@ -229,18 +504,6 @@ function ModelCard({
     onStatusChange();
   };
 
-  const details = [
-    model.sizeLabel,
-    model.quantization,
-    `${gb(model.sizeBytes)} GB`,
-    model.architecture,
-    model.parts > 1 && t("diviso in {n} file", { n: model.parts }),
-    model.mmproj && t("legge le immagini"),
-    model.mtp && t("MTP"),
-    (model.loras?.length ?? 0) > 0 && t("{n} LoRA", { n: model.loras?.length ?? 0 }),
-  ]
-    .filter(Boolean)
-    .join(" · ");
   // Con YaRN acceso il contesto arriva al doppio del nativo (ADR 0030).
   const native = model.contextLength;
   const canExtend = model.contextExtension === "available" && native != null && model.extendedContextLength != null;
@@ -249,43 +512,28 @@ function ModelCard({
   const yarnFactor = extended && preset && native ? preset.load.contextLength / native : null;
   const layers = model.blockCount && model.blockCount > 1 ? model.blockCount : null;
 
+  if (!preset) {
+    return error ? <p className="error pre" role="alert">{tc(error)}</p> : <p className="dim">{t("Caricamento…")}</p>;
+  }
+
   return (
-    <div className={isLoaded ? "card loaded" : "card"}>
-      <button className="card-head" aria-expanded={open} onClick={onToggle}>
-        <div className="card-lead">
-          <span className="card-icon" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor">
-              <path d="M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z" />
-            </svg>
-          </span>
-          <div>
-            <div className="card-title">
-              {model.name}
-              {isLoaded && <span className="badge">{t("Caricato")}</span>}
-            </div>
-            <div className="dim">{model.error ? t("Non leggibile: {error}", { error: tc(model.error) }) : details}</div>
-          </div>
-        </div>
-        <span className="dim" aria-hidden="true">
-          {open ? "▾" : "▸"}
-        </span>
-      </button>
+    <div className="model-inspector">
+      <div className="row" style={{ justifyContent: "space-between", marginBottom: 8 }}>
+        <span className="dim">{modelDetails(model)}</span>
+        <InfoTip text={t("Parametri di caricamento: per cambiarli il modello va ricaricato.")} />
+      </div>
 
-      {open && preset && (
-        <div className="card-body">
-          <p className="dim note">{t("Parametri di caricamento: per cambiarli il modello va ricaricato.")}</p>
-
-          <div className="field">
-            <label>{t("Collocazione")}</label>
-            <div className="segmented">
-              {(["vram", "ram", "hybrid"] as const).map((p) => (
-                <button
-                  key={p}
-                  className={preset.load.placement === p ? "active" : ""}
-                  disabled={p === "hybrid" && !layers}
-                  title={p === "hybrid" && !layers ? t("Il file non dice quanti layer ha il modello.") : undefined}
-                  onClick={() =>
-                    setLoad(
+      <div className="field">
+        <label>{t("Collocazione")}</label>
+        <div className="segmented">
+          {(["vram", "ram", "hybrid"] as const).map((p) => (
+            <button
+              key={p}
+              className={preset.load.placement === p ? "active" : ""}
+              disabled={p === "hybrid" && !layers}
+              title={p === "hybrid" && !layers ? t("Il file non dice quanti layer ha il modello.") : undefined}
+              onClick={() =>
+                setLoad(
                       p === "hybrid"
                         ? { placement: p, gpuLayers: preset.load.gpuLayers ?? Math.max(1, Math.floor((layers ?? 2) / 2)) }
                         : { placement: p },
@@ -497,8 +745,6 @@ function ModelCard({
               </button>
             )}
           </div>
-        </div>
-      )}
     </div>
   );
 }

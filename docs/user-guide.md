@@ -46,7 +46,7 @@ You can skip it and run it later: `Ctrl+K` → **First-run guided setup**.
 
 ## Local models
 
-Everything happens on the **Models** page.
+Everything is managed in the **Models & Engines** hub (split into 3 lazy-loaded tabs: *LLM*, *Audio & voices*, and *Images and video*). The collapsible sidebar groups all pages into **Converse** (*Chat*, *Compare*), **Assistants** (*Agents*, *Companion*), **Creative studio** (*Audio & Voice*, *Images and video*), and **System** (*Models & Engines*, *Knowledge & Extensions*, *Settings*), with detailed explanations tucked into `ⓘ` info icons.
 
 - **Engine:** llama.cpp, the program that runs the models. The app downloads and updates it;
   you can keep several builds (CUDA, Vulkan, CPU only) and choose which one to use.

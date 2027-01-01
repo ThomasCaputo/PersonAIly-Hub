@@ -73,6 +73,7 @@ export function ProfileEditor({
   const [answer, setAnswer] = useState<string | null>(null);
   const [working, setWorking] = useState<"fill" | "try" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [traitsDraft, setTraitsDraft] = useState<string | null>(null);
 
   const set = (patch: Partial<Profile>) => onChange({ ...profile, ...patch });
 
@@ -81,6 +82,7 @@ export function ProfileEditor({
     setWorking("fill");
     try {
       onChange(await companionApi.fillProfile(description));
+      setTraitsDraft(null);
       setPreview(null);
     } catch (e) {
       setError(String(e));
@@ -171,9 +173,20 @@ export function ProfileEditor({
               <label htmlFor="profile-traits">{t("Tratti (separati da virgole, fino a 8)")}</label>
               <input
                 id="profile-traits"
-                value={profile.traits.join(", ")}
+                value={traitsDraft ?? profile.traits.join(", ")}
                 placeholder={t("curioso, testardo, generoso")}
-                onChange={(e) => set({ traits: e.target.value.split(",").map((s) => s.trimStart()).slice(0, 8) })}
+                onChange={(e) => {
+                  const raw = e.target.value;
+                  setTraitsDraft(raw);
+                  set({
+                    traits: raw
+                      .split(",")
+                      .map((s) => s.trim())
+                      .filter(Boolean)
+                      .slice(0, 8),
+                  });
+                }}
+                onBlur={() => setTraitsDraft(null)}
               />
             </div>
           )}

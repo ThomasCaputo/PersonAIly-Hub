@@ -444,7 +444,7 @@ pub fn remind_tool_def() -> ToolDef {
         name: Cow::Borrowed(REMIND_ME),
         description: Cow::Borrowed(
             "Prendi un promemoria per l'utente: all'ora scelta glielo ricordi tu (o una notifica di \
-             Windows, se non ci sei). Usa \"in_minutes\" per \"tra 20 minuti\", oppure \"at\" con \
+             sistema, se non ci sei). Usa \"in_minutes\" per \"tra 20 minuti\", oppure \"at\" con \
              l'ora locale (\"18:30\", o \"2026-12-24 09:00\" per un altro giorno).",
         ),
         schema: json!({
@@ -468,8 +468,19 @@ fn reminder_time(
     in_minutes: Option<i64>,
     at: Option<&str>,
 ) -> Result<i64> {
+    // Massimo ~10 anni in minuti: evita overflow di `m * 60` quando il modello
+    // passa valori enormi nel parametro JSON `in_minutes`.
+    const MAX_REMINDER_MINUTES: i64 = 10 * 365 * 24 * 60;
     let due = match (in_minutes, at.map(str::trim).filter(|a| !a.is_empty())) {
-        (Some(m), _) if m > 0 => now.as_second() + m * 60,
+        (Some(m), _) if m > MAX_REMINDER_MINUTES => {
+            return Err(Error::msg(
+                "Intervallo del promemoria troppo lungo (massimo 10 anni).",
+            ));
+        }
+        (Some(m), _) if m > 0 => m
+            .checked_mul(60)
+            .and_then(|secs| now.as_second().checked_add(secs))
+            .ok_or_else(|| Error::msg("Intervallo del promemoria fuori scala."))?,
         (_, Some(at)) => {
             let at = at.replace('T', " ");
             let zoned = |dt: DateTime| -> Result<i64> {
@@ -583,6 +594,27 @@ impl Store {
             "SELECT COALESCE(MAX(id), 0) FROM messages WHERE conversation_id = ?1",
             [conversation_id],
             |row| row.get(0),
+        )?)
+    }
+
+    /// Cancella un singolo messaggio specifico di una conversazione.
+    pub fn delete_specific_message(&self, conversation_id: i64, id: i64) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM messages WHERE conversation_id = ?1 AND id = ?2",
+            params![conversation_id, id],
+        )?)
+    }
+
+    /// Cancella i messaggi del ramo attivo compresi nell'intervallo `(after, up_to]`.
+    pub fn delete_messages_between(
+        &self,
+        conversation_id: i64,
+        after: i64,
+        up_to: i64,
+    ) -> Result<usize> {
+        Ok(self.conn().execute(
+            "DELETE FROM messages WHERE conversation_id = ?1 AND id > ?2 AND id <= ?3 AND active = 1",
+            params![conversation_id, after, up_to],
         )?)
     }
 
@@ -824,7 +856,10 @@ impl Core {
                     }])
                     .is_none()
             })
-            .filter(|name| !name.eq_ignore_ascii_case("desktop.exe"));
+            .filter(|name| {
+                !name.eq_ignore_ascii_case("desktop.exe")
+                    && !name.eq_ignore_ascii_case("personaily-hub")
+            });
 
         let (label, situation) = match (occasion, english) {
             (Occasion::Greeting { away_minutes }, false) => (
@@ -956,24 +991,66 @@ impl Core {
             }
         }
         let conversation_id = self.companion_conversation()?;
-        let before = self.store().last_message_id(conversation_id)?;
+        let is_busy = || {
+            self.generation
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .contains_key(&conversation_id)
+        };
+        // Se l'utente sta già parlando con il companion, l'intervento spontaneo
+        // cede il passo senza toccare la conversazione.
+        if is_busy() {
+            return Ok(SpontaneousOutcome {
+                silent: true,
+                notice: None,
+            });
+        }
+        let drop_glance = |glance_id: Option<i64>| {
+            if let Some(id) = glance_id {
+                let _ = self.store().delete_specific_message(conversation_id, id);
+                self.screens
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .kept
+                    .retain(|k| k.message_id != id);
+            }
+        };
+        let mut glance_id = None;
         if matches!(occasion, Occasion::Screen | Occasion::Noticed) {
             // Le regole della vista valgono anche qui: pausa, esclusioni, cloud.
-            if let Err(e) = self.glance_at_screen(conversation_id).await {
-                log::info(format!("companion: occhiata allo schermo saltata ({e})"));
+            match self.glance_at_screen(conversation_id).await {
+                Ok(id) => glance_id = Some(id),
+                Err(e) => {
+                    log::info(format!("companion: occhiata allo schermo saltata ({e})"));
+                    return Ok(SpontaneousOutcome {
+                        silent: true,
+                        notice: None,
+                    });
+                }
+            }
+            if is_busy() {
+                drop_glance(glance_id);
                 return Ok(SpontaneousOutcome {
                     silent: true,
                     notice: None,
                 });
             }
         }
+        let before_send = self.store().last_message_id(conversation_id)?;
         let english = self.english_interface();
         let message = self.occasion_message(occasion, &settings, english);
         let result = self.companion_send(&message, on_event).await;
         let outcome = match result {
             Ok(outcome) => outcome,
             Err(e) => {
-                let _ = self.store().delete_messages_after(conversation_id, before);
+                drop_glance(glance_id);
+                // Se un turno dell'utente è ancora attivo, `companion_send` è stato
+                // respinto prima di scrivere messaggi: non cancellare i messaggi dell'utente.
+                if !is_busy() {
+                    let _ = self
+                        .store()
+                        .delete_messages_after(conversation_id, before_send);
+                }
                 return Err(e);
             }
         };
@@ -984,8 +1061,18 @@ impl Core {
             .unwrap_or("");
         let silent = !outcome.cancelled && is_silent(reply) && !occasion.is_reminder();
         if silent {
+            drop_glance(glance_id);
+            let up_to = outcome
+                .assistant_message
+                .as_ref()
+                .map(|m| m.id)
+                .unwrap_or_else(|| {
+                    self.store()
+                        .last_message_id(conversation_id)
+                        .unwrap_or(before_send)
+                });
             self.store()
-                .delete_messages_after(conversation_id, before)?;
+                .delete_messages_between(conversation_id, before_send, up_to)?;
         } else if !occasion.is_reminder() {
             let mut state = self.initiative.lock().unwrap_or_else(|e| e.into_inner());
             state.spoken_today += 1;

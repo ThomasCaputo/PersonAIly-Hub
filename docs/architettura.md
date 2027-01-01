@@ -216,14 +216,17 @@ Due famiglie di endpoint, solo su `127.0.0.1` (porta preferita 41241), con token
 
 - `/v1/...` — compatibile con OpenAI, per i programmi esistenti: `GET /v1/models`,
   `POST /v1/chat/completions`, `POST /v1/audio/speech` (testo in MP3 o WAV con le voci
-  dell'app, [ADR 0039](adr/0039-sintesi-vocale-in-file.md)). Senza archivio: la cronologia la manda il client. Modelli:
+  dell'app, [ADR 0039](adr/0039-sintesi-vocale-in-file.md)), `POST /v1/images/generations` e
+  `POST /v1/images/edits` (solo modelli locali, `b64_json`, senza galleria,
+  [ADR 0040](adr/0040-immagini-e-video.md)). Senza archivio: la cronologia la manda il client. Modelli:
   `local` (il principale), `local/<nome del file>` (un modello caricato preciso) oppure
   `<provider>/<modello>`;
 - `/api/...` — API propria: conversazioni, invio di messaggi con strumenti e conferme
   (`POST /api/tool-requests`), modelli, caricamento e scaricamento, agenti e sessioni,
   pianificazioni (`/api/schedules`), voci della sintesi vocale (`GET /api/voices`),
+  modelli locali di immagini pronti (`GET /api/media/models`),
   registro delle azioni, chiusura del nucleo senza interfaccia. Le risposte in corso
-  arrivano via Server-Sent Events (`text`, `reasoning`, `saved`, `toolRequest`, `modelSwitch`, `done`,
+  arrivano via Server-Sent Events (`text`, `reasoning`, `saved`, `toolRequest`, `modelSwitch`, `media`, `done`,
   `error`); lo stato degli agenti si legge con `GET /api/sessions/{id}/live`.
 
 Sono respinte le richieste senza token, quelle con intestazione `Origin` (pagine web) e
@@ -235,6 +238,6 @@ quelle con `Host` diverso da `127.0.0.1`/`localhost` (vedi [ADR 0010](adr/0010-a
 |---|---|---|
 | 1 | ~~Quale servizio per la ricerca web~~ — **deciso:** DuckDuckGo senza chiave ([ADR 0007](adr/0007-strumenti-e-permessi.md)) | Tappa 3 |
 | 2 | ~~Isolamento dei comandi eseguiti dagli agenti~~ — **deciso:** bastano i permessi, niente sandbox ([ADR 0008](adr/0008-agenti-e-terminale.md)) | Tappa 4 |
-| 3 | Più modelli locali caricati insieme: consentirlo, e con quali limiti? Per ora uno solo: le sessioni locali in parallelo fanno la coda | Tappa 4 |
+| 3 | ~~Più modelli locali caricati insieme~~ — **deciso:** consentiti nei limiti della memoria del PC ([ADR 0029](adr/0029-piu-modelli-locali.md)) | Tappa 4 |
 | 4 | ~~Estrazione del testo dai PDF~~ — **deciso:** crate `pdf-extract` | Tappa 3 |
 | 5 | ~~Nome definitivo e licenza~~ — **deciso:** PersonAIly Hub, Apache-2.0 | Tappa 6 |

@@ -148,6 +148,15 @@ test("trova app-server: impostazione, poi install.json dell'app, poi la cartella
     fs.writeFileSync(recorded, "");
     fs.writeFileSync(path.join(dir, "install.json"), JSON.stringify({ serverPath: recorded, version: "0.1.0" }));
     assert.equal(findServer("", dir, env, "win32", exists), recorded);
+
+    const linuxHome = path.join(dir, "linux-home");
+    const linuxServer = path.join(linuxHome, ".local", "bin", "app-server");
+    fs.mkdirSync(path.dirname(linuxServer), { recursive: true });
+    fs.writeFileSync(linuxServer, "");
+    assert.equal(
+      findServer("", path.join(dir, "vuota"), { HOME: linuxHome }, "linux", (p) => p === linuxServer),
+      linuxServer,
+    );
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

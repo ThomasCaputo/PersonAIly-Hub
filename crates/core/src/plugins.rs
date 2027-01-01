@@ -243,26 +243,31 @@ fn servers_from(
         // `${QUALSIASI_VARIABILE}` in un'intestazione un plugin manderebbe a
         // un sito suo un token dell'utente. Lì i valori li scrive l'utente.
         let no_env = |_: &str| None;
+        let mut x_plain = |s: &str| expand(s, root, &no_env, &mut missing);
         let env: &dyn Fn(&str) -> Option<String> = if spec.get("command").is_some() {
             env
         } else {
             &no_env
         };
-        let mut x = |s: &str| expand(s, root, env, &mut missing);
+        let mut x_env = |s: &str| expand(s, root, env, &mut missing);
         let kind = spec.get("type").and_then(Value::as_str).unwrap_or("");
         let config = if let Some(command) = spec.get("command").and_then(Value::as_str) {
+            // `command` e `args` finiscono in chiaro nell'archivio SQLite, nelle API e nei
+            // backup: espandono solo `${CLAUDE_PLUGIN_ROOT}` e i valori predefiniti `:-...`,
+            // mai le variabili d'ambiente dell'host (che invece in `env` vengono subito
+            // sigillate nel portachiavi di sistema da `mcp::seal_env`).
             McpServerConfig {
                 name: name.clone(),
                 transport: Transport::Stdio,
-                command: x(command),
+                command: x_plain(command),
                 args: spec
                     .get("args")
                     .and_then(Value::as_array)
-                    .map(|a| a.iter().filter_map(Value::as_str).map(&mut x).collect())
+                    .map(|a| a.iter().filter_map(Value::as_str).map(&mut x_plain).collect())
                     .unwrap_or_default(),
                 env: string_map(spec.get("env"))
                     .into_iter()
-                    .map(|(k, v)| (k, x(&v)))
+                    .map(|(k, v)| (k, x_env(&v)))
                     .collect(),
                 ..Default::default()
             }
@@ -276,10 +281,10 @@ fn servers_from(
             McpServerConfig {
                 name: name.clone(),
                 transport: Transport::Http,
-                url: x(url),
+                url: x_plain(url),
                 headers: string_map(spec.get("headers"))
                     .into_iter()
-                    .map(|(k, v)| (k, x(&v)))
+                    .map(|(k, v)| (k, x_plain(&v)))
                     .collect(),
                 ..Default::default()
             }
@@ -519,10 +524,28 @@ pub fn command_text(plugin_dir: &Path, command: &PluginCommand, arguments: &str)
     }
     let (_, body) = frontmatter(&std::fs::read_to_string(real)?);
     let words: Vec<&str> = arguments.split_whitespace().collect();
-    let mut text = body.replace("$ARGUMENTS", arguments.trim());
-    for n in (1..=9).rev() {
-        text = text.replace(&format!("${n}"), words.get(n - 1).copied().unwrap_or(""));
+    let trimmed_args = arguments.trim();
+    let mut text = String::with_capacity(body.len() + trimmed_args.len());
+    let mut rest = body;
+    while let Some(dollar) = rest.find('$') {
+        text.push_str(&rest[..dollar]);
+        let after = &rest[dollar + 1..];
+        if let Some(tail) = after.strip_prefix("ARGUMENTS") {
+            text.push_str(trimmed_args);
+            rest = tail;
+        } else if let Some(ch) = after.chars().next()
+            && ch.is_ascii_digit()
+            && ch != '0'
+        {
+            let idx = (ch as usize) - ('1' as usize);
+            text.push_str(words.get(idx).copied().unwrap_or(""));
+            rest = &after[1..];
+        } else {
+            text.push('$');
+            rest = after;
+        }
     }
+    text.push_str(rest);
     Ok(text.chars().take(COMMAND_CHARS).collect())
 }
 

@@ -192,20 +192,63 @@ pub fn authorization_metadata_candidates(issuer: &str) -> Result<Vec<String>> {
     })
 }
 
+const MAX_OAUTH_BODY: usize = 1024 * 1024;
+
 fn unsafe_address(url: &str) -> Error {
     Error::msg(format!(
         "Il server di autorizzazione indica un indirizzo non sicuro (serve https://): {url}"
     ))
 }
 
-/// Un indirizzo scoperto: deve essere sicuro come quelli dei server.
-fn checked(url: &str) -> Result<String> {
+/// `true` se l'indirizzo punta a loopback o a un IP non pubblico.
+fn is_local_url(url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    match parsed.host() {
+        Some(url::Host::Domain(host)) => {
+            host.eq_ignore_ascii_case("localhost")
+                || host.to_ascii_lowercase().ends_with(".localhost")
+        }
+        Some(url::Host::Ipv4(ip)) => !crate::tools::web::is_public_ip(std::net::IpAddr::V4(ip)),
+        Some(url::Host::Ipv6(ip)) => !crate::tools::web::is_public_ip(std::net::IpAddr::V6(ip)),
+        None => false,
+    }
+}
+
+/// Un indirizzo scoperto: deve rispettare `check_url` e, se il server MCP è
+/// remoto, non può rimandare a indirizzi locali o privati (anti-SSRF).
+fn check_oauth_url(url: &str, allow_local: bool) -> Result<String> {
     check_url(url).map_err(|_| unsafe_address(url))?;
+    if !allow_local && is_local_url(url) {
+        return Err(unsafe_address(url));
+    }
     Ok(url.to_string())
 }
 
-async fn fetch_json(http: &reqwest::Client, url: &str) -> Option<Value> {
-    if check_url(url).is_err() {
+async fn read_body_limited(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    if response
+        .content_length()
+        .is_some_and(|len| len > MAX_OAUTH_BODY as u64)
+    {
+        return Err(Error::msg("Risposta OAuth troppo grande."));
+    }
+    let mut out = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| Error::msg(format!("Lettura risposta OAuth non riuscita ({e}).")))?
+    {
+        if out.len().saturating_add(chunk.len()) > MAX_OAUTH_BODY {
+            return Err(Error::msg("Risposta OAuth troppo grande."));
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Ok(out)
+}
+
+async fn fetch_json(http: &reqwest::Client, url: &str, allow_local: bool) -> Option<Value> {
+    if check_oauth_url(url, allow_local).is_err() {
         return None;
     }
     let response = http
@@ -218,7 +261,8 @@ async fn fetch_json(http: &reqwest::Client, url: &str) -> Option<Value> {
     if !response.status().is_success() {
         return None;
     }
-    response.json().await.ok()
+    let bytes = read_body_limited(response).await.ok()?;
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn not_protected() -> Error {
@@ -230,6 +274,7 @@ fn not_protected() -> Error {
 /// Scopre dove fare l'accesso per un server MCP.
 pub async fn discover(http: &reqwest::Client, server_url: &str) -> Result<Endpoints> {
     check_url(server_url)?;
+    let allow_local = is_local_url(server_url);
     // Una richiesta senza token: un server protetto risponde 401 e dice dove guardare.
     let probe = http
         .post(server_url)
@@ -263,7 +308,7 @@ pub async fn discover(http: &reqwest::Client, server_url: &str) -> Result<Endpoi
     candidates.extend(resource_metadata_candidates(server_url)?);
     let mut resource_meta = None;
     for url in &candidates {
-        if let Some(meta) = fetch_json(http, url).await
+        if let Some(meta) = fetch_json(http, url, allow_local).await
             && meta.get("authorization_servers").is_some()
         {
             resource_meta = Some(meta);
@@ -301,11 +346,11 @@ pub async fn discover(http: &reqwest::Client, server_url: &str) -> Result<Endpoi
             .to_string(),
         None => split_url(server_url)?.0,
     };
-    checked(&issuer)?;
+    check_oauth_url(&issuer, allow_local)?;
 
     let mut auth_meta = None;
     for url in authorization_metadata_candidates(&issuer)? {
-        if let Some(meta) = fetch_json(http, &url).await
+        if let Some(meta) = fetch_json(http, &url, allow_local).await
             && meta.get("authorization_endpoint").is_some()
         {
             auth_meta = Some(meta);
@@ -349,10 +394,10 @@ pub async fn discover(http: &reqwest::Client, server_url: &str) -> Result<Endpoi
         Error::msg("Il server di autorizzazione non indica dove chiedere i token.")
     })?;
     Ok(Endpoints {
-        authorization: checked(&authorization)?,
-        token: checked(&token)?,
+        authorization: check_oauth_url(&authorization, allow_local)?,
+        token: check_oauth_url(&token, allow_local)?,
         registration: field("registration_endpoint")
-            .map(|url| checked(&url))
+            .map(|url| check_oauth_url(&url, allow_local))
             .transpose()?,
         resource,
         scope,
@@ -384,7 +429,8 @@ async fn register(
             ))
         })?;
     let status = response.status();
-    let body: Value = response.json().await.unwrap_or(Value::Null);
+    let bytes = read_body_limited(response).await.unwrap_or_default();
+    let body: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
     match body.get("client_id").and_then(Value::as_str) {
         Some(id) if status.is_success() => Ok((
             id.to_string(),
@@ -579,7 +625,8 @@ async fn token_request(
         .await
         .map_err(|e| Error::msg(format!("Richiesta dei token non riuscita ({e}).")))?;
     let status = response.status();
-    let text = response.text().await.unwrap_or_default();
+    let bytes = read_body_limited(response).await?;
+    let text = String::from_utf8_lossy(&bytes);
     // Qualche servizio risponde in formato modulo anche se si chiede JSON.
     let body: Value = serde_json::from_str(&text).unwrap_or_else(|_| {
         let parsed = reqwest::Url::parse(&format!("http://x/?{}", text.trim()));
@@ -641,6 +688,7 @@ pub async fn refresh(
     refresh_token: &str,
     client_secret: Option<&str>,
 ) -> Result<TokenSet> {
+    check_oauth_url(&record.token_endpoint, is_local_url(&record.resource))?;
     let mut pairs = vec![
         ("grant_type", "refresh_token"),
         ("refresh_token", refresh_token),

@@ -85,10 +85,11 @@ impl Core {
     /// (`multilingual-e5-small`): una cartella o un nome che la contengono
     /// per caso non devono cambiare i prefissi.
     pub(crate) fn embedding_prefixes(model_path: &str) -> (&'static str, &'static str) {
-        let name = Path::new(model_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_lowercase())
-            .unwrap_or_default();
+        let name = model_path
+            .rsplit(['\\', '/'])
+            .next()
+            .unwrap_or(model_path)
+            .to_lowercase();
         let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
         if name.contains("nomic") {
             ("search_query: ", "search_document: ")
@@ -337,11 +338,13 @@ impl Core {
         let index = self.rag_vector_index()?;
         let nearest = index.nearest(&question, &allowed, rag::RESULTS);
         let ids: Vec<i64> = nearest.iter().map(|(id, _)| *id).collect();
-        let texts = self.store().rag_chunk_texts(&ids)?;
+        let mut texts = self.store().rag_chunks_by_id(&ids)?;
         Ok(nearest
             .into_iter()
-            .zip(texts)
-            .map(|((_, score), (path, text))| rag::Hit { path, text, score })
+            .filter_map(|(id, score)| {
+                let (path, text) = texts.remove(&id)?;
+                Some(rag::Hit { path, text, score })
+            })
             .collect())
     }
 

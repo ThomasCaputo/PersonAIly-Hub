@@ -1,9 +1,9 @@
 // Scelta del modello tra quelli dell'app: locale (anche da caricare) o cloud.
 
 import * as vscode from "vscode";
-import { CoreClient, CoreError } from "./core";
+import { CoreClient, CoreError, samePath } from "./core";
 import { locale, t } from "./i18n";
-import type { LoadBody, Models } from "../../../packages/api-client";
+import type { LoadBody, Models, RuntimeStatus } from "../../../packages/api-client";
 import type { ModelRef } from "./edits";
 
 export interface ModelChoice {
@@ -17,26 +17,39 @@ const gb = (bytes: number) => (bytes / 1024 ** 3).toLocaleString(locale(), { max
 
 /** Mostra l'elenco dei modelli; un modello locale non caricato viene caricato. */
 export async function pickModel(client: CoreClient): Promise<ModelChoice | undefined> {
-  const models = await client.request<Models>("GET", "/api/models");
+  const [models, status] = await Promise.all([
+    client.request<Models>("GET", "/api/models"),
+    client.request<RuntimeStatus>("GET", "/api/status").catch(() => null),
+  ]);
   const items: Item[] = [];
   const loaded = models.local.loaded;
+  const loadedList =
+    status && status.models.length > 0
+      ? status.models
+      : loaded
+        ? [{ ...loaded, primary: true }]
+        : [];
+  const multiModel = Boolean(status?.multiModel);
 
   items.push({ label: t("Locale"), kind: vscode.QuickPickItemKind.Separator });
-  if (loaded) {
+  for (const m of loadedList) {
     items.push({
-      label: `$(chip) ${loaded.modelName}`,
+      label: `$(chip) ${m.modelName}`,
       description: t("caricato"),
-      choice: { ref: { kind: "local" }, label: loaded.modelName },
+      choice: {
+        ref: loadedList.length > 1 && !m.primary ? { kind: "local", path: m.modelPath } : { kind: "local" },
+        label: m.modelName,
+      },
     });
   }
   for (const model of models.local.library) {
-    if (model.path === loaded?.modelPath) continue;
+    if (loadedList.some((m) => samePath(m.modelPath, model.path))) continue;
     items.push({
       label: `$(cloud-download) ${model.name}`,
       description: `${t("da caricare")} · ${gb(model.sizeBytes)} GB${model.quantization ? ` · ${model.quantization}` : ""}`,
-      detail: loaded ? t("Sostituisce il modello caricato ora.") : undefined,
+      detail: loaded && !multiModel ? t("Sostituisce il modello caricato ora.") : undefined,
       loadPath: model.path,
-      choice: { ref: { kind: "local" }, label: model.name },
+      choice: { ref: multiModel ? { kind: "local", path: model.path } : { kind: "local" }, label: model.name },
     });
   }
   for (const provider of models.cloud.filter((p) => p.hasKey && p.models.length > 0)) {

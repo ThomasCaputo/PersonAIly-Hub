@@ -46,7 +46,7 @@ Puoi saltarla e farla più tardi: `Ctrl+K` → **Configurazione guidata del prim
 
 ## Modelli locali
 
-Tutto si fa nella pagina **Modelli**.
+Tutto si gestisce nell'hub **Modelli e motori** (organizzato nei 3 tab *LLM*, *Audio e voci* e *Immagini e video*, caricati solo quando li apri). Nella barra laterale, comprimibile a rail di icone con gruppi espandibili, le altre aree sono divise in **Conversa** (*Chat*, *Confronto*), **Assistenti** (*Agenti*, *Companion*), **Studio creativo** (*Audio & Voce*, *Immagini e video*) e **Sistema** (*Modelli e motori*, *Conoscenza e estensioni*, *Impostazioni*). Le spiegazioni dettagliate si aprono dalle icone `ⓘ`.
 
 - **Motore:** llama.cpp, il programma che esegue i modelli. L'app lo scarica e lo
   aggiorna; puoi tenere più varianti (CUDA, Vulkan, solo processore) e scegliere quale usare.

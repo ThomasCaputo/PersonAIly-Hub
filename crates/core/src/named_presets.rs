@@ -22,6 +22,38 @@ pub struct NamedPreset {
 
 const MAX_NAME_CHARS: usize = 60;
 
+fn is_windows_reserved(stem: &str) -> bool {
+    let head = stem.split('.').next().unwrap_or(stem).trim();
+    let upper = head.to_ascii_uppercase();
+    matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM0"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT0"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    )
+}
+
 /// Nome del file per un preset: solo caratteri sicuri su ogni sistema.
 fn file_name(name: &str) -> String {
     let safe: String = name
@@ -35,7 +67,15 @@ fn file_name(name: &str) -> String {
             }
         })
         .collect();
-    format!("{}.json", safe.trim_matches('.'))
+    let trimmed = safe.trim_matches(|c| c == '.' || c == ' ');
+    let stem = if trimmed.is_empty() {
+        "preset".to_string()
+    } else if is_windows_reserved(trimmed) {
+        format!("_{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    format!("{stem}.json")
 }
 
 fn check_name(name: &str) -> Result<&str> {
@@ -103,7 +143,12 @@ pub fn import(dir: &Path, source: &Path) -> Result<NamedPreset> {
     let taken = |name: &str| -> bool { path_for(dir, name).exists() };
     if taken(&base) {
         preset.name = (2..)
-            .map(|n| format!("{base} ({n})"))
+            .map(|n| {
+                let suffix = format!(" ({n})");
+                let max_base = MAX_NAME_CHARS.saturating_sub(suffix.chars().count());
+                let prefix: String = base.chars().take(max_base).collect();
+                format!("{}{suffix}", prefix.trim_end())
+            })
             .find(|candidate| !taken(candidate))
             .unwrap_or(base);
     }

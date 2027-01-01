@@ -254,14 +254,12 @@ impl Core {
         })
     }
 
-    /// Ferma una richiesta a un modello cloud se un limite di spesa è già
-    /// stato raggiunto. Si controlla prima di ogni richiesta, anche a metà di
-    /// un giro di strumenti o del lavoro di un agente.
-    pub(crate) fn check_spend(&self, conversation_id: i64) -> Result<()> {
+    /// Ferma una richiesta cloud se il limite di spesa mensile è già stato
+    /// raggiunto (usato sia dalla chat sia dalle immagini/video nel cloud).
+    pub(crate) fn check_monthly_spend(&self) -> Result<()> {
         let limits = self.spend_limits();
-        let store = self.store();
         if let Some(limit) = limits.monthly_usd {
-            let spent = store.spent_this_month()?;
+            let spent = self.store().spent_this_month()?;
             if spent >= limit {
                 return Err(Error::msg(format!(
                     "Limite di spesa mensile raggiunto: spesi circa {spent:.2} $ su {limit:.2} $. \
@@ -269,8 +267,17 @@ impl Core {
                 )));
             }
         }
+        Ok(())
+    }
+
+    /// Ferma una richiesta a un modello cloud se un limite di spesa è già
+    /// stato raggiunto. Si controlla prima di ogni richiesta, anche a metà di
+    /// un giro di strumenti o del lavoro di un agente.
+    pub(crate) fn check_spend(&self, conversation_id: i64) -> Result<()> {
+        self.check_monthly_spend()?;
+        let limits = self.spend_limits();
         if let Some(limit) = limits.conversation_usd {
-            let spent = store.spent_in_conversation(conversation_id)?;
+            let spent = self.store().spent_in_conversation(conversation_id)?;
             if spent >= limit {
                 return Err(Error::msg(format!(
                     "Limite di spesa per conversazione raggiunto: spesi circa {spent:.2} $ su \

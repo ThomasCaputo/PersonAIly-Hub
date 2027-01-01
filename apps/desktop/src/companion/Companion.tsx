@@ -96,6 +96,8 @@ type Bubble = {
   request: { id: string; summary: string } | null;
   /** Parla di sua iniziativa (fase 4): sotto, «Meno spesso» e «Non ora». */
   spontaneous: Occasion | null;
+  /** Immagini create in questa risposta da `create_image` / `edit_image` (ADR 0040). */
+  mediaIds: number[];
 };
 
 const CLOSED: Bubble = {
@@ -107,6 +109,7 @@ const CLOSED: Bubble = {
   notice: null,
   request: null,
   spontaneous: null,
+  mediaIds: [],
 };
 
 /** «Modifica altezza»: le misure che stai provando e se restano in proporzione. */
@@ -174,8 +177,16 @@ export function Companion() {
   const bubbleRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const ground = useRef<Ground | null>(null);
-  /** La posizione chiesta dal cammino: uno spostamento diverso è dell'utente. */
-  const expected = useRef<{ x: number; y: number } | null>(null);
+  /** Ultime posizioni chieste dall'app (cammino o appoggio a terra): su X11 gli
+   * eventi `onMoved` arrivano in ritardo e fuori passo con i frame a 33 ms. */
+  const recentMoves = useRef<{ x: number; y: number; at: number }[]>([]);
+  const recordProgrammaticMove = useCallback((x: number, y: number) => {
+    const now = Date.now();
+    recentMoves.current = [
+      ...recentMoves.current.filter((m) => now - m.at < 1500).slice(-15),
+      { x, y, at: now },
+    ];
+  }, []);
   const dragTimer = useRef<number | undefined>(undefined);
   const moodRef = useRef(mood);
   moodRef.current = mood;
@@ -298,6 +309,8 @@ export function Companion() {
           show(false);
         } else if (event.type === "toolRequest") {
           setBubble((b) => ({ ...b, request: { id: event.id, summary: event.summary } }));
+        } else if (event.type === "media") {
+          setBubble((b) => ({ ...b, mediaIds: b.mediaIds.includes(event.id) ? b.mediaIds : [...b.mediaIds, event.id] }));
         }
       };
       const notice = look ? await companionApi.look(text, area, onEvent) : await companionApi.send(text, onEvent);
@@ -351,6 +364,7 @@ export function Companion() {
       setBubble((b) => ({
         ...CLOSED,
         request: b.request,
+        mediaIds: [...b.mediaIds],
         open: true,
         status: done ? "idle" : "answering",
         reply,
@@ -365,6 +379,13 @@ export function Companion() {
           show(false);
         } else if (event.type === "toolRequest") {
           setBubble((b) => ({ ...b, open: true, spontaneous: occasion, request: { id: event.id, summary: event.summary } }));
+        } else if (event.type === "media") {
+          setBubble((b) => ({
+            ...b,
+            open: true,
+            spontaneous: occasion,
+            mediaIds: b.mediaIds.includes(event.id) ? b.mediaIds : [...b.mediaIds, event.id],
+          }));
         }
       });
       if (outcome.silent) {
@@ -383,7 +404,7 @@ export function Companion() {
       }
     }
     if (emotion) setMoment({ state: emotion, until: Date.now() + EMOTION_MS });
-  }, []);
+  }, [doGesture]);
 
   /** Il messaggio scritto prima di «Guarda»: parte con la cattura. */
   const lookDraft = useRef("");
@@ -471,15 +492,18 @@ export function Companion() {
     setDragging(false);
     const g = await refreshGround();
     if (g && onGround(g) && g.windowY !== groundY(g)) {
-      expected.current = { x: g.windowX, y: groundY(g) };
+      recordProgrammaticMove(g.windowX, groundY(g));
       await getCurrentWindow().setPosition(new PhysicalPosition(g.windowX, groundY(g)));
       await refreshGround();
     }
-  }, [refreshGround]);
+  }, [refreshGround, recordProgrammaticMove]);
 
   useEffect(() => {
     const off = getCurrentWindow().onMoved(({ payload }) => {
-      const mine = expected.current && expected.current.x === payload.x && expected.current.y === payload.y;
+      const now = Date.now();
+      const mine = recentMoves.current.some(
+        (m) => now - m.at < 1500 && Math.abs(m.x - payload.x) <= 2 && Math.abs(m.y - payload.y) <= 2,
+      );
       if (mine) return;
       // Uno spostamento non chiesto dal cammino: l'utente lo sta trascinando.
       setDragging(true);
@@ -536,6 +560,7 @@ export function Companion() {
   useEffect(() => {
     if (!walking || !settings) return;
     let stopped = false;
+    let moving = false;
     let last = performance.now();
     let x: number | null = null;
     let started = last;
@@ -549,7 +574,7 @@ export function Companion() {
     };
     const frame = window.setInterval(async () => {
       const g = ground.current;
-      if (stopped || !g) return;
+      if (stopped || moving || !g) return;
       const now = performance.now();
       const dt = (now - last) / 1000;
       last = now;
@@ -577,18 +602,23 @@ export function Companion() {
       }
       const target = { x: Math.round(x), y: groundY(g) };
       if (target.x === g.windowX && target.y === g.windowY) return;
-      expected.current = target;
+      recordProgrammaticMove(target.x, target.y);
       ground.current = { ...g, windowX: target.x, windowY: target.y };
-      await getCurrentWindow()
-        .setPosition(new PhysicalPosition(target.x, target.y))
-        .catch(() => {});
+      moving = true;
+      try {
+        await getCurrentWindow()
+          .setPosition(new PhysicalPosition(target.x, target.y))
+          .catch(() => {});
+      } finally {
+        moving = false;
+      }
     }, FRAME_MS);
     return () => {
       stopped = true;
       window.clearInterval(frame);
       setWalkSpeed(0);
     };
-  }, [walking, settings]);
+  }, [walking, settings, recordProgrammaticMove]);
 
   // I gesti finiscono da soli.
   useEffect(() => {
@@ -788,6 +818,13 @@ export function Companion() {
             <p className="companion-reply" aria-live="polite">
               {bubble.reply}
             </p>
+          )}
+          {bubble.mediaIds.length > 0 && (
+            <div className="companion-media-list">
+              {bubble.mediaIds.map((id) => (
+                <CompanionMedia key={id} id={id} />
+              ))}
+            </div>
           )}
           {bubble.request && (
             <div className="companion-request">
@@ -1100,6 +1137,43 @@ class VrmBoundary extends Component<{ onError: (error: string) => void; children
   render() {
     return this.state.failed ? null : this.props.children;
   }
+}
+
+/** Miniatura cliccabile di un'immagine creata dal companion (`create_image`/`edit_image`). */
+function CompanionMedia({ id }: { id: number }) {
+  const [url, setUrl] = useState<string | null>(null);
+
+  useEffect(() => {
+    let created: string | null = null;
+    let cancelled = false;
+    companionApi
+      .mediaThumbnail(id)
+      .then((next) => {
+        if (cancelled) {
+          if (next) URL.revokeObjectURL(next);
+          return;
+        }
+        created = next;
+        setUrl(next);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [id]);
+
+  if (!url) return null;
+  return (
+    <button
+      type="button"
+      className="companion-media-btn"
+      title={t("Mostra nella cartella")}
+      onClick={() => companionApi.revealMedia(id).catch(() => {})}
+    >
+      <img className="companion-media-img" src={url} alt={t("Immagine creata")} />
+    </button>
+  );
 }
 
 /** Un rettangolo dello schermo come zona. */

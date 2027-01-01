@@ -16,6 +16,7 @@ import {
 import { locale, msg, t, tc, tn } from "../i18n";
 import { clock, jobPercent } from "../transcription";
 import { confirmAction } from "../dialogs";
+import { InfoTip } from "../components/InfoTip";
 
 /** Ogni quanto si legge l'avanzamento dei lavori e dei download. */
 const POLL_MS = 1000;
@@ -81,7 +82,14 @@ function languageName(code: string): string {
 }
 
 /** Trascrizione di file audio con whisper.cpp: lavori, modelli, opzioni e motore (ADR 0031). */
-export function TranscriptionArea() {
+export function TranscriptionArea({
+  mode = "all",
+  onOpenModels,
+}: {
+  /** "studio" = solo lavori e opzioni (in Audio & Voce); "models" = solo motori/modelli (in Modelli & Motori); "all" = completo. */
+  mode?: "studio" | "models" | "all";
+  onOpenModels?: () => void;
+} = {}) {
   const [status, setStatus] = useState<TranscriptionStatus | null>(null);
   const [activity, setActivity] = useState<TranscriptionActivity | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -139,8 +147,7 @@ export function TranscriptionArea() {
 
   if (!status) {
     return (
-      <div className="page">
-        <h1>{t("Trascrizione")}</h1>
+      <div className={mode === "models" ? "pane-body" : "workspace-body"}>
         {error ? <p className="error pre">{tc(error)}</p> : <p className="dim">{t("Caricamento…")}</p>}
       </div>
     );
@@ -148,33 +155,118 @@ export function TranscriptionArea() {
 
   const ready = status.active !== null && status.settings.model !== null;
 
+  if (mode === "models") {
+    return (
+      <>
+        <WhisperEngineSection status={status} activity={activity} act={act} />
+        <ModelsSection status={status} activity={activity} act={act} />
+        <UsesSection status={status} onChange={saveSettings} />
+        {error && (
+          <p className="error pre" role="alert">
+            {tc(error)}
+          </p>
+        )}
+      </>
+    );
+  }
+
+  if (mode === "studio") {
+    return (
+      <div className="workspace-body cols-2-wide">
+        <section className="pane">
+          <div className="pane-head">
+            <h2>
+              {t("Opzioni di trascrizione")}
+              <InfoTip
+                text={t(
+                  "Trascrive file audio su questo PC con whisper.cpp: le registrazioni non lasciano il computer.",
+                )}
+              />
+            </h2>
+            {!ready && onOpenModels && (
+              <button className="btn compact" onClick={onOpenModels}>
+                {t("Configura motore")} ↗
+              </button>
+            )}
+          </div>
+          <div className="pane-body">
+            <OptionsSection
+              status={status}
+              vadDownload={activity?.downloads.find((d) => d.id === "vad") ?? null}
+              act={act}
+              onChange={saveSettings}
+            />
+          </div>
+        </section>
+
+        <section className="pane">
+          <div className="pane-head">
+            <h2>{t("Trascrivi file")}</h2>
+          </div>
+          <div className="pane-body">
+            <JobsSection
+              status={status}
+              activity={activity}
+              ready={ready}
+              onError={setError}
+              onChange={poll}
+              onOpenModels={onOpenModels}
+            />
+            {error && (
+              <p className="error pre" role="alert">
+                {tc(error)}
+              </p>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
   return (
-    <div className="page">
-      <h1>{t("Trascrizione")}</h1>
-      <p className="dim">
-        {t("Trascrive file audio su questo PC con whisper.cpp: le registrazioni non lasciano il computer.")}
-      </p>
+    <div className="workspace">
+      <div className="workspace-bar">
+        <div className="workspace-title">
+          <h1>{t("Trascrizione")}</h1>
+          <InfoTip
+            text={t(
+              "Trascrive file audio su questo PC con whisper.cpp: le registrazioni non lasciano il computer.",
+            )}
+          />
+        </div>
+      </div>
+      <div className="workspace-body cols-2-wide">
+        <div className="pane-stack">
+          <section className="pane">
+            <div className="pane-body">
+              <JobsSection status={status} activity={activity} ready={ready} onError={setError} onChange={poll} />
+            </div>
+          </section>
+          <section className="pane">
+            <div className="pane-body">
+              <OptionsSection
+                status={status}
+                vadDownload={activity?.downloads.find((d) => d.id === "vad") ?? null}
+                act={act}
+                onChange={saveSettings}
+              />
+            </div>
+          </section>
+        </div>
 
-      <JobsSection status={status} activity={activity} ready={ready} onError={setError} onChange={poll} />
-
-      <ModelsSection status={status} activity={activity} act={act} />
-
-      <UsesSection status={status} onChange={saveSettings} />
-
-      <OptionsSection
-        status={status}
-        vadDownload={activity?.downloads.find((d) => d.id === "vad") ?? null}
-        act={act}
-        onChange={saveSettings}
-      />
-
-      <WhisperEngineSection status={status} activity={activity} act={act} />
-
-      {error && (
-        <p className="error pre" role="alert">
-          {tc(error)}
-        </p>
-      )}
+        <section className="pane">
+          <div className="pane-body">
+            <ModelsSection status={status} activity={activity} act={act} />
+            <UsesSection status={status} onChange={saveSettings} />
+            <WhisperEngineSection status={status} activity={activity} act={act} />
+            {error && (
+              <p className="error pre" role="alert">
+                {tc(error)}
+              </p>
+            )}
+          </div>
+        </section>
+      </div>
     </div>
   );
 }
@@ -187,12 +279,14 @@ function JobsSection({
   ready,
   onError,
   onChange,
+  onOpenModels,
 }: {
   status: TranscriptionStatus;
   activity: TranscriptionActivity | null;
   ready: boolean;
   onError: (error: string | null) => void;
   onChange: () => void;
+  onOpenModels?: () => void;
 }) {
   // Quelli partiti dalla chat si vedono e si chiudono lì.
   const jobs = (activity?.jobs ?? []).filter((j) => !j.attachment);
@@ -229,6 +323,14 @@ function JobsSection({
           {status.active === null
             ? t("Per trascrivere installa whisper.cpp (in fondo alla pagina) e scarica un modello.")
             : t("Scarica o scegli un modello di trascrizione.")}
+          {onOpenModels && (
+            <>
+              {" "}
+              <button className="btn-link" onClick={onOpenModels}>
+                {t("Apri Modelli & Motori")}
+              </button>
+            </>
+          )}
         </div>
       )}
       {ready && jobs.length === 0 && (
@@ -399,16 +501,27 @@ function ModelsSection({
   activity: TranscriptionActivity | null;
   act: (action: () => Promise<unknown>) => void;
 }) {
+  const [adding, setAdding] = useState<{ path: string; engine: "auto" | "whisper" | "parakeet" } | null>(null);
   const downloads = activity?.downloads ?? [];
   const vram = status.hasNvidia && (status.active?.endsWith("-cuda") ?? false);
   const uses = usesOf(status);
 
   const addFile = async () => {
     const picked = await open({
-      title: t("Scegli un modello di whisper.cpp"),
-      filters: [{ name: t("Modelli whisper.cpp"), extensions: ["bin"] }],
+      title: t("Scegli un modello di trascrizione"),
+      filters: [{ name: t("Modelli di trascrizione (.bin, .gguf)"), extensions: ["bin", "gguf"] }],
     });
-    if (typeof picked === "string") act(() => api.addWhisperModel(picked));
+    if (typeof picked !== "string") return;
+    const isGguf = picked.toLowerCase().endsWith(".gguf");
+    setAdding({ path: picked, engine: isGguf ? "parakeet" : "auto" });
+  };
+
+  const confirmAdd = () => {
+    if (!adding) return;
+    const engine = adding.engine === "auto" ? null : adding.engine;
+    const path = adding.path;
+    setAdding(null);
+    act(() => api.addWhisperModel(path, engine));
   };
 
   return (
@@ -419,6 +532,31 @@ function ModelsSection({
           {t("Aggiungi un file…")}
         </button>
       </div>
+      {adding && (
+        <div className="estimate">
+          <span className="mono block">{adding.path}</span>
+          <div className="field">
+            <label htmlFor="whisper-custom-engine">{t("Motore del modello")}</label>
+            <select
+              id="whisper-custom-engine"
+              value={adding.engine}
+              onChange={(e) => setAdding({ ...adding, engine: e.target.value as "auto" | "whisper" | "parakeet" })}
+            >
+              <option value="auto">{t("Automatico (dal nome del file)")}</option>
+              <option value="whisper">{t("Whisper (.bin ggml)")}</option>
+              <option value="parakeet">{t("Parakeet (.bin o .gguf)")}</option>
+            </select>
+          </div>
+          <div className="row">
+            <button className="btn primary" onClick={confirmAdd}>
+              {t("Aggiungi")}
+            </button>
+            <button className="btn-link" onClick={() => setAdding(null)}>
+              {t("Annulla")}
+            </button>
+          </div>
+        </div>
+      )}
       <div className="engine-list">
         {status.models.map((model) => (
           <ModelRow
@@ -791,10 +929,16 @@ function WhisperEngineSection({
               size: size(pickedSize),
             })}
           </span>
-          {!status.hasNvidia && (
+          {!status.variants.some((v) => v.variant === "cuda") ? (
             <span className="dim note">
-              {t("Per le GPU AMD e Intel whisper.cpp non pubblica una versione per Windows: si trascrive sul processore.")}
+              {t("Su questo sistema whisper.cpp pubblica solo la versione per processore.")}
             </span>
+          ) : (
+            !status.hasNvidia && (
+              <span className="dim note">
+                {t("Per le GPU AMD e Intel whisper.cpp non pubblica una versione dedicata: si trascrive sul processore.")}
+              </span>
+            )
           )}
         </div>
       )}

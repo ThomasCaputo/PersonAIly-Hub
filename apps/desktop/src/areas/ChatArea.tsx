@@ -3,13 +3,14 @@ import { open, save } from "@tauri-apps/plugin-dialog";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   AUDIO_EXTENSIONS,
-  MIC_DENIED_PREFIX,
+  isMicDeniedError,
   api,
   attachmentName,
   isAudioPath,
   storedAttachmentRef,
   mcpToolLabel,
   onVoiceEvent,
+  samePath,
   usd,
   type Approval,
   type Conversation,
@@ -37,6 +38,7 @@ import { ToolRequestCard, ToolsBar } from "../components/ToolsBar";
 import { PromptMenu, type PromptMenuHandle } from "../components/PromptMenu";
 import { audioLabel, useAudioAttachments } from "../components/AudioAttachments";
 import { MicButton } from "../components/MicButton";
+import { InfoTip } from "../components/InfoTip";
 import { currentLanguage, msg, num, t, tc, tcTool } from "../i18n";
 import logoUrl from "../assets/logo.svg";
 
@@ -121,6 +123,9 @@ export function ChatArea({
   const [toolRequest, setToolRequest] = useState<ToolRequest | null>(null);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [activeId, setActiveId] = useState<number | null>(null);
+  const activeIdRef = useRef<number | null>(null);
+  activeIdRef.current = activeId;
+  const [generatingId, setGeneratingId] = useState<number | null>(null);
 
   // La bozza (testo e allegati) è di ogni conversazione: cambiando chat si
   // mette da parte e si ritrova tornando. `null` è la conversazione nuova.
@@ -162,6 +167,7 @@ export function ChatArea({
   // Un tuo messaggio in modifica: si rimanda e la risposta si rigenera (CH-8).
   const [editing, setEditing] = useState<{ id: number; text: string } | null>(null);
   const [exported, setExported] = useState<string | null>(null);
+  const [inspectorOpen, setInspectorOpen] = useState(true);
   // File trascinati sopra la finestra, non ancora lasciati.
   const [dragging, setDragging] = useState(false);
   // Voce (ADR 0032): le impostazioni, la lettura in corso e il messaggio detto a voce.
@@ -226,9 +232,8 @@ export function ChatArea({
 
   useEffect(() => discardStream, [discardStream]);
 
-  const generating = streaming !== null;
+  const generating = generatingId !== null;
   const primary = status?.loaded ?? null;
-  const samePath = (a: string, b: string | undefined) => b !== undefined && a.toLowerCase() === b.toLowerCase();
   // Il modello locale scelto: uno per nome (più modelli insieme, ADR 0029) o il principale.
   const localPath = activeModel.kind === "local" ? activeModel.path : undefined;
   const loaded = !localPath
@@ -379,12 +384,18 @@ export function ChatArea({
     setSwitches([]);
     setEditing(null);
     setExported(null);
+    if (generatingId !== null && activeId !== generatingId) {
+      discardStream();
+      setPendingUser(null);
+      setStreaming(null);
+      setReasoning("");
+    }
     if (activeId === null) {
       setMessages([]);
       return;
     }
     api.getMessages(activeId).then(setMessages).catch((e) => setError(String(e)));
-  }, [activeId]);
+  }, [activeId, generatingId, discardStream]);
 
   // Modello e prompt di sistema della conversazione aperta: si ritrovano
   // com'erano. Una conversazione nuova parte senza prompt e con il modello in uso.
@@ -614,19 +625,24 @@ export function ChatArea({
 
   /** Segue una risposta in arrivo per la conversazione `id`. */
   const eventsFor = (id: number) => (event: StreamEvent) => {
+    const isCurrent = activeIdRef.current === id;
     if (event.type === "text") {
-      queueStream("text", event.text);
+      if (isCurrent) queueStream("text", event.text);
       pushReading(event.text);
-    } else if (event.type === "reasoning") queueStream("reasoning", event.text);
-    else if (event.type === "toolRequest") {
-      // Prima di chiedere conferma si mostra tutto ciò che il modello ha scritto.
-      flushStream();
+    } else if (event.type === "reasoning") {
+      if (isCurrent) queueStream("reasoning", event.text);
+    } else if (event.type === "toolRequest") {
+      if (isCurrent) flushStream();
       setToolRequest(event);
     } else if (event.type === "modelSwitch") {
-      const { from, to, reason } = event;
-      setSwitches((list) => [...list, { from, to, reason }]);
-    } else {
-      discardStream();
+      if (isCurrent) {
+        const { from, to, reason } = event;
+        setSwitches((list) => [...list, { from, to, reason }]);
+      }
+    } else if (event.type === "media") {
+      // L'elemento in galleria viene allegato al messaggio `tool` e arriva con `saved`.
+    } else if (event.type === "saved") {
+      if (isCurrent) discardStream();
       // Tra un pezzo di risposta e l'altro (dopo uno strumento) la lettura fa una pausa.
       pushReading("\n\n");
       // Il nucleo ha salvato un pezzo di risposta o il risultato di uno
@@ -634,12 +650,15 @@ export function ChatArea({
       api
         .getMessages(id)
         .then((saved) => {
+          if (activeIdRef.current !== id) return;
           setMessages(saved);
           setPendingUser(null);
         })
         .catch(() => {});
-      setStreaming("");
-      setReasoning("");
+      if (isCurrent) {
+        setStreaming("");
+        setReasoning("");
+      }
     }
   };
 
@@ -666,6 +685,8 @@ export function ChatArea({
     const sent = attachments;
     const files = audio.toSend(sent);
     const transcripts = audio.idsOf(sent);
+    draftRef.current = "";
+    attachmentsRef.current = [];
     setDraft("");
     setAttachments([]);
     const id = conversationId;
@@ -675,8 +696,14 @@ export function ChatArea({
       (onEvent) => api.sendMessage(id, text, files, sampling ?? preset.sampling, systemPrompt, activeModel, onEvent),
       readAloud,
     );
-    // Il nucleo ha già letto le trascrizioni all'inizio dell'invio.
-    audio.forget(transcripts);
+    // Il nucleo ha già letto le trascrizioni all'inizio dell'invio; si tengono
+    // solo quelle eventualmente ancora usate dalla bozza di un'altra chat.
+    const heldPaths = new Set([
+      ...attachmentsRef.current,
+      ...[...drafts.current.values()].flatMap((d) => d.attachments),
+    ]);
+    const heldIds = new Set(audio.idsOf([...heldPaths]));
+    audio.forget(transcripts.filter((jobId) => !heldIds.has(jobId)));
   };
 
   /**
@@ -701,6 +728,7 @@ export function ChatArea({
     start: (onEvent: (event: StreamEvent) => void) => Promise<SendOutcome>,
     readAloud = false,
   ) => {
+    setGeneratingId(conversationId);
     setError(null);
     // Un messaggio nuovo ferma la lettura di prima; se è stato detto a voce,
     // la sua risposta si legge mentre arriva.
@@ -717,23 +745,32 @@ export function ChatArea({
     setReasoning("");
     try {
       const outcome = await start(eventsFor(conversationId));
-      setStats(outcome.stats);
-      setNotice(outcome.notice);
+      if (activeIdRef.current === conversationId) {
+        setStats(outcome.stats);
+        setNotice(outcome.notice);
+      }
     } catch (e) {
       setError(String(e));
     } finally {
+      setGeneratingId((cur) => (cur === conversationId ? null : cur));
       setToolRequest(null);
       // "Consenti sempre" cambia i permessi della conversazione nel nucleo.
-      if (conversationId !== null) {
-        api.conversationTools(conversationId).then(setToolSettings).catch(() => {});
+      if (conversationId !== null && activeIdRef.current === conversationId) {
+        api.conversationTools(conversationId).then((ts) => {
+          if (activeIdRef.current === conversationId) setToolSettings(ts);
+        }).catch(() => {});
       }
       // La fonte di verità è l'archivio: si rilegge quello che è stato salvato.
-      if (conversationId !== null) {
-        await api.getMessages(conversationId).then(setMessages).catch(() => {});
+      if (conversationId !== null && activeIdRef.current === conversationId) {
+        await api.getMessages(conversationId).then((msgs) => {
+          if (activeIdRef.current === conversationId) setMessages(msgs);
+        }).catch(() => {});
       }
-      setPendingUser(null);
-      discardStream();
-      setStreaming(null);
+      if (activeIdRef.current === conversationId) {
+        setPendingUser(null);
+        discardStream();
+        setStreaming(null);
+      }
       flushReading(true);
       refreshConversations().catch(() => {});
     }
@@ -886,35 +923,37 @@ export function ChatArea({
       </aside>
 
       <section className="thread">
-        <div className="thread-head">
-          <ModelPicker
-            providers={providers}
-            loadedName={primary?.modelName ?? null}
-            localModels={status?.models}
-            value={pickerModel}
-            disabled={generating}
-            onChange={chooseModel}
-          />
-          <button
-            className="btn"
-            disabled={activeId === null || messages.length === 0 || generating}
-            title={t("Salva la conversazione come file Markdown")}
-            onClick={exportConversation}
-          >
-            {t("Esporta")}
-          </button>
+        <div className="chat-topbar">
+          <div className="chat-topbar-title">
+            <span>
+              {activeId !== null
+                ? tc(conversations.find((c) => c.id === activeId)?.title ?? t("Nuova conversazione"))
+                : t("Nuova conversazione")}
+            </span>
+            {modelName && (
+              <span className="chat-model-pill" title={modelName}>
+                {modelName}
+              </span>
+            )}
+          </div>
+          <div className="row">
+            <button
+              className="btn compact"
+              disabled={activeId === null || messages.length === 0 || generating}
+              title={t("Salva la conversazione come file Markdown")}
+              onClick={exportConversation}
+            >
+              {t("Esporta")}
+            </button>
+            <button
+              className="btn compact"
+              aria-expanded={inspectorOpen}
+              onClick={() => setInspectorOpen((open) => !open)}
+            >
+              {inspectorOpen ? t("Nascondi pannello") : t("Strumenti e parametri")}
+            </button>
+          </div>
         </div>
-        {toolSettings && (
-          <ToolsBar
-            key={`tools-${visit}`}
-            settings={toolSettings}
-            folderCount={folderCount}
-            disabled={generating}
-            onChange={changeTools}
-            onOpenSettings={onOpenSettings}
-            fallback
-          />
-        )}
 
         <div className="messages" role="log" aria-label={t("Messaggi")} aria-live="polite" aria-busy={generating}>
           {shown.length === 0 && (
@@ -1040,7 +1079,7 @@ export function ChatArea({
           {error && (
             <p className="error pre" role="alert">
               {tc(error)}
-              {error.startsWith(MIC_DENIED_PREFIX) && (
+              {isMicDeniedError(error) && (
                 <button className="btn-link block" onClick={() => api.openMicrophonePrivacy().catch(() => {})}>
                   {t("Apri le impostazioni del microfono")}
                 </button>
@@ -1050,135 +1089,192 @@ export function ChatArea({
           <div ref={bottomRef} />
         </div>
 
-        <UsageBar
-          contextUsed={canSend ? contextUsed : null}
-          contextTotal={contextTotal}
-          cost={conversationCost}
-        />
-        {attachments.length > 0 && (
-          <div className="attachment-list composer-attachments">
-            {attachments.map((path) => {
-              const job = isAudioPath(path) ? audio.job(path) : null;
-              const audioFile = isAudioPath(path);
-              const failed = job?.phase === "failed" || job?.phase === "cancelled";
-              return (
-                <span
-                  key={path}
-                  className={audioFile && job?.phase !== "done" ? "attachment audio-pending" : "attachment"}
-                  title={job?.error ? tc(job.error) : path.startsWith("allegato:") ? attachmentName(path) : path}
-                >
-                  {attachmentName(path)}
-                  {audioFile && <span className={failed ? "error" : "dim"}> · {audioLabel(job)}</span>}
-                  {job?.retryOnCpu && (
-                    <button className="btn-link" onClick={() => audio.retryOnCpu(path)}>
-                      {t("Trascrivi sul processore")}
-                    </button>
-                  )}
-                  <button
-                    className="conversation-delete"
-                    aria-label={t("Togli {name}", { name: attachmentName(path) })}
-                    onClick={() => removeAttachment(path)}
-                  >
-                    ×
-                  </button>
-                </span>
-              );
-            })}
+        <div className="composer-dock">
+          <div className="composer-model-bar">
+            <ModelPicker
+              providers={providers}
+              loadedName={primary?.modelName ?? null}
+              localModels={status?.models}
+              value={pickerModel}
+              disabled={generating}
+              onChange={chooseModel}
+            />
+            <UsageBar
+              contextUsed={canSend ? contextUsed : null}
+              contextTotal={contextTotal}
+              cost={conversationCost}
+            />
           </div>
-        )}
-        <PromptMenu
-          key={`prompts-${visit}`}
-          ref={promptMenu}
-          conversationId={activeId}
-          servers={toolSettings?.mcpServers ?? []}
-          draft={draft}
-          setDraft={setDraft}
-          onError={setError}
-        />
-        <div className="composer">
-          <button
-            className="btn"
-            title={t("Allega file di testo, PDF, immagini o audio")}
-            aria-label={t("Allega file")}
-            disabled={!canSend || generating}
-            onClick={pickAttachments}
-          >
-            <span aria-hidden="true">📎</span>
-          </button>
-          <MicButton
-            disabled={!canSend}
-            shortcut={active ? (voice?.shortcut ?? "") : ""}
-            onText={dictated}
+          {attachments.length > 0 && (
+            <div className="attachment-list composer-attachments">
+              {attachments.map((path) => {
+                const job = isAudioPath(path) ? audio.job(path) : null;
+                const audioFile = isAudioPath(path);
+                const failed = job?.phase === "failed" || job?.phase === "cancelled";
+                return (
+                  <span
+                    key={path}
+                    className={audioFile && job?.phase !== "done" ? "attachment audio-pending" : "attachment"}
+                    title={job?.error ? tc(job.error) : path.startsWith("allegato:") ? attachmentName(path) : path}
+                  >
+                    {attachmentName(path)}
+                    {audioFile && <span className={failed ? "error" : "dim"}> · {audioLabel(job)}</span>}
+                    {job?.retryOnCpu && (
+                      <button className="btn-link" onClick={() => audio.retryOnCpu(path)}>
+                        {t("Trascrivi sul processore")}
+                      </button>
+                    )}
+                    <button
+                      className="conversation-delete"
+                      aria-label={t("Togli {name}", { name: attachmentName(path) })}
+                      onClick={() => removeAttachment(path)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
+          <PromptMenu
+            key={`prompts-${visit}`}
+            ref={promptMenu}
+            conversationId={activeId}
+            servers={toolSettings?.mcpServers ?? []}
+            draft={draft}
+            setDraft={setDraft}
             onError={setError}
-            onNotice={setNotice}
           />
-          <textarea
-            value={draft}
-            aria-label={t("Messaggio")}
-            placeholder={canSend ? t("Scrivi un messaggio…") : (blockedReason ?? "")}
-            title={t("Invio per inviare, Maiusc+Invio per andare a capo")}
-            disabled={!canSend}
-            rows={3}
-            onChange={(e) => setDraft(e.target.value)}
-            onKeyDown={(e) => {
-              // Con il menu dei comandi / aperto, frecce e Invio scelgono il prompt.
-              if (promptMenu.current?.handleKey(e)) {
-                e.preventDefault();
-                return;
-              }
-              if (e.key === "Enter" && !e.shiftKey) {
-                e.preventDefault();
-                send();
-              }
-            }}
-          />
-          {speakingKey && (
+          <div className="composer">
             <button
               className="btn"
-              title={t("Ferma la lettura")}
-              aria-label={t("Ferma la lettura")}
-              onClick={() => api.stopReading().catch(() => {})}
+              title={t("Allega file di testo, PDF, immagini o audio")}
+              aria-label={t("Allega file")}
+              disabled={!canSend || generating}
+              onClick={pickAttachments}
             >
-              <span aria-hidden="true">⏹</span>
+              <span aria-hidden="true">📎</span>
             </button>
-          )}
-          {generating ? (
-            <button className="btn" onClick={() => api.stopGeneration(activeId)}>
-              {t("Interrompi")}
-            </button>
-          ) : (
-            <button
-              className="btn primary"
-              disabled={!canSend || !preset || !draft.trim() || audio.pendingFor(attachments) || audio.failedFor(attachments)}
-              title={audio.pendingFor(attachments) ? t("Aspetta che finisca la trascrizione dell'audio allegato") : undefined}
-              onClick={() => send()}
-            >
-              {t("Invia")}
-            </button>
-          )}
+            <MicButton
+              disabled={!canSend}
+              shortcut={active ? (voice?.shortcut ?? "") : ""}
+              onText={dictated}
+              onError={setError}
+              onNotice={setNotice}
+            />
+            <textarea
+              value={draft}
+              aria-label={t("Messaggio")}
+              placeholder={canSend ? t("Scrivi un messaggio…") : (blockedReason ?? "")}
+              title={t("Invio per inviare, Maiusc+Invio per andare a capo")}
+              disabled={!canSend}
+              rows={3}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={(e) => {
+                // Con il menu dei comandi / aperto, frecce e Invio scelgono il prompt.
+                if (promptMenu.current?.handleKey(e)) {
+                  e.preventDefault();
+                  return;
+                }
+                if (e.key === "Enter" && !e.shiftKey) {
+                  e.preventDefault();
+                  send();
+                }
+              }}
+            />
+            {speakingKey && (
+              <button
+                className="btn"
+                title={t("Ferma la lettura")}
+                aria-label={t("Ferma la lettura")}
+                onClick={() => api.stopReading().catch(() => {})}
+              >
+                <span aria-hidden="true">⏹</span>
+              </button>
+            )}
+            {generating ? (
+              <button className="btn" onClick={() => api.stopGeneration(generatingId ?? activeId)}>
+                {t("Interrompi")}
+              </button>
+            ) : (
+              <button
+                className="btn primary"
+                disabled={!canSend || !preset || !draft.trim() || audio.pendingFor(attachments) || audio.failedFor(attachments)}
+                title={audio.pendingFor(attachments) ? t("Aspetta che finisca la trascrizione dell'audio allegato") : undefined}
+                onClick={() => send()}
+              >
+                {t("Invia")}
+              </button>
+            )}
+          </div>
         </div>
       </section>
 
-      <aside className="params">
-        {preset && canSend ? (
-          <ParamsPanel
-            // Cambiando modello, chat o origine dei parametri i campi di testo
-            // ripartono dai valori giusti.
-            key={`${isCloud ? `${activeModel.providerId}/${activeModel.model}` : (loaded?.modelPath ?? "local")}|${activeId ?? "nuova"}|${chatSampling ? "chat" : "modello"}`}
-            preset={chatSampling ? { ...preset, sampling: chatSampling } : preset}
-            ownSampling={chatSampling !== null}
-            onOwnSamplingChange={toggleChatSampling}
-            loaded={isCloud ? null : loaded}
-            systemPrompt={systemPrompt}
-            onSystemPromptChange={changeSystemPrompt}
-            companion={companionChat}
-            supported={isCloud ? (provider?.supportedParams ?? []) : null}
-            onChange={(next) => (chatSampling ? changeChatSampling(next.sampling) : onPresetChange(next))}
-            onOpenModels={onOpenModels}
-          />
-        ) : (
-          <p className="dim">{t("I parametri compaiono quando c'è un modello pronto a rispondere.")}</p>
-        )}
+      <aside className={inspectorOpen ? "chat-inspector" : "chat-inspector closed"} aria-label={t("Strumenti e parametri")}>
+        <div className="chat-inspector-head">
+          <h2>{t("Strumenti e parametri")}</h2>
+          <button
+            type="button"
+            className="btn-link"
+            aria-label={t("Chiudi pannello")}
+            onClick={() => setInspectorOpen(false)}
+          >
+            ×
+          </button>
+        </div>
+        <div className="chat-inspector-body">
+          {toolSettings && (
+            <div className="inspector-block">
+              <div className="inspector-block-title">
+                <span>
+                  {t("Strumenti e riserva")}
+                  <InfoTip
+                    text={t(
+                      "Scegli quali strumenti, cartelle concesse, server MCP e modelli di riserva cloud può usare questa conversazione.",
+                    )}
+                  />
+                </span>
+                {folderCount > 0 && (
+                  <button className="btn-link" onClick={onOpenSettings}>
+                    {t("Cartelle ({n})", { n: folderCount })}
+                  </button>
+                )}
+              </div>
+              <ToolsBar
+                key={`tools-${visit}`}
+                settings={toolSettings}
+                folderCount={folderCount}
+                disabled={generating}
+                onChange={changeTools}
+                onOpenSettings={onOpenSettings}
+                fallback
+                layout="stacked"
+              />
+            </div>
+          )}
+
+          <div className="inspector-block">
+            {preset && canSend ? (
+              <ParamsPanel
+                // Cambiando modello, chat o origine dei parametri i campi di testo
+                // ripartono dai valori giusti.
+                key={`${isCloud ? `${activeModel.providerId}/${activeModel.model}` : (loaded?.modelPath ?? "local")}|${activeId ?? "nuova"}|${chatSampling ? "chat" : "modello"}`}
+                preset={chatSampling ? { ...preset, sampling: chatSampling } : preset}
+                ownSampling={chatSampling !== null}
+                onOwnSamplingChange={toggleChatSampling}
+                loaded={isCloud ? null : loaded}
+                systemPrompt={systemPrompt}
+                onSystemPromptChange={changeSystemPrompt}
+                companion={companionChat}
+                supported={isCloud ? (provider?.supportedParams ?? []) : null}
+                onChange={(next) => (chatSampling ? changeChatSampling(next.sampling) : onPresetChange(next))}
+                onOpenModels={onOpenModels}
+              />
+            ) : (
+              <p className="dim">{t("I parametri compaiono quando c'è un modello pronto a rispondere.")}</p>
+            )}
+          </div>
+        </div>
       </aside>
     </div>
   );
@@ -1218,7 +1314,7 @@ export function ModelPicker({
   };
 
   const current = encode(value);
-  const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const same = (a: string, b: string) => samePath(a, b);
   // Con più modelli caricati ognuno si sceglie per nome; con uno solo basta "il principale".
   const named = localModels.length > 1 ? localModels : [];
   const toLoad = library.filter((m) => !named.some((l) => same(l.modelPath, m.path)));
@@ -1294,6 +1390,9 @@ export const TOOL_LABELS: Record<string, string> = {
   recall: msg("Ricerca nella memoria"),
   remind_me: msg("Promemoria preso"),
   look_at_screen: msg("Occhiata allo schermo"),
+  create_audio: msg("Creazione file audio"),
+  create_image: msg("Creazione immagine"),
+  edit_image: msg("Modifica immagine"),
 };
 
 /**
@@ -1340,7 +1439,8 @@ export function ToolResult({ message, call }: { message: Message; call?: ToolCal
   // sarebbe solo «[» o «{». Se c'è un pensiero, conta più dei contatori.
   const content = tcTool(message.content);
   const firstLine = (thought ?? content).replace(/\s+/g, " ").trim();
-  return (
+  const mediaIds = message.mediaIds ?? [];
+  const details = (
     <details className={message.isError ? "tool-result failed" : "tool-result"}>
       <summary>
         <span className="tool-result-label">
@@ -1365,6 +1465,59 @@ export function ToolResult({ message, call }: { message: Message; call?: ToolCal
       )}
       <pre className="tool-preview">{content}</pre>
     </details>
+  );
+  if (mediaIds.length === 0) return details;
+  return (
+    <div className="tool-result-wrap">
+      {details}
+      <div className="tool-media-list">
+        {mediaIds.map((id) => (
+          <ToolMediaImage key={id} id={id} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** Immagine creata o modificata da uno strumento (`create_image`/`edit_image`), mostrata subito in chat. */
+function ToolMediaImage({ id }: { id: number }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const [missing, setMissing] = useState(false);
+
+  useEffect(() => {
+    let created: string | null = null;
+    let cancelled = false;
+    api
+      .mediaItemImage(id)
+      .then((next) => {
+        if (cancelled) {
+          if (next) URL.revokeObjectURL(next);
+          return;
+        }
+        created = next;
+        setUrl(next);
+        setMissing(!next);
+      })
+      .catch(() => !cancelled && setMissing(true));
+    return () => {
+      cancelled = true;
+      if (created) URL.revokeObjectURL(created);
+    };
+  }, [id]);
+
+  if (missing) {
+    return <div className="tool-media-missing dim note">{t("Immagine non più presente in galleria.")}</div>;
+  }
+  if (!url) return null;
+  return (
+    <figure className="tool-media-card">
+      <img className="tool-media-image" src={url} alt={t("Immagine creata")} />
+      <figcaption className="row">
+        <button className="btn-link" onClick={() => api.revealMediaItem(id).catch(() => {})}>
+          {t("Mostra nella cartella")}
+        </button>
+      </figcaption>
+    </figure>
   );
 }
 

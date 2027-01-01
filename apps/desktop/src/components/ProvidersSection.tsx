@@ -9,6 +9,12 @@ type Props = { providers: ProviderInfo[]; onChange: () => void };
 const TEMPLATES: { label: string; name: string; kind: ProviderKind; baseUrl: string }[] = [
   { label: "Anthropic (Claude)", name: "Anthropic", kind: "anthropic", baseUrl: "https://api.anthropic.com" },
   { label: "OpenAI", name: "OpenAI", kind: "openai_compatible", baseUrl: "https://api.openai.com/v1" },
+  {
+    label: "Google AI Studio (Gemini)",
+    name: "Google AI Studio",
+    kind: "openai_compatible",
+    baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+  },
   { label: "OpenRouter", name: "OpenRouter", kind: "openai_compatible", baseUrl: "https://openrouter.ai/api/v1" },
   { label: msg("Altro servizio compatibile con OpenAI"), name: "", kind: "openai_compatible", baseUrl: "https://" },
 ];
@@ -172,7 +178,7 @@ export function ProvidersSection({ providers, onChange }: Props) {
             />
             <span className="dim note">
               {t(
-                "Viene salvata nel Gestore credenziali di Windows, non nei file dell'app, e inviata solo all'indirizzo qui sopra.",
+                "Viene salvata nel portachiavi del sistema, non nei file dell'app, e inviata solo all'indirizzo qui sopra.",
               )}
             </span>
           </div>

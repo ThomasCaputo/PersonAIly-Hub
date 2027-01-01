@@ -91,7 +91,7 @@ impl WavWriter {
         header.extend_from_slice(&1u16.to_le_bytes()); // PCM
         header.extend_from_slice(&1u16.to_le_bytes()); // mono
         header.extend_from_slice(&rate.to_le_bytes());
-        header.extend_from_slice(&(rate * 2).to_le_bytes());
+        header.extend_from_slice(&(rate.saturating_mul(2)).to_le_bytes());
         header.extend_from_slice(&2u16.to_le_bytes());
         header.extend_from_slice(&16u16.to_le_bytes());
         header.extend_from_slice(b"data");
@@ -454,27 +454,198 @@ mod imp {
 
 #[cfg(not(windows))]
 mod imp {
-    //! Su Linux arriverà `libmp3lame` del sistema (ADR 0039); per ora solo WAV.
+    //! Codifica MP3 su Linux tramite `libmp3lame.so.0` del sistema, caricata
+    //! dinamicamente (ADR 0039): nessuna dipendenza obbligatoria di link, così
+    //! l'app parte su qualsiasi distribuzione; se `libmp3lame` manca si avvisa
+    //! e resta disponibile il formato WAV.
 
+    use std::ffi::{c_int, c_uchar, c_void};
+    use std::fs::File;
+    use std::io::{BufWriter, Write};
     use std::path::Path;
 
+    use libloading::Library;
+
+    use super::to_i16;
     use crate::error::{Error, Result};
 
-    pub struct Encoder;
+    const NOTICE_NO_LAME: &str = "Manca la libreria MP3 di sistema (libmp3lame): installa il pacchetto lame/libmp3lame della tua distribuzione, oppure salva in WAV.";
+
+    type InitFn = unsafe extern "C" fn() -> *mut c_void;
+    type CloseFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type SetIntFn = unsafe extern "C" fn(*mut c_void, c_int) -> c_int;
+    type InitParamsFn = unsafe extern "C" fn(*mut c_void) -> c_int;
+    type EncodeBufferFn = unsafe extern "C" fn(
+        *mut c_void,
+        *const i16,
+        *const i16,
+        c_int,
+        *mut c_uchar,
+        c_int,
+    ) -> c_int;
+    type EncodeFlushFn = unsafe extern "C" fn(*mut c_void, *mut c_uchar, c_int) -> c_int;
+
+    pub struct Encoder {
+        gfp: *mut c_void,
+        close: CloseFn,
+        encode: EncodeBufferFn,
+        flush: EncodeFlushFn,
+        file: BufWriter<File>,
+        pcm: Vec<i16>,
+        out: Vec<u8>,
+        finished: bool,
+        _lib: Library,
+    }
 
     impl Encoder {
-        pub fn create(_: &Path, _: u32, _: u32) -> Result<Self> {
-            Err(Error::msg(
-                "Su questo sistema la sintesi vocale salva solo in WAV, per ora.",
-            ))
+        pub fn create(path: &Path, rate: u32, bitrate: u32) -> Result<Self> {
+            // SAFETY: si carica la libreria condivisa `libmp3lame` del sistema;
+            // le firme corrispondono all'ABI stabile di `lame/lame.h`.
+            let lib = unsafe {
+                Library::new("libmp3lame.so.0")
+                    .or_else(|_| Library::new("libmp3lame.so"))
+                    .map_err(|e| {
+                        crate::log::warn(format!("MP3: libmp3lame non caricata: {e}"));
+                        Error::msg(NOTICE_NO_LAME)
+                    })?
+            };
+            let missing = |e: libloading::Error| {
+                crate::log::error(format!("MP3: funzione libmp3lame mancante: {e}"));
+                Error::msg(NOTICE_NO_LAME)
+            };
+            let (
+                init,
+                close,
+                set_channels,
+                set_in_rate,
+                set_out_rate,
+                set_brate,
+                set_mode,
+                init_params,
+                encode,
+                flush,
+            ) = unsafe {
+                (
+                    *lib.get::<InitFn>(b"lame_init\0").map_err(missing)?,
+                    *lib.get::<CloseFn>(b"lame_close\0").map_err(missing)?,
+                    *lib.get::<SetIntFn>(b"lame_set_num_channels\0")
+                        .map_err(missing)?,
+                    *lib.get::<SetIntFn>(b"lame_set_in_samplerate\0")
+                        .map_err(missing)?,
+                    *lib.get::<SetIntFn>(b"lame_set_out_samplerate\0")
+                        .map_err(missing)?,
+                    *lib.get::<SetIntFn>(b"lame_set_brate\0").map_err(missing)?,
+                    *lib.get::<SetIntFn>(b"lame_set_mode\0").map_err(missing)?,
+                    *lib.get::<InitParamsFn>(b"lame_init_params\0")
+                        .map_err(missing)?,
+                    *lib.get::<EncodeBufferFn>(b"lame_encode_buffer\0")
+                        .map_err(missing)?,
+                    *lib.get::<EncodeFlushFn>(b"lame_encode_flush\0")
+                        .map_err(missing)?,
+                )
+            };
+            let gfp = unsafe { init() };
+            if gfp.is_null() {
+                return Err(Error::msg("codifica MP3: inizializzazione non riuscita"));
+            }
+            // MONO = 3 in `MPEG_mode` di lame.h; bitrate in kbps.
+            let ok = unsafe {
+                set_channels(gfp, 1) >= 0
+                    && set_in_rate(gfp, rate as c_int) >= 0
+                    && set_out_rate(gfp, rate as c_int) >= 0
+                    && set_brate(gfp, (bitrate / 1000).max(32) as c_int) >= 0
+                    && set_mode(gfp, 3) >= 0
+                    && init_params(gfp) >= 0
+            };
+            if !ok {
+                unsafe { close(gfp) };
+                return Err(Error::msg(
+                    "codifica MP3: parametri non accettati da libmp3lame",
+                ));
+            }
+            let file = match File::create(path) {
+                Ok(f) => BufWriter::new(f),
+                Err(e) => {
+                    unsafe { close(gfp) };
+                    return Err(e.into());
+                }
+            };
+            Ok(Self {
+                gfp,
+                close,
+                encode,
+                flush,
+                file,
+                pcm: Vec::new(),
+                out: Vec::new(),
+                finished: false,
+                _lib: lib,
+            })
         }
 
-        pub fn write(&mut self, _: &[f32]) -> Result<()> {
+        pub fn write(&mut self, samples: &[f32]) -> Result<()> {
+            if samples.is_empty() {
+                return Ok(());
+            }
+            let chunk_size = (self.rate as usize / 2).max(1024);
+            for slice in samples.chunks(chunk_size) {
+                self.pcm.clear();
+                self.pcm.extend(slice.iter().map(|&s| to_i16(s)));
+                // Dimensione consigliata da lame.h: 1.25 * nsamples + 7200.
+                let need = self.pcm.len() + self.pcm.len() / 4 + 7200;
+                if self.out.len() < need {
+                    self.out.resize(need, 0);
+                }
+                // SAFETY: `gfp`, `pcm` e `out` sono validi e dimensionati.
+                let written = unsafe {
+                    (self.encode)(
+                        self.gfp,
+                        self.pcm.as_ptr(),
+                        std::ptr::null(),
+                        self.pcm.len() as c_int,
+                        self.out.as_mut_ptr(),
+                        self.out.len() as c_int,
+                    )
+                };
+                if written < 0 {
+                    return Err(Error::msg(format!(
+                        "codifica MP3: errore libmp3lame ({written})"
+                    )));
+                }
+                self.file.write_all(&self.out[..written as usize])?;
+            }
             Ok(())
         }
 
         pub fn finish(&mut self) -> Result<()> {
+            if self.finished {
+                return Ok(());
+            }
+            self.finished = true;
+            if self.out.len() < 8192 {
+                self.out.resize(8192, 0);
+            }
+            // SAFETY: `gfp` e `out` sono validi.
+            let written =
+                unsafe { (self.flush)(self.gfp, self.out.as_mut_ptr(), self.out.len() as c_int) };
+            if written < 0 {
+                return Err(Error::msg(format!(
+                    "codifica MP3: chiusura non riuscita ({written})"
+                )));
+            }
+            self.file.write_all(&self.out[..written as usize])?;
+            self.file.flush()?;
             Ok(())
+        }
+    }
+
+    impl Drop for Encoder {
+        fn drop(&mut self) {
+            if !self.gfp.is_null() {
+                // SAFETY: un solo `lame_close` per `gfp`.
+                unsafe { (self.close)(self.gfp) };
+                self.gfp = std::ptr::null_mut();
+            }
         }
     }
 }

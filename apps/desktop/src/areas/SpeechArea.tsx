@@ -13,6 +13,7 @@ import {
 } from "../api";
 import { msg, num, t, tc } from "../i18n";
 import { clock } from "../transcription";
+import { InfoTip } from "../components/InfoTip";
 
 /** Ogni quanto si legge l'avanzamento dei lavori. */
 const POLL_MS = 1000;
@@ -41,7 +42,9 @@ function decode(value: string): VoiceRef | null {
   const at = value.indexOf(":");
   if (at < 0) return null;
   const engine = value.slice(0, at);
-  return engine === "windows" || engine === "piper" ? { engine, id: value.slice(at + 1) } : null;
+  return engine === "windows" || engine === "piper" || engine === "custom" || engine === "sample"
+    ? { engine, id: value.slice(at + 1) }
+    : null;
 }
 
 /** Il nome proposto per il file: le prime parole del testo. */
@@ -66,7 +69,13 @@ function fileSize(bytes: number): string {
 }
 
 /** Dal testo a un file MP3 o WAV con le voci dell'app (ADR 0039). */
-export function SpeechArea() {
+export function SpeechArea({
+  embedded = false,
+  onOpenModels,
+}: {
+  embedded?: boolean;
+  onOpenModels?: () => void;
+} = {}) {
   const [text, setText] = useState(draft.text);
   const [language, setLanguage] = useState(draft.language);
   const [voice, setVoice] = useState(draft.voice);
@@ -172,156 +181,209 @@ export function SpeechArea() {
 
   const windowsVoices = voices?.filter((v) => v.engine === "windows") ?? [];
   const piperVoices = voices?.filter((v) => v.engine === "piper") ?? [];
+  const customVoices = voices?.filter((v) => v.engine === "custom") ?? [];
+  const sampleVoices = voices?.filter((v) => v.engine === "sample") ?? [];
 
-  return (
-    <div className="page">
-      <h1>{t("Sintesi vocale")}</h1>
-      <p className="dim">
-        {t(
-          "Legge un testo con le voci dell'app e lo salva in un file MP3 o WAV. Tutto avviene su questo PC: il testo non esce dal computer.",
-        )}
-      </p>
-
-      <section className="section">
-        <div className="section-head">
-          <h2>{t("Testo")}</h2>
+  const body = (
+    <div className="workspace-body cols-2-editor">
+      <section className="pane">
+        <div className="pane-head">
+          <h2>
+            {t("Testo")}
+            <InfoTip
+              text={t(
+                "Legge un testo con le voci dell'app e lo salva in un file MP3 o WAV. Tutto avviene su questo PC: il testo non esce dal computer.",
+              )}
+            />
+          </h2>
           <span className="row">
-            <button className="btn" onClick={openFile}>
+            <button className="btn compact" onClick={openFile}>
               {t("Apri un file…")}
             </button>
-            <button className="btn" disabled={empty} onClick={() => setText("")}>
+            <button className="btn compact" disabled={empty} onClick={() => setText("")}>
               {t("Svuota")}
             </button>
           </span>
         </div>
-        <div className="field">
-          <textarea
-            id="speech-text"
-            aria-label={t("Testo da leggere")}
-            rows={12}
-            value={text}
-            placeholder={t("Incolla o scrivi il testo da leggere. Il Markdown si legge come testo: i blocchi di codice si saltano.")}
-            onChange={(e) => setText(e.target.value)}
-          />
-        </div>
-        <p className={tooLong ? "error note" : "dim note"}>
-          {t("{n} di {max} caratteri", { n: chars, max: SPEECH_MAX_CHARS })}
-          {tooLong && ` · ${t("Il testo è troppo lungo: dividilo in più file.")}`}
-        </p>
-      </section>
-
-      <section className="section">
-        <h2>{t("Voce e formato")}</h2>
-        <div className="field">
-          <label htmlFor="speech-language">{t("Lingua del testo")}</label>
-          <select id="speech-language" value={language} onChange={(e) => setLanguage(e.target.value)}>
-            <option value="auto">{t("Riconosci dal testo")}</option>
-            <option value="it">{t("Italiano")}</option>
-            <option value="en">{t("Inglese")}</option>
-          </select>
-        </div>
-
-        <div className="field">
-          <label htmlFor="speech-voice">{t("Voce")}</label>
-          <select id="speech-voice" value={voice} onChange={(e) => setVoice(e.target.value)}>
-            <option value="">{t("Quella scelta in Impostazioni → Voce per la lingua del testo")}</option>
-            {windowsVoices.length > 0 && (
-              <optgroup label={t("Voci di Windows")}>
-                {windowsVoices.map((v) => (
-                  <option key={encode(v)} value={encode(v)}>
-                    {v.name} ({v.language})
-                  </option>
-                ))}
-              </optgroup>
-            )}
-            {piperVoices.length > 0 && (
-              <optgroup label={t("Voci Piper scaricate")}>
-                {piperVoices.map((v) => (
-                  <option key={encode(v)} value={encode(v)}>
-                    {v.name} ({v.language})
-                  </option>
-                ))}
-              </optgroup>
-            )}
-          </select>
-          {chosen?.license && (
-            <p className={chosen.commercial === false ? "estimate bad note" : "dim note"}>
-              {t("Licenza della voce: {license}.", { license: chosen.license })}{" "}
-              {chosen.commercial === false && t("Non permette l'uso commerciale del file creato.")}{" "}
-              {chosen.licenseUrl && (
-                <button
-                  className="btn-link"
-                  onClick={() => chosen.licenseUrl && api.openExternal(chosen.licenseUrl).catch(() => {})}
-                >
-                  {t("Leggi la licenza")}
-                </button>
-              )}
-            </p>
-          )}
-          {chosen?.engine === "windows" && (
-            <p className="dim note">
-              {t("Le voci di Windows si usano secondo la licenza di Windows: controllala prima di distribuire il file.")}
-            </p>
-          )}
-          {voices !== null && piperVoices.length === 0 && (
-            <p className="dim note">{t("Voci più naturali (Piper) si scaricano in Impostazioni → Voce.")}</p>
-          )}
-        </div>
-
-        <div className="field">
-          <label htmlFor="speech-rate">{t("Velocità")}</label>
-          <div className="row">
-            <input
-              id="speech-rate"
-              type="range"
-              min={0.5}
-              max={2}
-              step={0.1}
-              value={rate}
-              onChange={(e) => setRate(Number(e.target.value))}
+        <div className="pane-body">
+          <div className="speech-textarea-wrap">
+            <textarea
+              id="speech-text"
+              aria-label={t("Testo da leggere")}
+              rows={12}
+              value={text}
+              placeholder={t("Incolla o scrivi il testo da leggere. Il Markdown si legge come testo: i blocchi di codice si saltano.")}
+              onChange={(e) => setText(e.target.value)}
             />
-            <span className="dim">{num(rate, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}×</span>
           </div>
-        </div>
-
-        <fieldset className="field">
-          <legend>{t("Formato")}</legend>
-          <label className="row">
-            <input type="radio" name="speech-format" checked={format === "mp3"} onChange={() => setFormat("mp3")} />
-            {t("MP3 (128 kbps): file piccoli, da ascoltare ovunque")}
-          </label>
-          <label className="row">
-            <input type="radio" name="speech-format" checked={format === "wav"} onChange={() => setFormat("wav")} />
-            {t("WAV: senza perdita di qualità, file circa 5 volte più grandi")}
-          </label>
-        </fieldset>
-
-        <div className="row speech-actions">
-          <button className="btn" disabled={empty || tooLong} onClick={listen}>
-            {speaking === SPEECH_PREVIEW_KEY ? t("Ferma") : t("Ascolta l'inizio")}
-          </button>
-          <button className="btn primary" disabled={empty || tooLong} onClick={create}>
-            {t("Crea il file…")}
-          </button>
+          <p className={tooLong ? "error note" : "dim note"} style={{ margin: 0 }}>
+            {t("{n} di {max} caratteri", { n: chars, max: SPEECH_MAX_CHARS })}
+            {tooLong && ` · ${t("Il testo è troppo lungo: dividilo in più file.")}`}
+          </p>
         </div>
       </section>
 
-      {error && (
-        <p className="error pre" role="alert">
-          {tc(error)}
-        </p>
-      )}
+      <div className="pane-stack">
+        <section className="pane">
+          <div className="pane-head">
+            <h2>{t("Voce e formato")}</h2>
+            {onOpenModels && (
+              <button className="btn-link" onClick={onOpenModels}>
+                {t("Gestisci voci")} ↗
+              </button>
+            )}
+          </div>
+          <div className="pane-body">
+            <div className="form-grid-2">
+              <div className="field">
+                <label htmlFor="speech-language">{t("Lingua del testo")}</label>
+                <select id="speech-language" value={language} onChange={(e) => setLanguage(e.target.value)}>
+                  <option value="auto">{t("Riconosci dal testo")}</option>
+                  <option value="it">{t("Italiano")}</option>
+                  <option value="en">{t("Inglese")}</option>
+                </select>
+              </div>
 
-      {jobs.length > 0 && (
-        <section className="section">
-          <h2>{t("File audio")}</h2>
-          <div className="engine-list" aria-live="polite">
-            {jobs.map((job) => (
-              <JobCard key={job.id} job={job} run={run} />
-            ))}
+              <div className="field">
+                <label htmlFor="speech-rate">
+                  {t("Velocità")}{" "}
+                  <span className="dim">{num(rate, { minimumFractionDigits: 1, maximumFractionDigits: 1 })}×</span>
+                </label>
+                <input
+                  id="speech-rate"
+                  type="range"
+                  min={0.5}
+                  max={2}
+                  step={0.1}
+                  value={rate}
+                  onChange={(e) => setRate(Number(e.target.value))}
+                />
+              </div>
+            </div>
+
+            <div className="field">
+              <label htmlFor="speech-voice">{t("Voce")}</label>
+              <select id="speech-voice" value={voice} onChange={(e) => setVoice(e.target.value)}>
+                <option value="">{t("Quella scelta in Modelli & Motori → Audio per la lingua del testo")}</option>
+                {windowsVoices.length > 0 && (
+                  <optgroup label={t("Voci di sistema")}>
+                    {windowsVoices.map((v) => (
+                      <option key={encode(v)} value={encode(v)}>
+                        {v.name} ({v.language})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {piperVoices.length > 0 && (
+                  <optgroup label={t("Voci Piper scaricate")}>
+                    {piperVoices.map((v) => (
+                      <option key={encode(v)} value={encode(v)}>
+                        {v.name} ({v.language})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {customVoices.length > 0 && (
+                  <optgroup label={t("Modelli vocali caricati")}>
+                    {customVoices.map((v) => (
+                      <option key={encode(v)} value={encode(v)}>
+                        {v.name} ({v.language})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+                {sampleVoices.length > 0 && (
+                  <optgroup label={t("Voci campionate")}>
+                    {sampleVoices.map((v) => (
+                      <option key={encode(v)} value={encode(v)}>
+                        {v.name} ({v.language})
+                      </option>
+                    ))}
+                  </optgroup>
+                )}
+              </select>
+              {chosen?.license && (
+                <p className={chosen.commercial === false ? "estimate bad note" : "dim note"}>
+                  {t("Licenza della voce: {license}.", { license: chosen.license })}{" "}
+                  {chosen.commercial === false && t("Non permette l'uso commerciale del file creato.")}{" "}
+                  {chosen.licenseUrl && (
+                    <button
+                      className="btn-link"
+                      onClick={() => chosen.licenseUrl && api.openExternal(chosen.licenseUrl).catch(() => {})}
+                    >
+                      {t("Leggi la licenza")}
+                    </button>
+                  )}
+                </p>
+              )}
+              {chosen?.engine === "windows" && (
+                <p className="dim note">
+                  {t("Le voci di sistema si usano secondo la licenza del sistema operativo: controllala prima di distribuire il file.")}
+                </p>
+              )}
+              {voices !== null && piperVoices.length === 0 && customVoices.length === 0 && sampleVoices.length === 0 && (
+                <p className="dim note">
+                  {t("Voci più naturali (Piper), modelli caricati o voci campionate si gestiscono in Modelli & Motori → Audio.")}
+                </p>
+              )}
+            </div>
+
+            <fieldset className="field">
+              <legend>{t("Formato")}</legend>
+              <label className="row">
+                <input type="radio" name="speech-format" checked={format === "mp3"} onChange={() => setFormat("mp3")} />
+                {t("MP3 (128 kbps): file piccoli, da ascoltare ovunque")}
+              </label>
+              <label className="row">
+                <input type="radio" name="speech-format" checked={format === "wav"} onChange={() => setFormat("wav")} />
+                {t("WAV: senza perdita di qualità, file circa 5 volte più grandi")}
+              </label>
+            </fieldset>
+
+            <div className="row speech-actions">
+              <button className="btn" disabled={empty || tooLong} onClick={listen}>
+                {speaking === SPEECH_PREVIEW_KEY ? t("Ferma") : t("Ascolta l'inizio")}
+              </button>
+              <button className="btn primary" disabled={empty || tooLong} onClick={create}>
+                {t("Crea il file…")}
+              </button>
+            </div>
+            {error && (
+              <p className="error pre" role="alert">
+                {tc(error)}
+              </p>
+            )}
           </div>
         </section>
-      )}
+
+        {jobs.length > 0 && (
+          <section className="pane">
+            <div className="pane-head">
+              <h2>{t("File audio")}</h2>
+            </div>
+            <div className="pane-body">
+              <div className="engine-list" aria-live="polite">
+                {jobs.map((job) => (
+                  <JobCard key={job.id} job={job} run={run} />
+                ))}
+              </div>
+            </div>
+          </section>
+        )}
+      </div>
+    </div>
+  );
+
+  if (embedded) return body;
+
+  return (
+    <div className="workspace">
+      <div className="workspace-bar">
+        <div className="workspace-title">
+          <h1>{t("Sintesi vocale")}</h1>
+        </div>
+      </div>
+      {body}
     </div>
   );
 }

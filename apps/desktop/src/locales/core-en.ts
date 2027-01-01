@@ -274,6 +274,8 @@ export const CORE_EN: Record<string, string> = {
   // Voce in chat (ADR 0032)
   "Windows non lascia usare il microfono a questa app. Apri Impostazioni → Privacy e sicurezza → Microfono e consenti l'accesso alle app desktop.":
     "Windows does not let this app use the microphone. Open Settings → Privacy & security → Microphone and allow access for desktop apps.",
+  "Il sistema non lascia usare il microfono a questa app. Controlla i permessi del microfono nelle impostazioni audio di sistema.":
+    "The system does not let this app use the microphone. Check microphone permissions in your system audio settings.",
   "Non trovo un microfono: collegane uno o sceglilo in Impostazioni → Voce.":
     "No microphone found: connect one or choose it in Settings → Voice.",
   "Non trovo un altoparlante o delle cuffie: collegali o sceglili in Impostazioni → Voce.":
@@ -286,8 +288,12 @@ export const CORE_EN: Record<string, string> = {
     "A file is being transcribed: dictation is available again when it finishes (Transcription page).",
   "Non c'è una voce italiana per leggere: scaricane una in Impostazioni → Voce, o aggiungi una voce italiana in Windows (Impostazioni → Ora e lingua → Voce).":
     "There is no Italian voice to read with: download one in Settings → Voice, or add an Italian voice in Windows (Settings → Time & language → Speech).",
+  "Non c'è una voce italiana per leggere: scaricane o aggiungine una in Impostazioni → Voce.":
+    "There is no Italian voice to read with: download or add one in Settings → Voice.",
   "Non c'è una voce inglese per leggere: scaricane una in Impostazioni → Voce, o aggiungi una voce inglese in Windows (Impostazioni → Ora e lingua → Voce).":
     "There is no English voice to read with: download one in Settings → Voice, or add an English voice in Windows (Settings → Time & language → Speech).",
+  "Non c'è una voce inglese per leggere: scaricane o aggiungine una in Impostazioni → Voce.":
+    "There is no English voice to read with: download or add one in Settings → Voice.",
   "sherpa-onnx non è installato: installalo da Impostazioni → Voce.":
     "sherpa-onnx is not installed: install it from Settings → Voice.",
   "Questa voce di Windows non c'è più: scegline un'altra in Impostazioni → Voce.":
@@ -299,6 +305,43 @@ export const CORE_EN: Record<string, string> = {
   "Un download della voce è in corso: riprova quando finisce.": "A voice download is in progress: try again when it finishes.",
   "Le voci Piper non sono ancora disponibili su questo sistema.": "Piper voices are not available on this system yet.",
   "La velocità della voce va da 0,5 a 2.": "The voice speed goes from 0.5 to 2.",
+  "Modello vocale personalizzato sconosciuto.": "Unknown custom voice model.",
+  "Voce campionata sconosciuta.": "Unknown sampled voice.",
+  "Le voci campionate non sono ancora disponibili su questo sistema.": "Sampled voices are not available on this system yet.",
+  "Il campione audio della voce non è più presente sul disco.": "The voice audio sample is no longer on disk.",
+  "Il campione vocale è troppo corto: registra o scegli almeno 1 secondo di voce.":
+    "The voice sample is too short: record or choose at least 1 second of speech.",
+  "Non ho sentito voce nel campione: riprova più vicino al microfono o con un file più chiaro.":
+    "No voice was heard in the sample: try closer to the microphone or use a clearer audio file.",
+  "Per usare una voce campionata scarica o carica Pocket TTS in Impostazioni → Voce.":
+    "To use a sampled voice, download or load Pocket TTS in Settings → Voice.",
+  "Il modello per le voci campionate (Pocket TTS) non si carica: prova a scaricarlo di nuovo.":
+    "The sampled-voice model (Pocket TTS) could not be loaded: try downloading it again.",
+  "Questa versione di sherpa-onnx non supporta le voci campionate.":
+    "This version of sherpa-onnx does not support sampled voices.",
+  "Il file audio scelto non esiste.": "The chosen audio file does not exist.",
+  "Il file o la cartella scelta non esiste.": "The chosen file or folder does not exist.",
+  "Scegli un file .onnx (Piper) oppure una cartella con un modello TTS per sherpa-onnx.":
+    "Choose an .onnx file (Piper) or a folder containing a sherpa-onnx TTS model.",
+  "Accanto al file .onnx manca il file .onnx.json (Piper) o tokens.txt (sherpa-onnx).":
+    "Next to the .onnx file, either .onnx.json (Piper) or tokens.txt (sherpa-onnx) is missing.",
+  "Il file .onnx non ha i metadati di sherpa-onnx e manca il file .onnx.json per aggiungerli.":
+    "The .onnx file lacks sherpa-onnx metadata and .onnx.json is missing to add them.",
+  "Cartella non riconosciuta come modello vocale sherpa-onnx (Piper/VITS, Kokoro o Matcha). Se manca espeak-ng-data, scarica prima almeno una voce Piper.":
+    "Folder not recognized as a sherpa-onnx voice model (Piper/VITS, Kokoro, or Matcha). If espeak-ng-data is missing, download at least one Piper voice first.",
+  "Questa cartella contiene Pocket TTS (per le voci campionate): caricala dalla sezione «Voci campionate».":
+    "This folder contains Pocket TTS (for sampled voices): load it from the “Sampled voices” section.",
+  "Questa cartella non contiene un modello Pocket TTS (servono lm_flow, lm_main, encoder, decoder, text_conditioner, vocab.json e token_scores.json).":
+    "This folder does not contain a Pocket TTS model (needs lm_flow, lm_main, encoder, decoder, text_conditioner, vocab.json, and token_scores.json).",
+  "Questa cartella non contiene un modello di dettatura sherpa-onnx (servono encoder*.onnx, decoder*.onnx, joiner*.onnx e tokens.txt).":
+    "This folder does not contain a sherpa-onnx dictation model (needs encoder*.onnx, decoder*.onnx, joiner*.onnx, and tokens.txt).",
+  "Scegli un file modello Piper .onnx.": "Choose a Piper .onnx model file.",
+  "La voce campionata del personaggio deve essere un file .wav.": "The character's sampled voice must be a .wav file.",
+  "File di configurazione .onnx.json non leggibile.": "Could not read the .onnx.json configuration file.",
+  "Il file .onnx.json non è un JSON valido.": "The .onnx.json file is not valid JSON.",
+  "Nel file .onnx.json manca phoneme_id_map.": "The .onnx.json file is missing phoneme_id_map.",
+  "Nel file .onnx.json non ci sono simboli (phoneme_id_map).": "The .onnx.json file has no symbols (phoneme_id_map).",
+  "Modello sconosciuto.": "Unknown model.",
   // Corsia della voce (ADR 0035)
   "La dettatura veloce non è ancora disponibile su questo sistema.": "Fast dictation is not available on this system yet.",
   "Il modello della dettatura non si carica: prova a scaricarlo di nuovo.":
@@ -311,7 +354,8 @@ export const CORE_EN: Record<string, string> = {
   "Questa versione di whisper.cpp non è installata.": "This version of whisper.cpp is not installed.",
   "Una trascrizione è in corso: fermala o aspetta che finisca.": "A transcription is in progress: stop it or wait for it to finish.",
   "Modello di trascrizione sconosciuto.": "Unknown transcription model.",
-  "Questo file non è un modello di whisper.cpp (ggml-….bin).": "This file is not a whisper.cpp model (ggml-….bin).",
+  "Questo file non è un modello di trascrizione supportato (Whisper ggml .bin oppure Parakeet .bin/.gguf).":
+    "This file is not a supported transcription model (Whisper ggml .bin or Parakeet .bin/.gguf).",
   "Questo modello non è tra quelli della trascrizione.": "This model is not one of the transcription models.",
   "Il file da trascrivere non esiste.": "The file to transcribe does not exist.",
   "Questo file non è in un formato audio che so leggere (MP3, M4A/AAC, FLAC, OGG Vorbis, WAV).": "This file is not in an audio format I can read (MP3, M4A/AAC, FLAC, OGG Vorbis, WAV).",
@@ -399,7 +443,14 @@ export const CORE_EN: Record<string, string> = {
   "Il file audio non c'è più.": "The audio file is no longer there.",
   "La creazione del file audio è stata interrotta.": "Creating the audio file was interrupted.",
   "Il file WAV supererebbe i 4 GB: usa l'MP3 o dividi il testo.": "The WAV file would exceed 4 GB: use MP3 or split the text.",
-  "Su questo sistema la sintesi vocale salva solo in WAV, per ora.": "On this system text to speech saves only as WAV, for now.",
+  "Manca la libreria MP3 di sistema (libmp3lame): installa il pacchetto lame/libmp3lame della tua distribuzione, oppure salva in WAV.":
+    "The system MP3 library (libmp3lame) is missing: install your distribution's lame/libmp3lame package, or save as WAV.",
+  "Apri le impostazioni audio del sistema.": "Open your system audio settings.",
+  "Cattura dello schermo non disponibile: installa uno strumento compatibile (grim, spectacle, gnome-screenshot o scrot).":
+    "Screen capture is not available: install a supported tool (grim, spectacle, gnome-screenshot, or scrot).",
+  "Formato PNG della cattura non supportato.": "Unsupported screenshot PNG format.",
+  "Questa variante di whisper.cpp non è disponibile per questo sistema.": "This whisper.cpp variant is not available for this system.",
+  "Questa variante di stable-diffusion.cpp non è disponibile per questo sistema.": "This stable-diffusion.cpp variant is not available for this system.",
   "La creazione di file audio non è disponibile qui.": "Creating audio files is not available here.",
   // Immagini e video (ADR 0040)
   "Nome del dispositivo non valido.": "Invalid device name.",
@@ -441,7 +492,97 @@ export const CORE_EN: Record<string, string> = {
   "La maschera non è un PNG valido.": "The mask is not a valid PNG.",
   "La maschera deve essere un PNG.": "The mask must be a PNG.",
   "La maschera non ha la misura dell'immagine: dipingila di nuovo.": "The mask does not match the image size: paint it again.",
+  // Immagini: servizi cloud (ADR 0040, fase 3)
+  "Questo provider non è ancora supportato per la creazione di immagini.": "This provider is not yet supported for image creation.",
+  "Il servizio ha restituito un'immagine in un formato non supportato (serve PNG o JPEG).": "The service returned an image in an unsupported format (PNG or JPEG required).",
+  "Il servizio non ha restituito nessuna immagine.": "The service returned no image.",
+  "La risposta del servizio non contiene i dati dell'immagine.": "The service response does not contain the image data.",
+  "L'immagine ricevuta dal servizio non è valida.": "The image received from the service is not valid.",
+  "Scegli un servizio cloud.": "Choose a cloud service.",
+  "L'ingrandimento ×2 o ×4 è disponibile solo in locale.": "×2 or ×4 upscaling is only available locally.",
+  "Google Gemini modifica solo a parole: per rifare una zona o allargare la tela usa un modello locale o OpenAI.":
+    "Google Gemini only edits with words: to redo an area or extend the canvas, use a local model or OpenAI.",
+  "Scegli un modello cloud per le immagini.": "Choose a cloud image model.",
   "Questa versione di stable-diffusion.cpp non ha sd-cli: reinstallala dalla pagina Immagini e video.": "This stable-diffusion.cpp version has no sd-cli: reinstall it from the Images and video page.",
+  // Video: Crea in locale e nel cloud (ADR 0040, fase 4)
+  "Windows non ha il codificatore MP4/H.264 (Media Foundation): nelle edizioni \"N\" si aggiunge con il Media Feature Pack (Impostazioni → App → Funzionalità facoltative). I fotogrammi del video sono stati salvati come sequenza di PNG.":
+    "Windows does not have the MP4/H.264 encoder (Media Foundation): on \"N\" editions you add it with the Media Feature Pack (Settings → Apps → Optional features). The video frames were saved as a PNG sequence.",
+  "Manca la libreria H.264 di sistema (libopenh264): installa il pacchetto openh264/libopenh264 della tua distribuzione per salvare i video in MP4. I fotogrammi del video sono stati salvati come sequenza di PNG.":
+    "The system H.264 library (libopenh264) is missing: install your distribution's openh264/libopenh264 package to save videos as MP4. The video frames were saved as a PNG sequence.",
+  "Il motore non ha restituito un video AVI leggibile.": "The engine did not return a readable AVI video.",
+  "Il video restituito dal motore non contiene fotogrammi.": "The video returned by the engine contains no frames.",
+  "Nessun fotogramma da salvare nel video.": "No frames to save in the video.",
+  "sd-server non ha restituito nessun video.": "sd-server returned no video.",
+  "sd-server ha restituito un video vuoto.": "sd-server returned an empty video.",
+  "Questo provider non è ancora supportato per la creazione di video.": "This provider is not yet supported for video creation.",
+  "Il servizio non ha restituito l'identificatore del video.": "The service did not return the video identifier.",
+  "Il servizio ha restituito un video vuoto.": "The service returned an empty video.",
+  "Il servizio non ha restituito l'operazione del video.": "The service did not return the video operation.",
+  "Il servizio non ha restituito nessun video.": "The service returned no video.",
+  "Il video ricevuto dal servizio non è valido.": "The video received from the service is not valid.",
+  "Il servizio non ha restituito l'indirizzo del video.": "The service did not return the video download address.",
+  "L'indirizzo di download del video non appartiene a Google.": "The video download address does not belong to Google.",
+  "Scegli o scarica un modello video dalla pagina Immagini e video.": "Choose or download a video model from the Images and video page.",
+  "Questo modello non supporta la creazione di video.": "This model does not support video creation.",
+  "L'ultimo fotogramma scelto non esiste più.": "The chosen last frame no longer exists.",
+  "L'ultimo fotogramma deve essere un PNG o un JPEG.": "The last frame must be a PNG or a JPEG.",
+  "Scegli un modello cloud per i video.": "Choose a cloud video model.",
+  "OpenAI Sora non supporta l'ultimo fotogramma: toglilo oppure usa Google Veo o un modello locale.":
+    "OpenAI Sora does not support a last frame: remove it or use Google Veo or a local model.",
+  // Video: Modifica in locale e nel cloud (ADR 0040, fase 5)
+  "Windows non ha Media Foundation per aprire questo video: nelle edizioni \"N\" si aggiunge con il Media Feature Pack (Impostazioni → App → Funzionalità facoltative).":
+    "Windows does not have Media Foundation to open this video: on \"N\" editions you can add it via the Media Feature Pack (Settings → Apps → Optional features).",
+  "Manca la libreria H.264 di sistema (libopenh264): installa il pacchetto openh264/libopenh264 della tua distribuzione per aprire e modificare i video MP4.":
+    "The system H.264 library (libopenh264) is missing: install your distribution's openh264/libopenh264 package to open and edit MP4 videos.",
+  "La cartella scelta non contiene fotogrammi PNG.": "The chosen folder contains no PNG frames.",
+  "Il file non è un video AVI valido.": "The file is not a valid AVI video.",
+  "Il video AVI non contiene fotogrammi.": "The AVI video contains no frames.",
+  "Il video scelto non esiste più.": "The chosen video no longer exists.",
+  "Il file video è più grande di 512 MB: usa una clip più corta.":
+    "The video file is larger than 512 MB: use a shorter clip.",
+  "Formato video non riconosciuto: usa un file MP4 (H.264), AVI oppure una cartella di fotogrammi PNG.":
+    "Unrecognized video format: use an MP4 (H.264), AVI file, or a folder of PNG frames.",
+  "Formato video non supportato: su Linux si possono modificare video MP4/MOV con codifica H.264, AVI MJPEG o cartelle di PNG.":
+    "Unsupported video format: on Linux you can edit H.264 MP4/MOV videos, MJPEG AVI files, or PNG folders.",
+  "Questo MP4 non usa H.264 (avcC): convertilo in MP4 H.264 oppure usa una cartella di fotogrammi PNG.":
+    "This MP4 does not use H.264 (avcC): convert it to H.264 MP4 or use a folder of PNG frames.",
+  "Non è stato possibile decodificare nessun fotogramma da questo video MP4.":
+    "Could not decode any frames from this MP4 video.",
+  "Il video non contiene fotogrammi leggibili.": "The video contains no readable frames.",
+  "Il video scelto non contiene fotogrammi.": "The chosen video contains no frames.",
+  "Scegli o scarica un modello Wan VACE (Modelli → Per modificare video) dalla pagina Immagini e video.":
+    "Choose or download a Wan VACE model (Models → For editing video) from the Images and video page.",
+  "Scarica Real-ESRGAN (Modelli → Per ingrandire) dalla pagina Immagini e video.":
+    "Download Real-ESRGAN (Models → For upscaling) from the Images and video page.",
+  "Scrivi come cambiare stile o contenuto del video.": "Write how to change the video's style or content.",
+  "Scrivi come continuare il video.": "Write how to continue the video.",
+  "Scegli il video da modificare.": "Choose the video to edit.",
+  "Questo modello non supporta la modifica di video.": "This model does not support video editing.",
+  "Questo modello non supporta la continuazione di video.": "This model does not support extending videos.",
+  "L'ingrandimento dei video è disponibile solo in locale (con Real-ESRGAN).":
+    "Video upscaling is only available locally (with Real-ESRGAN).",
+  "Il seguito dal cloud è stato salvato da solo perché il PC non ha potuto unire i due MP4.":
+    "The cloud continuation was saved on its own because this PC could not join the two MP4 files.",
+  // Strumenti immagini e API locale (ADR 0040, fase 6)
+  "La creazione e modifica di immagini non è disponibile qui.":
+    "Creating and editing images is not available here.",
+  "Nessun modello di immagini pronto: configuralo nella pagina Immagini e video.":
+    "No image model is ready: configure one on the Images and video page.",
+  "Manca il parametro \"prompt\" (descrizione dell'immagine).":
+    "Missing parameter \"prompt\" (image description).",
+  "Manca il parametro \"image\" (id di galleria come \"media:12\", immagine allegata o percorso in una cartella concessa).":
+    "Missing parameter \"image\" (gallery id like \"media:12\", attached image, or path in a granted folder).",
+  "Non c'è nessuna immagine recente in questa conversazione.":
+    "There is no recent image in this conversation.",
+  "L'immagine allegata non è leggibile.": "The attached image cannot be read.",
+  "L'immagine allegata deve essere in formato PNG o JPEG.":
+    "The attached image must be in PNG or JPEG format.",
+  "Nessuna immagine è stata creata.": "No image was created.",
+  "Dall'API locale si usano solo i modelli locali: i servizi cloud non sono disponibili via API.":
+    "Only local models can be used from the local API: cloud services are not available via API.",
+  "La maschera deve avere la stessa misura dell'immagine.":
+    "The mask must have the same dimensions as the image.",
+  "Il lavoro di generazione si è fermato.": "The generation job stopped.",
 };
 
 /** Testi con parti variabili: espressione → sostituzione, provate in ordine. */
@@ -753,4 +894,65 @@ export const CORE_PATTERNS_EN: [RegExp, string][] = [
   [/^Per ingrandire questa immagine servono circa (.+) GB di RAM libera e ce ne sono (.+) GB: chiudi qualche programma o ingrandisci un'immagine più piccola\.$/s, "Upscaling this image needs about $1 GB of free RAM and there are $2 GB: close some programs or upscale a smaller image."],
   [/^L'immagine è troppo grande: al massimo (\d+) pixel per lato\.$/s, "The image is too large: at most $1 pixels per side."],
   [/^sd-cli non ha ingrandito l'immagine \((.*)\)\.\n(.*)$/s, "sd-cli did not upscale the image ($1).\n$2"],
+  // Immagini: servizi cloud (ADR 0040, fase 3)
+  [/^Il servizio ha rifiutato la richiesta \((.*)\): (.*)$/s, "The service refused the request ($1): $2"],
+  [/^Il servizio ha rifiutato la richiesta \((.*)\)\.$/s, "The service refused the request ($1)."],
+  [/^Il servizio ha rifiutato la richiesta: (.*)$/s, "The service refused the request: $1"],
+  [/^Il servizio non ha restituito un'immagine: (.*)$/s, "The service did not return an image: $1"],
+  // Video: Crea in locale e nel cloud (ADR 0040, fase 4)
+  [/^sd-server non ha creato il video: (.*)$/s, "sd-server did not create the video: $1"],
+  [/^video di sd-server non valido: (.*)$/s, "invalid video from sd-server: $1"],
+  [/^Il servizio non ha creato il video \((.*)\)\.$/s, "The service did not create the video ($1)."],
+  [/^(.*) crea video solo dal testo: togli l'immagine di partenza o scegli Wan 2\.2 TI2V 5B\.$/s, "$1 creates videos from text only: remove the starting image or choose Wan 2.2 TI2V 5B."],
+  [/^(.*) non supporta l'ultimo fotogramma: toglilo o scegli Wan 2\.2 TI2V 5B\.$/s, "$1 does not support a last frame: remove it or choose Wan 2.2 TI2V 5B."],
+  // Video: Modifica (ADR 0040, fase 5)
+  [
+    /^Per ingrandire questo video servono circa (.+) GB di RAM libera e ce ne sono (.+) GB: chiudi qualche programma o scegli ×2\.$/s,
+    "Upscaling this video needs about $1 GB of free RAM and there are $2 GB: close some programs or choose ×2.",
+  ],
+  [/^Impossibile aprire questo video con Media Foundation: (.*)$/s, "Could not open this video with Media Foundation: $1"],
+  [/^Questo formato video non è decodificabile su questo PC: (.*)$/s, "This video format cannot be decoded on this PC: $1"],
+  // Strumenti immagini e API locale (ADR 0040, fase 6)
+  [
+    /^Creare un'immagine con (.*?) \(invia immagine e descrizione al cloud\): (.*)$/s,
+    "Create an image with $1 (sends image and prompt to the cloud): $2",
+  ],
+  [
+    /^Creare un'immagine con (.*?) \(invia la descrizione al cloud\): (.*)$/s,
+    "Create an image with $1 (sends prompt to the cloud): $2",
+  ],
+  [/^Creare un'immagine: (.*)$/s, "Create an image: $1"],
+  [
+    /^Modificare l'immagine (.*?) con (.*?) \(invia immagine e descrizione al cloud\): (.*)$/s,
+    "Edit image $1 with $2 (sends image and prompt to the cloud): $3",
+  ],
+  [/^Modificare l'immagine (.*?): (.*)$/s, "Edit image $1: $2"],
+  [
+    /^Creata l'immagine media:(\d+) \((\d+)×(\d+), modello: (.*?)\)\. L'immagine è già visibile in chat e salvata in galleria\.$/s,
+    "Created image media:$1 ($2×$3, model: $4). The image is already visible in chat and saved in the gallery.",
+  ],
+  [
+    /^Modificata l'immagine media:(\d+) \((\d+)×(\d+), modello: (.*?)\)\. L'immagine è già visibile in chat e salvata in galleria\.$/s,
+    "Edited image media:$1 ($2×$3, model: $4). The image is already visible in chat and saved in the gallery.",
+  ],
+  [
+    /^Immagine salvata in galleria \(media:(\d+)\)\. L'immagine è già visibile in chat\.$/s,
+    "Image saved in the gallery (media:$1). The image is already visible in chat.",
+  ],
+  [
+    /^Lo strumento "(.*?)" non è disponibile: installa stable-diffusion\.cpp e un modello di immagini \(oppure scegli un servizio cloud\) nella pagina Immagini e video\.$/s,
+    "The tool \"$1\" is not available: install stable-diffusion.cpp and an image model (or choose a cloud service) on the Images and video page.",
+  ],
+  [
+    /^media:(\d+) è un video, non un'immagine\.$/s,
+    "media:$1 is a video, not an image.",
+  ],
+  [
+    /^Immagine "(.*?)" non trovata: usa un id di galleria \(media:<id>\), "latest", il nome di un'immagine allegata in chat o un file dentro le cartelle concesse\.$/s,
+    "Image \"$1\" not found: use a gallery id (media:<id>), \"latest\", the name of an image attached in chat, or a file inside granted folders.",
+  ],
+  [
+    /^Formato "(.*?)" non valido: usa "square", "portrait", "landscape", una proporzione \(es\. "16:9"\) oppure "LxA" tra 64 e 4096\.$/s,
+    "Invalid format \"$1\": use \"square\", \"portrait\", \"landscape\", an aspect ratio (e.g. \"16:9\"), or \"WxH\" between 64 and 4096.",
+  ],
 ];

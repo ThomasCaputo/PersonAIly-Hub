@@ -102,7 +102,8 @@ impl Exclusions {
             let mut out: Vec<String> = Vec::new();
             for item in list {
                 let item = item.trim();
-                if item.is_empty() || out.iter().any(|o| o.eq_ignore_ascii_case(item)) {
+                let item_lower = item.to_lowercase();
+                if item.is_empty() || out.iter().any(|o| o.to_lowercase() == item_lower) {
                     continue;
                 }
                 if item.chars().count() > 100 {
@@ -227,7 +228,11 @@ pub fn capture(
     {
         win::capture(point, area, exclusions)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::capture(point, area, exclusions)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (point, area, exclusions);
         Err(Error::msg(
@@ -249,7 +254,11 @@ pub fn glimpse(point: Option<(i32, i32)>, exclusions: &Exclusions) -> Result<Vec
     {
         win::glimpse(point, exclusions)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::glimpse(point, exclusions)
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         let _ = (point, exclusions);
         Err(Error::msg(
@@ -291,7 +300,11 @@ pub fn do_not_disturb() -> bool {
     {
         win::do_not_disturb()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::do_not_disturb()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         false
     }
@@ -304,9 +317,401 @@ pub fn foreground_process() -> Option<String> {
     {
         win::foreground_process()
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        linux::foreground_process()
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         None
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod linux {
+    use std::path::PathBuf;
+    use std::process::Command;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    use super::*;
+
+    static NEXT_TMP: AtomicU64 = AtomicU64::new(1);
+
+    struct TempFile(PathBuf);
+    impl Drop for TempFile {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    /// Cartella temporanea privata (`0700`, di proprietà dell'utente corrente),
+    /// preferibilmente in `XDG_RUNTIME_DIR` (`tmpfs` in RAM) così la cattura
+    /// non tocca il disco e nessun altro processo locale può leggerla o
+    /// sostituirla con collegamenti simbolici.
+    fn private_screen_dir() -> Result<PathBuf> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
+        let uid = unsafe { libc::geteuid() };
+        let base = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(PathBuf::from)
+            .filter(|p| {
+                std::fs::symlink_metadata(p).is_ok_and(|m| {
+                    !m.file_type().is_symlink() && m.is_dir() && m.uid() == uid
+                })
+            })
+            .unwrap_or_else(std::env::temp_dir);
+        let dir = base.join(format!("personaily-screen-{uid}"));
+        if !dir.exists() {
+            let mut builder = std::fs::DirBuilder::new();
+            builder.recursive(true).mode(0o700);
+            builder.create(&dir)?;
+        }
+        let meta = std::fs::symlink_metadata(&dir)?;
+        if meta.file_type().is_symlink() || !meta.is_dir() || meta.uid() != uid {
+            return Err(Error::msg(
+                "Cartella temporanea per la cattura dello schermo non sicura.",
+            ));
+        }
+        if meta.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?;
+        }
+        Ok(dir)
+    }
+
+    fn temp_png() -> Result<TempFile> {
+        let dir = private_screen_dir()?;
+        let n = NEXT_TMP.fetch_add(1, Ordering::Relaxed);
+        let mut rnd = [0u8; 16];
+        let _ = getrandom::fill(&mut rnd);
+        let hex: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        Ok(TempFile(dir.join(format!(
+            "screen-{}-{n}-{hex}.png",
+            std::process::id()
+        ))))
+    }
+
+    pub fn capture(
+        _point: Option<(i32, i32)>,
+        area: Option<ScreenArea>,
+        exclusions: &Exclusions,
+    ) -> Result<Capture> {
+        check_exclusions(exclusions)?;
+        let (bgra, width, height) = grab_bgra(area)?;
+        let (out_w, out_h) = scaled_size(width, height);
+        let resized = resize_bgra(&bgra, width, height, out_w, out_h);
+        let png_base64 = encode_png(&resized, out_w, out_h)?;
+        Ok(Capture {
+            png_base64,
+            width: out_w,
+            height: out_h,
+        })
+    }
+
+    pub fn glimpse(_point: Option<(i32, i32)>, exclusions: &Exclusions) -> Result<Vec<u8>> {
+        check_exclusions(exclusions)?;
+        let (bgra, width, height) = grab_bgra(None)?;
+        let resized = resize_bgra(&bgra, width, height, GLIMPSE_SIZE.0, GLIMPSE_SIZE.1);
+        Ok(to_gray(&resized))
+    }
+
+    fn check_exclusions(exclusions: &Exclusions) -> Result<()> {
+        if exclusions.apps.is_empty() && exclusions.titles.is_empty() {
+            return Ok(());
+        }
+        let mut windows = visible_windows_x11();
+        // Su Wayland `xprop` vede solo XWayland (o nulla): si controllano anche
+        // tutti i processi attivi dell'utente corrente per rispettare `exclusions.apps`.
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() || windows.is_empty() {
+            for proc_name in running_user_processes() {
+                windows.push(VisibleWindow {
+                    process: proc_name,
+                    title: String::new(),
+                });
+            }
+        }
+        if let Some(reason) = exclusions.blocked_by(&windows) {
+            return Err(Error::msg(reason));
+        }
+        Ok(())
+    }
+
+    /// Cattura lo schermo in PNG preferendo l'uscita in memoria su `stdout`
+    /// (`grim -t png -`, `import -window root png:-`), o altrimenti usando un
+    /// file casuale in una cartella privata `0700` (in `XDG_RUNTIME_DIR`).
+    fn grab_bgra(area: Option<ScreenArea>) -> Result<(Vec<u8>, u32, u32)> {
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let mut cropped = false;
+
+        let png_bytes = if wayland {
+            let stdout_png = if let Some(a) = area {
+                let geom = format!("{},{} {}x{}", a.x.max(0), a.y.max(0), a.width, a.height);
+                run_stdout("grim", &["-g", &geom, "-t", "png", "-"]).inspect(|_| {
+                    cropped = true;
+                })
+            } else {
+                run_stdout("grim", &["-t", "png", "-"])
+            };
+            match stdout_png {
+                Some(bytes) => bytes,
+                None => grab_via_private_file(&[
+                    ("spectacle", &["-b", "-n", "-f", "-o"]),
+                    ("gnome-screenshot", &["-f"]),
+                ])?,
+            }
+        } else if let Some(bytes) = run_stdout("import", &["-window", "root", "png:-"]) {
+            bytes
+        } else {
+            grab_via_private_file(&[
+                ("scrot", &["-o"]),
+                ("spectacle", &["-b", "-n", "-f", "-o"]),
+                ("gnome-screenshot", &["-f"]),
+            ])?
+        };
+
+        let mut decoder = png::Decoder::new(std::io::Cursor::new(&png_bytes));
+        decoder.set_transformations(
+            png::Transformations::EXPAND | png::Transformations::STRIP_16,
+        );
+        let mut reader = decoder
+            .read_info()
+            .map_err(|e| Error::msg(format!("Cattura non leggibile: {e}")))?;
+        let mut buf = vec![0; reader.output_buffer_size().unwrap_or(0)];
+        let info = reader
+            .next_frame(&mut buf)
+            .map_err(|e| Error::msg(format!("Cattura non leggibile: {e}")))?;
+        let raw = &buf[..info.buffer_size()];
+        let width = info.width;
+        let height = info.height;
+        let bgra = to_bgra(raw, info.color_type, width, height)?;
+
+        if let Some(a) = area
+            && !cropped
+        {
+            return Ok(crop_bgra(&bgra, width, height, a));
+        }
+        Ok((bgra, width, height))
+    }
+
+    fn run_stdout(bin: &str, args: &[&str]) -> Option<Vec<u8>> {
+        let out = Command::new(bin)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        (out.status.success() && out.stdout.starts_with(b"\x89PNG\r\n\x1a\n"))
+            .then_some(out.stdout)
+    }
+
+    fn grab_via_private_file(tools: &[(&str, &[&str])]) -> Result<Vec<u8>> {
+        let tmp = temp_png()?;
+        let path = tmp.0.to_string_lossy().into_owned();
+        let mut ok = false;
+        for (bin, base_args) in tools {
+            let mut args: Vec<&str> = base_args.to_vec();
+            args.push(&path);
+            if run_ok(bin, &args) && tmp.0.is_file() {
+                ok = true;
+                break;
+            }
+        }
+        if !ok {
+            return Err(Error::msg(
+                "Cattura dello schermo non disponibile: installa uno strumento compatibile (grim, spectacle, gnome-screenshot o scrot).",
+            ));
+        }
+        Ok(std::fs::read(&tmp.0)?)
+    }
+
+    fn run_ok(bin: &str, args: &[&str]) -> bool {
+        Command::new(bin)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    fn to_bgra(raw: &[u8], color: png::ColorType, width: u32, height: u32) -> Result<Vec<u8>> {
+        let pixels = (width as usize).saturating_mul(height as usize);
+        let mut out = Vec::with_capacity(pixels * 4);
+        match color {
+            png::ColorType::Rgba => {
+                for p in raw.as_chunks::<4>().0 {
+                    out.extend_from_slice(&[p[2], p[1], p[0], p[3]]);
+                }
+            }
+            png::ColorType::Rgb => {
+                for p in raw.as_chunks::<3>().0 {
+                    out.extend_from_slice(&[p[2], p[1], p[0], 255]);
+                }
+            }
+            png::ColorType::GrayscaleAlpha => {
+                for p in raw.as_chunks::<2>().0 {
+                    out.extend_from_slice(&[p[0], p[0], p[0], p[1]]);
+                }
+            }
+            png::ColorType::Grayscale => {
+                for &g in raw {
+                    out.extend_from_slice(&[g, g, g, 255]);
+                }
+            }
+            _ => {
+                return Err(Error::msg("Formato PNG della cattura non supportato."));
+            }
+        }
+        Ok(out)
+    }
+
+    fn crop_bgra(bgra: &[u8], width: u32, height: u32, area: ScreenArea) -> (Vec<u8>, u32, u32) {
+        let x0 = (area.x.max(0) as u32).min(width.saturating_sub(1));
+        let y0 = (area.y.max(0) as u32).min(height.saturating_sub(1));
+        let cw = area.width.min(width.saturating_sub(x0)).max(1);
+        let ch = area.height.min(height.saturating_sub(y0)).max(1);
+        let mut out = Vec::with_capacity((cw * ch * 4) as usize);
+        for y in y0..(y0 + ch) {
+            let row = (y as usize * width as usize + x0 as usize) * 4;
+            let len = cw as usize * 4;
+            if row + len <= bgra.len() {
+                out.extend_from_slice(&bgra[row..row + len]);
+            }
+        }
+        (out, cw, ch)
+    }
+
+    fn resize_bgra(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32) -> Vec<u8> {
+        if sw == dw && sh == dh {
+            return src.to_vec();
+        }
+        let mut dst = vec![0u8; (dw as usize) * (dh as usize) * 4];
+        for y in 0..dh {
+            let sy = ((u64::from(y) * u64::from(sh)) / u64::from(dh.max(1))) as usize;
+            for x in 0..dw {
+                let sx = ((u64::from(x) * u64::from(sw)) / u64::from(dw.max(1))) as usize;
+                let si = (sy * sw as usize + sx) * 4;
+                let di = (y as usize * dw as usize + x as usize) * 4;
+                if si + 4 <= src.len() {
+                    dst[di..di + 4].copy_from_slice(&src[si..si + 4]);
+                }
+            }
+        }
+        dst
+    }
+
+    fn xprop_output(args: &[&str]) -> Option<String> {
+        std::env::var_os("DISPLAY")?;
+        let out = Command::new("xprop")
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        out.status
+            .success()
+            .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    fn active_x11_window_id() -> Option<String> {
+        let out = xprop_output(&["-root", "_NET_ACTIVE_WINDOW"])?;
+        let id = out.split_whitespace().last()?;
+        (id.starts_with("0x") && id != "0x0").then(|| id.to_string())
+    }
+
+    fn pid_process_name(pid: u32) -> Option<String> {
+        if let Ok(exe) = std::fs::read_link(format!("/proc/{pid}/exe"))
+            && let Some(name) = exe.file_name().map(|n| n.to_string_lossy().into_owned())
+        {
+            let clean = name.strip_suffix(" (deleted)").unwrap_or(&name).trim();
+            if !clean.is_empty() {
+                return Some(clean.to_string());
+            }
+        }
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    fn running_user_processes() -> Vec<String> {
+        use std::os::unix::fs::MetadataExt;
+        let uid = unsafe { libc::geteuid() };
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+                continue;
+            };
+            if entry.metadata().is_ok_and(|m| m.uid() == uid)
+                && let Some(name) = pid_process_name(pid)
+            {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    fn visible_windows_x11() -> Vec<VisibleWindow> {
+        let Some(out) = xprop_output(&["-root", "_NET_CLIENT_LIST"]) else {
+            return Vec::new();
+        };
+        let Some((_, list)) = out.split_once('#') else {
+            return Vec::new();
+        };
+        let mut windows = Vec::new();
+        for raw_id in list.split(',').map(str::trim) {
+            if !raw_id.starts_with("0x") {
+                continue;
+            }
+            let Some(props) = xprop_output(&[
+                "-id",
+                raw_id,
+                "_NET_WM_PID",
+                "_NET_WM_NAME",
+                "_NET_WM_STATE",
+            ]) else {
+                continue;
+            };
+            if props.contains("_NET_WM_STATE_HIDDEN") {
+                continue;
+            }
+            let pid = props.lines().find_map(|l| {
+                l.strip_prefix("_NET_WM_PID")?
+                    .split_once('=')?
+                    .1
+                    .trim()
+                    .parse::<u32>()
+                    .ok()
+            });
+            let title = props
+                .lines()
+                .find_map(|l| {
+                    let val = l.strip_prefix("_NET_WM_NAME")?.split_once('=')?.1.trim();
+                    Some(val.trim_matches('"').to_string())
+                })
+                .unwrap_or_default();
+            let process = pid.and_then(pid_process_name).unwrap_or_default();
+            if !process.is_empty() || !title.is_empty() {
+                windows.push(VisibleWindow { process, title });
+            }
+        }
+        windows
+    }
+
+    pub fn do_not_disturb() -> bool {
+        let Some(id) = active_x11_window_id() else {
+            return false;
+        };
+        xprop_output(&["-id", &id, "_NET_WM_STATE"])
+            .is_some_and(|out| out.contains("_NET_WM_STATE_FULLSCREEN"))
+    }
+
+    pub fn foreground_process() -> Option<String> {
+        let id = active_x11_window_id()?;
+        let out = xprop_output(&["-id", &id, "_NET_WM_PID"])?;
+        let pid: u32 = out.split('=').nth(1)?.trim().parse().ok()?;
+        pid_process_name(pid)
     }
 }
 
@@ -586,8 +991,8 @@ mod win {
             Some(a) => RECT {
                 left: a.x,
                 top: a.y,
-                right: a.x + a.width as i32,
-                bottom: a.y + a.height as i32,
+                right: a.x.saturating_add(a.width.min(i32::MAX as u32) as i32),
+                bottom: a.y.saturating_add(a.height.min(i32::MAX as u32) as i32),
             },
             None => monitor_rect(point)?,
         };

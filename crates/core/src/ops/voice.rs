@@ -8,16 +8,22 @@ use crate::transcription::Cancel;
 use crate::voice::devices::{self, NOTICE_MIC_DENIED, Recorder};
 use crate::voice::speech_text::{self, SpeechLanguage};
 use crate::voice::{
-    self, DictationEngine, DictationModelInfo, PIPER_VOICES, PiperVoiceInfo, Session, SynthJob,
-    SynthVoice, VoiceDownload, VoiceEngine, VoiceEvent, VoiceRef, VoiceSettings, VoiceStatus, lock,
-    sherpa, windows_tts,
+    self, CloningModelInfo, DictationEngine, DictationModelInfo, PIPER_VOICES, PiperVoiceInfo,
+    Session, SynthJob, SynthVoice, UserVoiceModel, VoiceDownload, VoiceEngine, VoiceEvent,
+    VoiceRef, VoiceSampleInfo, VoiceSettings, VoiceStatus, lock, sherpa, windows_tts,
 };
 use crate::whisper::{self, InferenceOptions, WhisperServer};
 use crate::*;
 
 const SETTING_VOICE: &str = "voice";
+const SETTING_CUSTOM_VOICES: &str = "user_voices";
+const SETTING_VOICE_SAMPLES: &str = "voice_samples";
+const SETTING_CUSTOM_CLONING_MODEL: &str = "custom_cloning_model";
+const SETTING_CUSTOM_DICTATION_MODEL: &str = "custom_dictation_model";
 /// Una registrazione più corta di così è un tocco del pulsante, non una frase.
 const MIN_RECORDING_SECS: f32 = 0.3;
+/// Durata minima (in secondi) di un campione vocale per la clonazione.
+const MIN_SAMPLE_SECS: f32 = 1.0;
 /// L'identificatore del download di sherpa-onnx tra quelli della voce.
 pub const SHERPA_DOWNLOAD_ID: &str = "sherpa-onnx";
 
@@ -44,12 +50,71 @@ impl Core {
             .into_iter()
             .flatten()
         {
-            if voice.engine == VoiceEngine::Piper && voice::piper_voice(&voice.id).is_none() {
-                return Err(Error::msg("Voce Piper sconosciuta."));
+            match voice.engine {
+                VoiceEngine::Windows => {}
+                VoiceEngine::Piper => {
+                    if voice::piper_voice(&voice.id).is_none() {
+                        return Err(Error::msg("Voce Piper sconosciuta."));
+                    }
+                }
+                VoiceEngine::Custom => {
+                    if !self.custom_voices().iter().any(|v| v.id == voice.id) {
+                        return Err(Error::msg("Modello vocale personalizzato sconosciuto."));
+                    }
+                }
+                VoiceEngine::Sample => {
+                    if !self.voice_samples().iter().any(|v| v.id == voice.id) {
+                        return Err(Error::msg("Voce campionata sconosciuta."));
+                    }
+                }
             }
         }
         self.store()
             .set_setting(SETTING_VOICE, &serde_json::to_string(settings)?)
+    }
+
+    pub fn custom_voices(&self) -> Vec<UserVoiceModel> {
+        self.store()
+            .setting(SETTING_CUSTOM_VOICES)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_custom_voices(&self, list: &[UserVoiceModel]) -> Result<()> {
+        self.store()
+            .set_setting(SETTING_CUSTOM_VOICES, &serde_json::to_string(list)?)
+    }
+
+    pub fn voice_samples(&self) -> Vec<VoiceSampleInfo> {
+        self.store()
+            .setting(SETTING_VOICE_SAMPLES)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    fn save_voice_samples(&self, list: &[VoiceSampleInfo]) -> Result<()> {
+        self.store()
+            .set_setting(SETTING_VOICE_SAMPLES, &serde_json::to_string(list)?)
+    }
+
+    pub fn custom_cloning_model(&self) -> Option<String> {
+        self.store()
+            .setting(SETTING_CUSTOM_CLONING_MODEL)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    pub fn custom_dictation_model(&self) -> Option<String> {
+        self.store()
+            .setting(SETTING_CUSTOM_DICTATION_MODEL)
+            .ok()
+            .flatten()
+            .filter(|s| !s.trim().is_empty())
     }
 
     /// Per l'interfaccia: livello del microfono e inizio e fine delle letture.
@@ -75,6 +140,8 @@ impl Core {
         })
         .await
         .unwrap_or_default();
+        let custom_dictation = self.custom_dictation_model();
+        let custom_cloning = self.custom_cloning_model();
         VoiceStatus {
             settings: self.voice_settings(),
             system_voices,
@@ -95,6 +162,17 @@ impl Core {
                         && voice::piper_files(&data_dir, v.id).is_some(),
                 })
                 .collect(),
+            custom_voices: self.custom_voices(),
+            voice_samples: self.voice_samples(),
+            cloning_model: CloningModelInfo {
+                id: voice::POCKET_MODEL_ID,
+                size_bytes: voice::POCKET_MODEL.size,
+                license: voice::POCKET_LICENSE,
+                license_url: voice::POCKET_LICENSE_URL,
+                installed: voice::sherpa_installed(&data_dir)
+                    && voice::pocket_files(&data_dir, custom_cloning.as_deref()).is_some(),
+                custom_path: custom_cloning,
+            },
             sherpa_version: voice::sherpa::SHERPA_ONNX_VERSION,
             sherpa_available: !voice::SHERPA_FILES.is_empty(),
             sherpa_installed: voice::sherpa_installed(&data_dir),
@@ -108,7 +186,8 @@ impl Core {
                 license: voice::DICTATION_LICENSE,
                 license_url: voice::DICTATION_LICENSE_URL,
                 installed: voice::sherpa_installed(&self.data_dir)
-                    && voice::dictation_files(&self.data_dir).is_some(),
+                    && voice::dictation_files(&self.data_dir, custom_dictation.as_deref())
+                        .is_some(),
                 // Occupato vuol dire che si sta caricando o sta trascrivendo.
                 loaded: self
                     .voice
@@ -116,29 +195,108 @@ impl Core {
                     .try_lock()
                     .map(|slot| slot.is_some())
                     .unwrap_or(true),
+                custom_path: custom_dictation,
             },
             recording: lock(&self.voice.recorder).is_some(),
+            sampling: lock(&self.voice.sample_recorder).is_some(),
             speaking: lock(&self.voice.session).as_ref().map(|s| s.key.clone()),
         }
     }
 
     // ── Download ────────────────────────────────────────────────────────
 
-    /// Scarica una voce Piper o il modello della dettatura (ADR 0035).
+    /// Scarica una voce Piper, il modello della dettatura o Pocket TTS.
     pub async fn download_voice(&self, id: &str) -> Result<()> {
         if id == voice::DICTATION_MODEL_ID {
             self.download_dictation_model().await
+        } else if id == voice::POCKET_MODEL_ID {
+            self.download_cloning_model().await
         } else {
             self.download_piper_voice(id).await
         }
     }
 
-    /// Cancella una voce Piper o il modello della dettatura.
+    /// Cancella una voce Piper, il modello della dettatura o Pocket TTS.
     pub async fn remove_voice(&self, id: &str) -> Result<()> {
         if id == voice::DICTATION_MODEL_ID {
             self.remove_dictation_model().await
+        } else if id == voice::POCKET_MODEL_ID {
+            self.remove_cloning_model().await
         } else {
             self.remove_piper_voice(id).await
+        }
+    }
+
+    /// Scarica Pocket TTS (per le voci campionate); se manca, prima sherpa-onnx.
+    pub async fn download_cloning_model(&self) -> Result<()> {
+        if voice::SHERPA_FILES.is_empty() {
+            return Err(Error::msg(
+                "Le voci campionate non sono ancora disponibili su questo sistema.",
+            ));
+        }
+        let _guard = self
+            .voice
+            .installing
+            .try_lock()
+            .map_err(|_| Error::msg("Un download della voce è già in corso."))?;
+        self.ensure_sherpa().await?;
+        if voice::pocket_files(&self.data_dir, None).is_none() {
+            self.voice_download(
+                voice::POCKET_MODEL_ID,
+                &voice::voices_dir(&self.data_dir),
+                voice::POCKET_MODEL_ID,
+                voice::PIPER_RELEASE_URL,
+                std::slice::from_ref(&voice::POCKET_MODEL),
+            )
+            .await?;
+        }
+        Ok(())
+    }
+
+    async fn remove_cloning_model(&self) -> Result<()> {
+        let _guard = self.voice.installing.try_lock().map_err(|_| {
+            Error::msg("Un download della voce è in corso: riprova quando finisce.")
+        })?;
+        self.unload_synth().await;
+        let dir = voice::pocket_dir(&self.data_dir);
+        if dir.is_dir() {
+            std::fs::remove_dir_all(&dir)?;
+        }
+        Ok(())
+    }
+
+    /// Imposta (o toglie con `None`) una cartella locale di Pocket TTS scelta dall'utente.
+    pub async fn set_custom_cloning_model(&self, path: Option<&str>) -> Result<()> {
+        self.unload_synth().await;
+        match path.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => {
+                if sherpa::PocketFiles::find(Path::new(p)).is_none() {
+                    return Err(Error::msg(
+                        "Questa cartella non contiene un modello Pocket TTS (servono lm_flow, lm_main, encoder, decoder, text_conditioner, vocab.json e token_scores.json).",
+                    ));
+                }
+                self.store().set_setting(SETTING_CUSTOM_CLONING_MODEL, p)
+            }
+            None => self.store().set_setting(SETTING_CUSTOM_CLONING_MODEL, ""),
+        }
+    }
+
+    /// Imposta (o toglie con `None`) una cartella locale di modello sherpa-onnx per la dettatura.
+    pub async fn set_custom_dictation_model(&self, path: Option<&str>) -> Result<()> {
+        let slot = self.voice.recognizer.clone();
+        tokio::task::spawn_blocking(move || lock(&slot).take())
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+        match path.map(str::trim).filter(|p| !p.is_empty()) {
+            Some(p) => {
+                if sherpa::AsrFiles::find(Path::new(p)).is_none() {
+                    return Err(Error::msg(
+                        "Questa cartella non contiene un modello di dettatura sherpa-onnx (servono encoder*.onnx, decoder*.onnx, joiner*.onnx e tokens.txt).",
+                    ));
+                }
+                self.store().set_setting(SETTING_CUSTOM_DICTATION_MODEL, p)
+            }
+            None => self.store().set_setting(SETTING_CUSTOM_DICTATION_MODEL, ""),
         }
     }
 
@@ -155,7 +313,7 @@ impl Core {
             .try_lock()
             .map_err(|_| Error::msg("Un download della voce è già in corso."))?;
         self.ensure_sherpa().await?;
-        if voice::dictation_files(&self.data_dir).is_none() {
+        if voice::dictation_files(&self.data_dir, None).is_none() {
             self.voice_download(
                 voice::DICTATION_MODEL_ID,
                 &voice::dictation_dir(&self.data_dir),
@@ -296,14 +454,8 @@ impl Core {
         lock(&self.voice.downloads).retain(|d| d.id != id || d.running);
     }
 
-    /// Cancella una voce Piper scaricata. Se la si sta usando, la lettura si ferma.
-    pub async fn remove_piper_voice(&self, id: &str) -> Result<()> {
-        voice::piper_voice(id).ok_or_else(|| Error::msg("Voce Piper sconosciuta."))?;
-        let _guard = self.voice.installing.try_lock().map_err(|_| {
-            Error::msg("Un download della voce è in corso: riprova quando finisce.")
-        })?;
+    async fn unload_synth(&self) {
         self.stop_speaking();
-        // Il thread che parla chiude la voce prima che se ne tolgano i file.
         let worker = lock(&self.voice.worker).clone();
         if let Some(worker) = worker {
             let (done, wait) = std::sync::mpsc::channel();
@@ -314,11 +466,403 @@ impl Core {
                 .await;
             }
         }
+    }
+
+    /// Cancella una voce Piper scaricata. Se la si sta usando, la lettura si ferma.
+    pub async fn remove_piper_voice(&self, id: &str) -> Result<()> {
+        voice::piper_voice(id).ok_or_else(|| Error::msg("Voce Piper sconosciuta."))?;
+        let _guard = self.voice.installing.try_lock().map_err(|_| {
+            Error::msg("Un download della voce è in corso: riprova quando finisce.")
+        })?;
+        self.unload_synth().await;
         let dir = voice::voices_dir(&self.data_dir).join(id);
         if dir.is_dir() {
             std::fs::remove_dir_all(&dir)?;
         }
         Ok(())
+    }
+
+    // ── Modelli vocali caricati dall'utente e voci campionate ───────────
+
+    /// Aggiunge un modello vocale locale dell'utente: può essere un file
+    /// Piper `.onnx` (con il suo `.onnx.json` accanto, convertito automaticamente)
+    /// oppure una cartella sherpa-onnx (Piper/VITS, Kokoro o Matcha).
+    pub async fn add_custom_voice_model(
+        &self,
+        path: &str,
+        name: &str,
+        language: &str,
+        speaker_id: i32,
+    ) -> Result<UserVoiceModel> {
+        let src = PathBuf::from(path.trim());
+        if !src.exists() {
+            return Err(Error::msg("Il file o la cartella scelta non esiste."));
+        }
+        let mut list = self.custom_voices();
+        let id = next_voice_id(list.iter().map(|v| v.id.as_str()), "custom-");
+        let lang_in = normalize_voice_lang(language);
+        let fallback_espeak = voice::any_espeak_data(&self.data_dir);
+        let data_dir = self.data_dir.clone();
+        let id_clone = id.clone();
+        let name_in = name.trim().to_string();
+
+        let created = tokio::task::spawn_blocking(move || -> Result<UserVoiceModel> {
+            if src.is_file() {
+                let ext = src
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .map(str::to_ascii_lowercase)
+                    .unwrap_or_default();
+                if ext != "onnx" {
+                    return Err(Error::msg(
+                        "Scegli un file .onnx (Piper) oppure una cartella con un modello TTS per sherpa-onnx.",
+                    ));
+                }
+                let dest = voice::custom_voices_dir(&data_dir).join(&id_clone);
+                // Cerca `<file>.onnx.json` o `<stem>.json` accanto al modello.
+                let json_beside = PathBuf::from(format!("{}.json", src.display()));
+                let json_stem = src.with_extension("json");
+                let json_src = if json_beside.is_file() {
+                    Some(json_beside)
+                } else if json_stem.is_file() {
+                    Some(json_stem)
+                } else {
+                    None
+                };
+                let (detected_lang, noise) = if let Some(json) = json_src {
+                    let info = sherpa::import_piper_onnx(&src, &json, &dest)?;
+                    (info.language, info.noise)
+                } else {
+                    // File già convertito per sherpa-onnx con tokens.txt nella stessa cartella.
+                    let tokens = src
+                        .parent()
+                        .map(|p| p.join("tokens.txt"))
+                        .filter(|p| p.is_file())
+                        .ok_or_else(|| {
+                            Error::msg(
+                                "Accanto al file .onnx manca il file .onnx.json (Piper) o tokens.txt (sherpa-onnx).",
+                            )
+                        })?;
+                    if !crate::companion::has_sherpa_metadata(&src) {
+                        return Err(Error::msg(
+                            "Il file .onnx non ha i metadati di sherpa-onnx e manca il file .onnx.json per aggiungerli.",
+                        ));
+                    }
+                    std::fs::create_dir_all(&dest)?;
+                    let fname = src
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("model.onnx");
+                    std::fs::copy(&src, dest.join(fname))?;
+                    std::fs::copy(&tokens, dest.join("tokens.txt"))?;
+                    (None, (0.667, 0.8))
+                };
+                // Copia eventuale espeak-ng-data se presente accanto al file.
+                if let Some(espeak) = src
+                    .parent()
+                    .map(|p| p.join("espeak-ng-data"))
+                    .filter(|p| p.is_dir())
+                {
+                    copy_dir_all(&espeak, &dest.join("espeak-ng-data"))?;
+                }
+                let size_bytes = dir_size(&dest);
+                let final_name = if name_in.is_empty() {
+                    src.file_stem()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| id_clone.clone())
+                } else {
+                    name_in
+                };
+                let final_lang = if lang_in == "auto" {
+                    detected_lang
+                        .as_deref()
+                        .map(normalize_voice_lang)
+                        .filter(|l| l != "auto")
+                        .unwrap_or_else(|| "multi".into())
+                } else {
+                    lang_in
+                };
+                Ok(UserVoiceModel {
+                    id: id_clone.clone(),
+                    name: final_name,
+                    language: final_lang,
+                    kind: "piper".into(),
+                    speaker_id: speaker_id.max(0),
+                    noise,
+                    path: id_clone,
+                    owned: true,
+                    size_bytes,
+                })
+            } else {
+                // Cartella: riconosce Piper/VITS, Kokoro o Matcha (per Pocket TTS c'è il selettore dedicato).
+                let found = sherpa::TtsModelFiles::find(&src, fallback_espeak.as_deref())
+                    .ok_or_else(|| {
+                        Error::msg(
+                            "Cartella non riconosciuta come modello vocale sherpa-onnx (Piper/VITS, Kokoro o Matcha). Se manca espeak-ng-data, scarica prima almeno una voce Piper.",
+                        )
+                    })?;
+                if matches!(found, sherpa::TtsModelFiles::Pocket(_)) {
+                    return Err(Error::msg(
+                        "Questa cartella contiene Pocket TTS (per le voci campionate): caricala dalla sezione «Voci campionate».",
+                    ));
+                }
+                let final_name = if name_in.is_empty() {
+                    src.file_name()
+                        .map(|s| s.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| id_clone.clone())
+                } else {
+                    name_in
+                };
+                let final_lang = if lang_in == "auto" {
+                    "multi".into()
+                } else {
+                    lang_in
+                };
+                Ok(UserVoiceModel {
+                    id: id_clone,
+                    name: final_name,
+                    language: final_lang,
+                    kind: found.kind_name().into(),
+                    speaker_id: speaker_id.max(0),
+                    noise: (0.667, 0.8),
+                    path: src.to_string_lossy().into_owned(),
+                    owned: false,
+                    size_bytes: dir_size(&src),
+                })
+            }
+        })
+        .await
+        .map_err(|e| Error::msg(e.to_string()))??;
+
+        list.push(created.clone());
+        self.save_custom_voices(&list)?;
+        Ok(created)
+    }
+
+    pub async fn remove_custom_voice_model(&self, id: &str) -> Result<()> {
+        let mut list = self.custom_voices();
+        let Some(pos) = list.iter().position(|v| v.id == id) else {
+            return Err(Error::msg("Modello vocale personalizzato sconosciuto."));
+        };
+        let model = list.remove(pos);
+        self.unload_synth().await;
+        if model.owned {
+            let dir = voice::custom_voice_dir(&self.data_dir, &model);
+            if dir.is_dir() {
+                let _ = std::fs::remove_dir_all(&dir);
+            }
+        }
+        self.save_custom_voices(&list)?;
+        let mut settings = self.voice_settings();
+        let mut changed = false;
+        for slot in [&mut settings.voice_it, &mut settings.voice_en] {
+            if slot
+                .as_ref()
+                .is_some_and(|v| v.engine == VoiceEngine::Custom && v.id == id)
+            {
+                *slot = None;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.set_voice_settings(&settings);
+        }
+        Ok(())
+    }
+
+    /// Importa un file audio (WAV, MP3, M4A, FLAC, OGG, …) come voce campionata.
+    pub async fn add_voice_sample_from_file(
+        &self,
+        path: &str,
+        name: &str,
+        language: &str,
+    ) -> Result<VoiceSampleInfo> {
+        let src = PathBuf::from(path.trim());
+        if !src.is_file() {
+            return Err(Error::msg("Il file audio scelto non esiste."));
+        }
+        let mut list = self.voice_samples();
+        let id = next_voice_id(list.iter().map(|v| v.id.as_str()), "sample-");
+        let dest = voice::voice_sample_wav(&self.data_dir, &id);
+        let (duration_secs, size_bytes) =
+            tokio::task::spawn_blocking(move || import_audio_sample_to(&src, &dest))
+                .await
+                .map_err(|e| Error::msg(e.to_string()))??;
+        let final_name = if name.trim().is_empty() {
+            Path::new(path)
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| id.clone())
+        } else {
+            name.trim().to_string()
+        };
+        let lang = match normalize_voice_lang(language).as_str() {
+            "it" => "it".to_string(),
+            "en" => "en".to_string(),
+            _ => "multi".to_string(),
+        };
+        let info = VoiceSampleInfo {
+            id,
+            name: final_name,
+            language: lang,
+            duration_secs,
+            size_bytes,
+        };
+        list.push(info.clone());
+        self.save_voice_samples(&list)?;
+        Ok(info)
+    }
+
+    /// Avvia la registrazione dal microfono per campionare una voce (24 kHz, max 20 s).
+    pub async fn start_voice_sample(&self) -> Result<()> {
+        if self.stop_speaking() {
+            self.voice_event(VoiceEvent::Speaking { key: None });
+        }
+        if lock(&self.voice.recorder).is_some() || lock(&self.voice.sample_recorder).is_some() {
+            return Err(Error::msg("Il microfono è già acceso."));
+        }
+        let device = self.voice_settings().input_device;
+        let level = self.voice.events.clone();
+        let limit = self.voice.events.clone();
+        let recorder = tokio::task::spawn_blocking(move || {
+            Recorder::start_with_rate(
+                device,
+                voice::SAMPLE_RATE_CLONE,
+                voice::SAMPLE_MAX_SECS,
+                move |level_now| {
+                    let _ = level.send(VoiceEvent::Level { level: level_now });
+                },
+                move || {
+                    let _ = limit.send(VoiceEvent::RecordingLimit);
+                },
+            )
+        })
+        .await
+        .map_err(|e| Error::msg(e.to_string()))??;
+        let mut slot = lock(&self.voice.sample_recorder);
+        if slot.is_some() {
+            drop(slot);
+            tokio::task::spawn_blocking(move || recorder.finish());
+            return Err(Error::msg("Il microfono è già acceso."));
+        }
+        *slot = Some(recorder);
+        Ok(())
+    }
+
+    /// Ferma la registrazione del campione e lo salva come nuova voce campionata.
+    pub async fn stop_voice_sample(&self, name: &str, language: &str) -> Result<VoiceSampleInfo> {
+        let mut list = self.voice_samples();
+        let id = next_voice_id(list.iter().map(|v| v.id.as_str()), "sample-");
+        let dest = voice::voice_sample_wav(&self.data_dir, &id);
+        let (duration_secs, size_bytes) = self.finish_voice_sample_to(&dest).await?;
+        let final_name = if name.trim().is_empty() {
+            format!("Voce campionata {}", list.len() + 1)
+        } else {
+            name.trim().to_string()
+        };
+        let lang = match normalize_voice_lang(language).as_str() {
+            "it" => "it".to_string(),
+            "en" => "en".to_string(),
+            _ => "multi".to_string(),
+        };
+        let info = VoiceSampleInfo {
+            id,
+            name: final_name,
+            language: lang,
+            duration_secs,
+            size_bytes,
+        };
+        list.push(info.clone());
+        self.save_voice_samples(&list)?;
+        Ok(info)
+    }
+
+    /// Conclude la registrazione di un campione vocale e lo scrive come WAV in `dest`.
+    pub(crate) async fn finish_voice_sample_to(&self, dest: &Path) -> Result<(f32, u64)> {
+        let recorder = lock(&self.voice.sample_recorder)
+            .take()
+            .ok_or_else(|| Error::msg("Il microfono non è acceso."))?;
+        let samples = tokio::task::spawn_blocking(move || recorder.finish())
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+        let dest = dest.to_path_buf();
+        tokio::task::spawn_blocking(move || write_voice_sample_wav(&samples, &dest))
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?
+    }
+
+    pub async fn cancel_voice_sample(&self) {
+        let recorder = lock(&self.voice.sample_recorder).take();
+        if let Some(recorder) = recorder {
+            let _ = tokio::task::spawn_blocking(move || recorder.finish()).await;
+        }
+    }
+
+    pub async fn remove_voice_sample(&self, id: &str) -> Result<()> {
+        let mut list = self.voice_samples();
+        let Some(pos) = list.iter().position(|v| v.id == id) else {
+            return Err(Error::msg("Voce campionata sconosciuta."));
+        };
+        list.remove(pos);
+        self.unload_synth().await;
+        let dir = voice::voice_samples_dir(&self.data_dir).join(id);
+        if dir.is_dir() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+        self.save_voice_samples(&list)?;
+        let mut settings = self.voice_settings();
+        let mut changed = false;
+        for slot in [&mut settings.voice_it, &mut settings.voice_en] {
+            if slot
+                .as_ref()
+                .is_some_and(|v| v.engine == VoiceEngine::Sample && v.id == id)
+            {
+                *slot = None;
+                changed = true;
+            }
+        }
+        if changed {
+            let _ = self.set_voice_settings(&settings);
+        }
+        Ok(())
+    }
+
+    /// Riproduce il campione originale di una voce campionata per riascoltarlo.
+    pub async fn play_voice_sample(&self, id: &str) -> Result<()> {
+        let wav = voice::voice_sample_wav(&self.data_dir, id);
+        if !wav.is_file() {
+            return Err(Error::msg(
+                "Il campione audio della voce non è più presente sul disco.",
+            ));
+        }
+        self.stop_reading();
+        let output = self.voice_settings().output_device;
+        let queue = self.voice.queue.clone();
+        let generation = self.voice.generation.load(Ordering::SeqCst);
+        let gen_arc = self.voice.generation.clone();
+        tokio::task::spawn_blocking(move || -> Result<()> {
+            let bytes = std::fs::read(&wav)?;
+            let (samples, rate) = windows_tts::parse_wav(&bytes)?;
+            let player = devices::Player::open(output.as_deref(), queue.clone())?;
+            player.play_if(&samples, rate, || {
+                gen_arc.load(Ordering::SeqCst) == generation
+            });
+            let duration_ms = ((samples.len() as u64 * 1000) / u64::from(rate.max(1))).min(25_000);
+            let deadline =
+                std::time::Instant::now() + std::time::Duration::from_millis(duration_ms + 300);
+            while std::time::Instant::now() < deadline
+                && gen_arc.load(Ordering::SeqCst) == generation
+            {
+                if lock(&queue).is_empty() {
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Ok(())
+        })
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?
     }
 
     // ── Premi e parla ───────────────────────────────────────────────────
@@ -329,7 +873,7 @@ impl Core {
         if self.stop_speaking() {
             self.voice_event(VoiceEvent::Speaking { key: None });
         }
-        if lock(&self.voice.recorder).is_some() {
+        if lock(&self.voice.recorder).is_some() || lock(&self.voice.sample_recorder).is_some() {
             return Err(Error::msg("Il microfono è già acceso."));
         }
         let device = self.voice_settings().input_device;
@@ -363,8 +907,9 @@ impl Core {
             // Il modello si carica mentre si parla (ADR 0035).
             let slot = self.voice.recognizer.clone();
             let data_dir = self.data_dir.clone();
+            let custom = self.custom_dictation_model();
             tokio::task::spawn_blocking(move || {
-                if let Err(e) = recognize(&slot, &data_dir, None) {
+                if let Err(e) = recognize(&slot, &data_dir, custom.as_deref(), None) {
                     log::warn(format!("dettatura non preparata: {e}"));
                 }
             });
@@ -377,9 +922,10 @@ impl Core {
     /// La dettatura va sulla corsia della voce (ADR 0035): Parakeet in memoria
     /// con sherpa-onnx, se è scelto, scaricato e la lingua è tra le sue.
     fn fast_dictation(&self) -> bool {
+        let custom = self.custom_dictation_model();
         self.voice_settings().dictation == DictationEngine::Fast
             && voice::sherpa_installed(&self.data_dir)
-            && voice::dictation_files(&self.data_dir).is_some()
+            && voice::dictation_files(&self.data_dir, custom.as_deref()).is_some()
             && whisper::parakeet_speaks(self.transcription_settings().language.as_deref())
     }
 
@@ -432,11 +978,13 @@ impl Core {
             // Corsia della voce: non passa dalla coda dei file né dal disco.
             let slot = self.voice.recognizer.clone();
             let data_dir = self.data_dir.clone();
+            let custom = self.custom_dictation_model();
             let samples = chunk.samples.clone();
-            let result =
-                tokio::task::spawn_blocking(move || recognize(&slot, &data_dir, Some(&samples)))
-                    .await
-                    .map_err(|e| Error::msg(e.to_string()))?;
+            let result = tokio::task::spawn_blocking(move || {
+                recognize(&slot, &data_dir, custom.as_deref(), Some(&samples))
+            })
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
             match result {
                 Ok(text) => return Ok(text),
                 // Se il modello non si carica, la dettatura va per la strada di
@@ -717,12 +1265,46 @@ impl Core {
                 id: piper.id.to_string(),
             });
         }
+        if voice::sherpa_installed(&self.data_dir) {
+            if let Some(custom) = self
+                .custom_voices()
+                .into_iter()
+                .find(|v| v.language == language.code() || v.language == "multi")
+                && let Ok(resolved) = self.resolve_voice(&VoiceRef {
+                    engine: VoiceEngine::Custom,
+                    id: custom.id,
+                })
+            {
+                return Ok(resolved);
+            }
+            if let Some(sample) = self
+                .voice_samples()
+                .into_iter()
+                .find(|v| v.language == language.code() || v.language == "multi")
+                && let Ok(resolved) = self.resolve_voice(&VoiceRef {
+                    engine: VoiceEngine::Sample,
+                    id: sample.id,
+                })
+            {
+                return Ok(resolved);
+            }
+        }
         Err(Error::msg(match language {
+            #[cfg(windows)]
             SpeechLanguage::It => {
                 "Non c'è una voce italiana per leggere: scaricane una in Impostazioni → Voce, o aggiungi una voce italiana in Windows (Impostazioni → Ora e lingua → Voce)."
             }
+            #[cfg(not(windows))]
+            SpeechLanguage::It => {
+                "Non c'è una voce italiana per leggere: scaricane o aggiungine una in Impostazioni → Voce."
+            }
+            #[cfg(windows)]
             SpeechLanguage::En => {
                 "Non c'è una voce inglese per leggere: scaricane una in Impostazioni → Voce, o aggiungi una voce inglese in Windows (Impostazioni → Ora e lingua → Voce)."
+            }
+            #[cfg(not(windows))]
+            SpeechLanguage::En => {
+                "Non c'è una voce inglese per leggere: scaricane o aggiungine una in Impostazioni → Voce."
             }
         }))
     }
@@ -744,14 +1326,178 @@ impl Core {
                         piper.name
                     ))
                 })?;
-                Ok(SynthVoice::Piper {
+                Ok(SynthVoice::Sherpa {
                     lib_dir: voice::sherpa_lib_dir(&self.data_dir),
-                    files,
+                    files: Box::new(sherpa::TtsModelFiles::Vits(files)),
                     noise: piper.noise,
+                    speaker_id: 0,
+                    reference_wav: None,
                 })
+            }
+            VoiceEngine::Custom => {
+                let model = self
+                    .custom_voices()
+                    .into_iter()
+                    .find(|v| v.id == voice.id)
+                    .ok_or_else(|| Error::msg("Modello vocale personalizzato sconosciuto."))?;
+                if !voice::sherpa_installed(&self.data_dir) {
+                    return Err(Error::msg(
+                        "sherpa-onnx non è installato: installalo da Impostazioni → Voce.",
+                    ));
+                }
+                let dir = voice::custom_voice_dir(&self.data_dir, &model);
+                let fallback = voice::any_espeak_data(&self.data_dir);
+                let files =
+                    sherpa::TtsModelFiles::find(&dir, fallback.as_deref()).ok_or_else(|| {
+                        Error::msg(format!(
+                            "I file del modello vocale «{}» mancano o serve espeak-ng-data (scarica prima almeno una voce Piper in Impostazioni → Voce).",
+                            model.name
+                        ))
+                    })?;
+                Ok(SynthVoice::Sherpa {
+                    lib_dir: voice::sherpa_lib_dir(&self.data_dir),
+                    files: Box::new(files),
+                    noise: model.noise,
+                    speaker_id: model.speaker_id,
+                    reference_wav: None,
+                })
+            }
+            VoiceEngine::Sample => {
+                let sample = self
+                    .voice_samples()
+                    .into_iter()
+                    .find(|v| v.id == voice.id)
+                    .ok_or_else(|| Error::msg("Voce campionata sconosciuta."))?;
+                self.resolve_sample_wav(&voice::voice_sample_wav(&self.data_dir, &sample.id))
             }
         }
     }
+
+    /// Risolve un file WAV di riferimento in `SynthVoice::Sherpa` (Pocket TTS).
+    pub(crate) fn resolve_sample_wav(&self, wav: &Path) -> Result<SynthVoice> {
+        if !voice::sherpa_installed(&self.data_dir) {
+            return Err(Error::msg(
+                "sherpa-onnx non è installato: installalo da Impostazioni → Voce.",
+            ));
+        }
+        let custom = self.custom_cloning_model();
+        let pocket = voice::pocket_files(&self.data_dir, custom.as_deref()).ok_or_else(|| {
+            Error::msg(
+                "Per usare una voce campionata scarica o carica Pocket TTS in Impostazioni → Voce.",
+            )
+        })?;
+        if !wav.is_file() {
+            return Err(Error::msg(
+                "Il campione audio della voce non è più presente sul disco.",
+            ));
+        }
+        Ok(SynthVoice::Sherpa {
+            lib_dir: voice::sherpa_lib_dir(&self.data_dir),
+            files: Box::new(sherpa::TtsModelFiles::Pocket(pocket)),
+            noise: (0.667, 0.8),
+            speaker_id: 0,
+            reference_wav: Some(wav.to_path_buf()),
+        })
+    }
+}
+
+/// Decodifica un file audio qualunque in mono a 24 kHz e lo salva come campione WAV.
+pub(crate) fn import_audio_sample_to(src: &Path, dest_wav: &Path) -> Result<(f32, u64)> {
+    let samples = audio::decode_mono(src, voice::SAMPLE_RATE_CLONE, voice::SAMPLE_MAX_SECS)?;
+    write_voice_sample_wav(&samples, dest_wav)
+}
+
+fn write_voice_sample_wav(samples: &[f32], dest_wav: &Path) -> Result<(f32, u64)> {
+    let duration = samples.len() as f32 / voice::SAMPLE_RATE_CLONE as f32;
+    if duration < MIN_SAMPLE_SECS {
+        return Err(Error::msg(
+            "Il campione vocale è troppo corto: registra o scegli almeno 1 secondo di voce.",
+        ));
+    }
+    if samples.iter().all(|&s| s == 0.0) {
+        return Err(Error::msg(NOTICE_MIC_DENIED));
+    }
+    if audio::is_silent_samples(samples) {
+        return Err(Error::msg(
+            "Non ho sentito voce nel campione: riprova più vicino al microfono o con un file più chiaro.",
+        ));
+    }
+    if let Some(parent) = dest_wav.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let wav = audio::encode_wav_mono(samples, voice::SAMPLE_RATE_CLONE);
+    let size = wav.len() as u64;
+    std::fs::write(dest_wav, wav)?;
+    Ok((duration, size))
+}
+
+fn next_voice_id<'a>(existing: impl Iterator<Item = &'a str>, prefix: &str) -> String {
+    let used: std::collections::HashSet<&str> = existing.collect();
+    let mut n = 1u32;
+    loop {
+        let candidate = format!("{prefix}{n}");
+        if !used.contains(candidate.as_str()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
+fn normalize_voice_lang(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "it" | "it-it" | "it_it" | "italian" => "it".into(),
+        "en" | "en-us" | "en-gb" | "en_us" | "en_gb" | "english" => "en".into(),
+        "auto" | "" => "auto".into(),
+        _ => "multi".into(),
+    }
+}
+
+fn dir_size(path: &Path) -> u64 {
+    fn walk(path: &Path, depth: u8) -> u64 {
+        if depth > 16 {
+            return 0;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(path) else {
+            return 0;
+        };
+        if meta.file_type().is_symlink() {
+            return 0;
+        }
+        if meta.is_file() {
+            return meta.len();
+        }
+        std::fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| walk(&e.path(), depth + 1))
+            .fold(0u64, u64::saturating_add)
+    }
+    walk(path, 0)
+}
+
+fn copy_dir_all(src: &Path, dst: &Path) -> Result<()> {
+    fn walk(src: &Path, dst: &Path, depth: u8) -> Result<()> {
+        if depth > 16 {
+            return Err(Error::msg("Cartella del modello vocale troppo profonda."));
+        }
+        std::fs::create_dir_all(dst)?;
+        for entry in std::fs::read_dir(src)? {
+            let entry = entry?;
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                continue;
+            }
+            let target = dst.join(entry.file_name());
+            if ft.is_dir() {
+                walk(&entry.path(), &target, depth + 1)?;
+            } else if ft.is_file() {
+                std::fs::copy(entry.path(), target)?;
+            }
+        }
+        Ok(())
+    }
+    walk(src, dst, 0)
 }
 
 /// Trascrive `samples` (mono, 16 kHz) con il modello della dettatura,
@@ -760,10 +1506,11 @@ impl Core {
 fn recognize(
     slot: &std::sync::Mutex<Option<(sherpa::Recognizer, std::time::Instant)>>,
     data_dir: &Path,
+    custom_dir: Option<&str>,
     samples: Option<&[f32]>,
 ) -> Result<String> {
     let mut slot = lock(slot);
-    let files = voice::dictation_files(data_dir).ok_or_else(|| {
+    let files = voice::dictation_files(data_dir, custom_dir).ok_or_else(|| {
         Error::msg("Il modello della dettatura non è scaricato: scaricalo da Impostazioni → Voce.")
     })?;
     if slot.as_ref().is_none_or(|(r, _)| r.files != files) {

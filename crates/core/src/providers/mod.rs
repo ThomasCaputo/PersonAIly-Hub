@@ -4,6 +4,8 @@
 //! parlata da OpenAI, OpenRouter, Groq, Mistral e molti altri.
 
 pub mod anthropic;
+pub mod images;
+pub mod videos;
 
 use std::sync::Arc;
 
@@ -304,6 +306,14 @@ pub fn validate(provider: &Provider) -> Result<()> {
     // Si guarda il nome del computer vero, non l'inizio del testo:
     // `http://localhost.altro-sito.it` non è questo computer.
     let parsed = reqwest::Url::parse(provider.base()).ok();
+    if parsed
+        .as_ref()
+        .is_some_and(|u| !u.username().is_empty() || u.password().is_some())
+    {
+        return Err(Error::msg(
+            "Non inserire credenziali nell'indirizzo: scrivi la chiave API nel campo dedicato.",
+        ));
+    }
     let scheme = parsed.as_ref().map(|u| u.scheme());
     let is_local = scheme == Some("http")
         && parsed

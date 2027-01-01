@@ -265,7 +265,7 @@ function BackgroundSettings() {
           onChange={(e) => toggle(e.target.checked)}
         />
         <span>
-          <strong>{t("Avvia con Windows")}</strong>
+          <strong>{t("Avvia con il sistema")}</strong>
           <br />
           <span className="dim">
             {t(

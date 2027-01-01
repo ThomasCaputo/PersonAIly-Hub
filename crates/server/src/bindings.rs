@@ -13,11 +13,13 @@ use app_core::agents::{Agent, AgentSession, LiveState, PendingRequest, SessionSt
 use app_core::attachments::{AttachmentInfo, AttachmentKind};
 use app_core::chat::GenerationStats;
 use app_core::context::ContextPolicy;
+use app_core::diffusion::ModelUse;
 use app_core::gguf::{ContextExtension, ThinkingControl};
 use app_core::instance::{InstallInfo, InstanceKind, LockInfo};
 use app_core::local::runtime::LoadedModel;
 use app_core::local::sysmon::{GpuMemory, MemorySnapshot, ProcessGpuMemory};
 use app_core::local::{KvCacheType, LoadParams, LoraChoice, Placement, SamplingParams};
+use app_core::media::ApiMediaModel;
 use app_core::models::{ModelInfo, SupportFile, SupportKind};
 use app_core::providers::{CloudModel, Provider, ProviderKind};
 use app_core::schedules::{
@@ -26,13 +28,16 @@ use app_core::schedules::{
 use app_core::snapshots::RestorePoint;
 use app_core::store::{ActionRecord, Conversation, Message};
 use app_core::tools::{PermissionLevel, ToolCall, ToolSettings};
-use app_core::{Approval, LocalModelStatus, ModelRef, ProviderInfo, RuntimeStatus, SendOutcome};
+use app_core::voice::VoiceEngine;
+use app_core::{
+    Approval, LocalModelStatus, ModelRef, ProviderInfo, RuntimeStatus, SendOutcome, SpeechVoice,
+};
 use ts_rs::{Config, TS};
 
 use crate::api::{
     AnswerBody, BranchBody, ErrorEvent, InfillBody, InfillReply, Info, LoadBody, LocalModels,
-    ModelSwitchEvent, Models, PathBody, RenameBody, ReplyBody, SendBody, TaskBody, TextEvent,
-    ToolRequestEvent,
+    MediaEvent, ModelSwitchEvent, Models, PathBody, RenameBody, ReplyBody, SendBody, TaskBody,
+    TextEvent, ToolRequestEvent,
 };
 
 const HEADER: &str = "\
@@ -46,6 +51,8 @@ pub fn typescript() -> String {
     // Gli interi di 64 bit viaggiano come numeri JSON.
     let cfg = Config::new().with_large_int("number");
     let decls = [
+        // Valori JSON arbitrari usati dagli argomenti degli strumenti
+        serde_json::Value::decl(&cfg),
         // Nucleo e file di blocco
         Info::decl(&cfg),
         InstanceKind::decl(&cfg),
@@ -79,6 +86,10 @@ pub fn typescript() -> String {
         ProviderKind::decl(&cfg),
         CloudModel::decl(&cfg),
         ModelRef::decl(&cfg),
+        SpeechVoice::decl(&cfg),
+        VoiceEngine::decl(&cfg),
+        ApiMediaModel::decl(&cfg),
+        ModelUse::decl(&cfg),
         // Conversazioni e risposte
         Conversation::decl(&cfg),
         RenameBody::decl(&cfg),
@@ -91,6 +102,7 @@ pub fn typescript() -> String {
         TextEvent::decl(&cfg),
         ToolRequestEvent::decl(&cfg),
         ModelSwitchEvent::decl(&cfg),
+        MediaEvent::decl(&cfg),
         ErrorEvent::decl(&cfg),
         SendOutcome::decl(&cfg),
         GenerationStats::decl(&cfg),

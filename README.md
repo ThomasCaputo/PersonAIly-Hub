@@ -13,6 +13,7 @@ GGUF models running on your own PC or the cloud providers you already use.
 [![Latest release](https://img.shields.io/github/v/release/ThomasCaputo/personaily-hub?include_prereleases&label=download)](https://github.com/ThomasCaputo/personaily-hub/releases)
 [![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 ![Windows 10/11](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-0078D4)
+![Linux x64](https://img.shields.io/badge/platform-Linux%20x64-FCC624?logo=linux&logoColor=black)
 
 [Download](#download) · [Features](#features) · [Getting started](#getting-started) · [User guide](docs/user-guide.md) · [Privacy & security](#privacy--security) · [Contributing](CONTRIBUTING.md)
 
@@ -42,7 +43,7 @@ chat, the same agents and the same tools whichever model you pick.
 **Cloud models**
 - Anthropic, plus any OpenAI-compatible service (OpenAI, OpenRouter, Groq, Mistral,
   Google AI Studio, …) with your own API key.
-- Keys are stored in the Windows Credential Manager, never in plain files.
+- Keys are stored in the system keyring (Windows Credential Manager on Windows, Secret Service / GNOME Keyring / KWallet on Linux), never in plain files.
 - Optional spending limits, per month and per conversation.
 - Prompt caching with Anthropic: long conversations and agents re-read the cached history at a
   fraction of the price.
@@ -92,26 +93,44 @@ a light and a dark theme, and works with the keyboard and screen readers.
 
 Get the latest version from the [Releases page](https://github.com/ThomasCaputo/personaily-hub/releases):
 
+### Windows
+
 | File | What it is |
 |---|---|
 | `PersonAIly-Hub_<version>_x64-setup.exe` | Installer (recommended). No administrator rights needed, adds a Start menu entry and an uninstaller. Also installs the headless core the VS Code extension uses when the app is closed. |
 | `PersonAIly-Hub_<version>_x64-portable.exe` | Single executable, nothing to install. |
-| `personaily-hub-vscode_<version>.vsix` | VS Code extension. In VS Code: **Extensions** view → **⋯** → **Install from VSIX…** |
-| `SHA256SUMS.txt` | Checksums to verify the downloads. |
 
 > [!NOTE]
-> The executables are not code-signed yet, so Windows SmartScreen may show a warning
+> The Windows executables are not code-signed yet, so Windows SmartScreen may show a warning
 > the first time. Choose **More info → Run anyway**, or check the file against
 > `SHA256SUMS.txt` first.
 
+### Linux (x86_64)
+
+| File | Distros | What it is |
+|---|---|---|
+| `PersonAIly-Hub_<version>_amd64.AppImage` | All distros (Ubuntu, Debian, Fedora, Arch, openSUSE, Mint, NixOS, SteamOS…) | Universal single-file bundle (recommended). Make executable (`chmod +x`) and run; supports in-app updates. |
+| `PersonAIly-Hub_<version>_amd64.deb` | Debian, Ubuntu, Linux Mint, Pop!_OS, Zorin, Elementary | Native Debian package (`sudo apt install ./PersonAIly-Hub_*.deb`). Installs desktop entry and headless `app-server`. |
+| `PersonAIly-Hub_<version>_x86_64.rpm` | Fedora, RHEL, CentOS Stream, Rocky, AlmaLinux, openSUSE | Native RPM package (`sudo dnf install ./PersonAIly-Hub_*.rpm`). Installs desktop entry and headless `app-server`. |
+| `PersonAIly-Hub_<version>_linux-x64.tar.gz` | Any distro | Portable archive with `personaily-hub` and `app-server`. |
+
+### Integrations & Verification
+
+| File | What it is |
+|---|---|
+| `personaily-hub-vscode_<version>.vsix` | VS Code extension (Windows and Linux). In VS Code: **Extensions** view → **⋯** → **Install from VSIX…** |
+| `SHA256SUMS.txt` | Checksums to verify all Windows and Linux downloads. |
+
 ### Requirements
 
-PersonAIly Hub 1.0 is **Windows only**. Linux and macOS are planned for a later version.
-
-- Windows 10 or 11, 64-bit, with [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)
+- **Windows:** Windows 10 or 11, 64-bit, with [WebView2](https://developer.microsoft.com/microsoft-edge/webview2/)
   (already included in Windows 11).
-- For local models: enough RAM or VRAM for the model you choose. An NVIDIA GPU (CUDA)
-  or any Vulkan-capable GPU speeds things up, but the CPU build works everywhere.
+- **Linux:** 64-bit x86_64 distribution (glibc 2.35+, e.g. Ubuntu 22.04+, Debian 12+, Fedora 36+,
+  Arch Linux, openSUSE Leap 15.6+/Tumbleweed, Linux Mint 21+) with WebKitGTK 4.1 (`libwebkit2gtk-4.1`),
+  GTK 3, ALSA/PulseAudio/PipeWire, and a Secret Service keyring (GNOME Keyring, KWallet, or KeePassXC).
+  For MP3 speech export on Linux, install `lame`/`libmp3lame` (WAV works out of the box).
+- **For local models:** enough RAM or VRAM for the model you choose. An NVIDIA GPU (CUDA or Vulkan)
+  or any Vulkan-capable GPU (AMD, Intel) speeds things up, and the CPU build works everywhere.
 
 ## Getting started
 
@@ -132,13 +151,14 @@ else: placement and memory, agents and permissions, MCP servers, VS Code, backup
 ## Privacy & security
 
 - Everything stays on your PC: conversations, settings and models are stored locally
-  (`%APPDATA%\dev.personaily.hub`). Nothing is sent anywhere except to the cloud
+  (`%APPDATA%\dev.personaily.hub` on Windows, `~/.local/share/dev.personaily.hub` on Linux).
+  Nothing is sent anywhere except to the cloud
   providers you configure, the web pages the model reads for you and, at startup, a check
   on GitHub for a new version (it sends nothing of yours and can be turned off in
   **Settings → Updates**). No telemetry.
 - Updates are signed: the app refuses an update whose signature does not match.
 - **Settings → Data backup** saves conversations, agents, settings and presets in one file;
-  API keys stay in the Windows Credential Manager and are not included.
+  API keys stay in the system keyring (Windows Credential Manager / Linux Secret Service) and are not included.
 - Models can only act where you allow them: granted folders, confirmation before edits
   and commands, and a log of every action.
 - The local API listens on `127.0.0.1` only and requires a token.
@@ -151,8 +171,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Status
 
-PersonAIly Hub is at version **1.0**, for Windows. Linux and macOS, Gemini through its own API
-and several local models loaded at once are planned next. What changed is in the
+PersonAIly Hub supports **Windows** and **Linux (x86_64)** (macOS is planned next). What changed is in the
 [changelog](CHANGELOG.md); upcoming work is tracked in the [roadmap](docs/roadmap.md)
 (in Italian).
 

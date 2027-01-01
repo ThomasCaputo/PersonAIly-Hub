@@ -4,6 +4,42 @@ Thanks for your interest! Bug reports and ideas go in
 [Issues](https://github.com/ThomasCaputo/personaily-hub/issues); for larger changes,
 open an issue first so we can agree on the approach.
 
+## Building from source (Linux)
+
+You need:
+
+- **Rust** via [rustup](https://rustup.rs) (the right version is pinned in `rust-toolchain.toml`).
+- **Node.js 26** (matching `.nvmrc`).
+- System development libraries for GTK 3, WebKitGTK 4.1, AppIndicator, ALSA and OpenSSL:
+  - **Debian / Ubuntu / Linux Mint / Pop!_OS:**
+    ```bash
+    sudo apt install build-essential pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev \
+      libayatana-appindicator3-dev librsvg2-dev libasound2-dev libssl-dev patchelf
+    ```
+  - **Fedora / RHEL / CentOS Stream:**
+    ```bash
+    sudo dnf install gcc-c++ pkg-config webkit2gtk4.1-devel gtk3-devel \
+      libappindicator-gtk3-devel librsvg2-devel alsa-lib-devel openssl-devel patchelf
+    ```
+  - **Arch Linux / Manjaro:**
+    ```bash
+    sudo pacman -S --needed base-devel pkgconf webkit2gtk-4.1 gtk3 \
+      libayatana-appindicator librsvg alsa-lib openssl patchelf
+    ```
+  - **openSUSE:**
+    ```bash
+    sudo zypper install gcc-c++ pkg-config webkit2gtk3-devel gtk3-devel \
+      libappindicator3-devel librsvg-devel alsa-devel libopenssl-devel patchelf
+    ```
+
+```bash
+npm install                        # once
+npm run dev                        # run the app in development mode
+npm run check                      # Rust formatting, lint and tests, translation check and UI tests
+npm run build                      # build AppImage, .deb and .rpm (target/release/bundle/)
+./scripts/release-linux.sh --unsigned   # local release build in release/
+```
+
 ## Building from source (Windows)
 
 You need:

@@ -12,6 +12,8 @@ import {
   type UpdateInfo,
 } from "./api";
 import { ChatArea, type ChatCommand, type ChatRequest } from "./areas/ChatArea";
+import type { ModelsTab } from "./areas/ModelsArea";
+import type { KnowledgeTab } from "./areas/KnowledgeArea";
 import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
 import { applyTheme } from "./theme";
 import { placementLabel } from "./placement";
@@ -26,16 +28,14 @@ const Welcome = lazy(() => import("./components/Welcome").then((m) => ({ default
 import "./App.css";
 import logoUrl from "./assets/logo.svg";
 
-// La chat è la pagina d'apertura; le altre si caricano quando si aprono.
+// La chat è la pagina d'apertura; le altre si caricano solo quando si aprono.
 const AgentsArea = lazy(() => import("./areas/AgentsArea").then((m) => ({ default: m.AgentsArea })));
 const ModelsArea = lazy(() => import("./areas/ModelsArea").then((m) => ({ default: m.ModelsArea })));
-const TranscriptionArea = lazy(() =>
-  import("./areas/TranscriptionArea").then((m) => ({ default: m.TranscriptionArea })),
-);
-const SpeechArea = lazy(() => import("./areas/SpeechArea").then((m) => ({ default: m.SpeechArea })));
+const AudioArea = lazy(() => import("./areas/AudioArea").then((m) => ({ default: m.AudioArea })));
 const MediaArea = lazy(() => import("./areas/MediaArea").then((m) => ({ default: m.MediaArea })));
 const CompareArea = lazy(() => import("./areas/CompareArea").then((m) => ({ default: m.CompareArea })));
 const CompanionArea = lazy(() => import("./areas/CompanionArea").then((m) => ({ default: m.CompanionArea })));
+const KnowledgeArea = lazy(() => import("./areas/KnowledgeArea").then((m) => ({ default: m.KnowledgeArea })));
 const SettingsArea = lazy(() => import("./areas/SettingsArea").then((m) => ({ default: m.SettingsArea })));
 
 // Icone Material (24×24) disegnate inline: nessun font di icone da caricare.
@@ -44,35 +44,64 @@ const ICONS = {
   compare: "M10 3H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h5v2h2V1h-2v2zm0 15H5l5-6v6zm9-15h-5v2h5v13l-5-6v9h5c1.1 0 2-.9 2-2V5c0-1.1-.9-2-2-2z",
   agents:
     "M11 2h2v3h-2zM7 6h10a3 3 0 0 1 3 3v8a3 3 0 0 1-3 3H7a3 3 0 0 1-3-3V9a3 3 0 0 1 3-3zm0 2a1 1 0 0 0-1 1v8a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V9a1 1 0 0 0-1-1zm2.5 2.5a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zm5 0a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM1 11h2v4H1zm20 0h2v4h-2zM9 15h6v1.5H9z",
-  models:
-    "M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z",
-  transcription:
+  companion: "M12 2 6 10h3l-4 6h6v5h2v-5h6l-4-6h3z",
+  audio:
     "M12 14c1.66 0 2.99-1.34 2.99-3L15 5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z",
-  // Un altoparlante con le onde del suono.
-  speech:
-    "M3 9v6h4l5 5V4L7 9H3zm13.5 3c0-1.77-1.02-3.29-2.5-4.03v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z",
-  // Una cornice con montagne: le immagini.
   media:
     "M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z",
-  // Un piccolo pino, come Pino, il companion di base.
-  companion: "M12 2 6 10h3l-4 6h6v5h2v-5h6l-4-6h3z",
+  models:
+    "M15 9H9v6h6V9zm-2 4h-2v-2h2v2zm8-2V9h-2V7c0-1.1-.9-2-2-2h-2V3h-2v2h-2V3H9v2H7c-1.1 0-2 .9-2 2v2H3v2h2v2H3v2h2v2c0 1.1.9 2 2 2h2v2h2v-2h2v2h2v-2h2c1.1 0 2-.9 2-2v-2h2v-2h-2v-2h2zm-4 6H7V7h10v10z",
+  knowledge:
+    "M11.99 18.54l-7.37-5.73L3 14.07l9 7 9-7-1.63-1.27-7.38 5.74zM12 16l7.36-5.73L21 9l-9-7-9 7 1.63 1.27L12 16z",
   settings:
     "M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54a.48.48 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.05.3-.09.63-.09.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z",
+  sidebarToggle: "M3 5h18v14H3V5zm2 2v10h4V7H5zm6 0v10h8V7h-8z",
 } as const;
 
-const AREAS = [
-  { id: "chat", label: msg("Chat") },
-  { id: "compare", label: msg("Confronto") },
-  { id: "agents", label: msg("Agenti") },
-  { id: "models", label: msg("Modelli") },
-  { id: "transcription", label: msg("Trascrizione") },
-  { id: "speech", label: msg("Sintesi vocale") },
-  { id: "media", label: msg("Immagini e video") },
-  { id: "companion", label: msg("Companion") },
-  { id: "settings", label: msg("Impostazioni") },
+const NAV_GROUPS = [
+  {
+    id: "converse",
+    label: msg("Conversa"),
+    items: [
+      { id: "chat", label: msg("Chat") },
+      { id: "compare", label: msg("Confronto") },
+    ],
+  },
+  {
+    id: "assistants",
+    label: msg("Assistenti"),
+    items: [
+      { id: "agents", label: msg("Agenti") },
+      { id: "companion", label: msg("Companion") },
+    ],
+  },
+  {
+    id: "studio",
+    label: msg("Studio creativo"),
+    items: [
+      { id: "audio", label: msg("Audio & Voce") },
+      { id: "media", label: msg("Immagini e video") },
+    ],
+  },
+  {
+    id: "system",
+    label: msg("Sistema"),
+    items: [
+      { id: "models", label: msg("Modelli e motori") },
+      { id: "knowledge", label: msg("Conoscenza e estensioni") },
+      { id: "settings", label: msg("Impostazioni") },
+    ],
+  },
 ] as const;
 
-function Icon({ path, size = 22 }: { path: string; size?: number }) {
+type AreaId = (typeof NAV_GROUPS)[number]["items"][number]["id"];
+type GroupId = (typeof NAV_GROUPS)[number]["id"];
+
+const AREAS: readonly { readonly id: AreaId; readonly label: string }[] = NAV_GROUPS.flatMap(
+  (g): readonly { readonly id: AreaId; readonly label: string }[] => g.items,
+);
+
+function Icon({ path, size = 20 }: { path: string; size?: number }) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
       <path d={path} />
@@ -80,15 +109,14 @@ function Icon({ path, size = 22 }: { path: string; size?: number }) {
   );
 }
 
-type AreaId = (typeof AREAS)[number]["id"];
-
 const STATUS_INTERVAL_MS = 2000;
 /** Il controllo degli aggiornamenti aspetta che l'app sia partita. */
 const UPDATE_CHECK_DELAY_MS = 5000;
 const PRESET_SAVE_DELAY_MS = 500;
 const ACTIVE_MODEL_KEY = "active-model";
+const SIDEBAR_COLLAPSED_KEY = "sidebar-collapsed";
+const NAV_COLLAPSED_GROUPS_KEY = "nav-collapsed-groups";
 
-/** Ultimo modello scelto in chat: una comodità, quindi basta la memoria del browser. */
 function readStoredModel(): ModelRef {
   try {
     const stored = JSON.parse(localStorage.getItem(ACTIVE_MODEL_KEY) ?? "null");
@@ -100,10 +128,74 @@ function readStoredModel(): ModelRef {
   return { kind: "local" };
 }
 
+function readStoredBool(key: string): boolean {
+  try {
+    return localStorage.getItem(key) === "1";
+  } catch {
+    return false;
+  }
+}
+
+function readCollapsedGroups(): Partial<Record<GroupId, boolean>> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(NAV_COLLAPSED_GROUPS_KEY) ?? "{}");
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 export default function App() {
   // Cambiando lingua l'interfaccia intera si ridisegna da qui.
   useLanguage();
   const [areaId, setAreaId] = useState<AreaId>("chat");
+  const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => readStoredBool(SIDEBAR_COLLAPSED_KEY));
+  const [manualExpand, setManualExpand] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Partial<Record<GroupId, boolean>>>(readCollapsedGroups);
+
+  // Navigazione contestuale verso sotto-tab specifici (es. da Audio → Modelli & Motori → Audio).
+  const [modelsNav, setModelsNav] = useState<{ tab: ModelsTab; nonce: number }>({ tab: "llm", nonce: 0 });
+  const [knowledgeNav, setKnowledgeNav] = useState<{ tab: KnowledgeTab; scope: string; nonce: number }>({
+    tab: "data",
+    scope: "general",
+    nonce: 0,
+  });
+
+  const openModels = useCallback((tab: ModelsTab = "llm") => {
+    setModelsNav({ tab, nonce: Date.now() });
+    setAreaId("models");
+  }, []);
+
+  const openKnowledge = useCallback((tab: KnowledgeTab = "data", scope = "general") => {
+    setKnowledgeNav({ tab, scope, nonce: Date.now() });
+    setAreaId("knowledge");
+  }, []);
+
+  const toggleSidebar = () => {
+    const narrow = typeof window !== "undefined" && window.innerWidth <= 900;
+    const visuallyCollapsed = sidebarCollapsed || (narrow && !manualExpand);
+    const next = !visuallyCollapsed;
+    setSidebarCollapsed(next);
+    setManualExpand(!next);
+    try {
+      localStorage.setItem(SIDEBAR_COLLAPSED_KEY, next ? "1" : "0");
+    } catch {
+      // Ignora se localStorage non è disponibile.
+    }
+  };
+
+  const toggleGroup = (groupId: GroupId) => {
+    setCollapsedGroups((prev) => {
+      const next = { ...prev, [groupId]: !prev[groupId] };
+      try {
+        localStorage.setItem(NAV_COLLAPSED_GROUPS_KEY, JSON.stringify(next));
+      } catch {
+        // Ignora se localStorage non è disponibile.
+      }
+      return next;
+    });
+  };
+
   // Il confronto, una volta aperto, resta montato: le sue conversazioni sono
   // temporanee e cambiando pagina non devono sparire.
   const [compareOpened, setCompareOpened] = useState(false);
@@ -121,9 +213,6 @@ export default function App() {
   const mainRef = useRef<HTMLElement>(null);
   const firstArea = useRef(true);
 
-  // Cambiando pagina il titolo della finestra la nomina e il fuoco va al
-  // contenuto: chi usa la tastiera o un lettore di schermo non deve ripartire
-  // dalla barra laterale.
   useEffect(() => {
     const area = AREAS.find((a) => a.id === areaId);
     document.title = area ? `${t(area.label)} · PersonAIly Hub` : "PersonAIly Hub";
@@ -134,8 +223,6 @@ export default function App() {
     mainRef.current?.focus({ preventScroll: true });
   }, [areaId]);
 
-  // Primo avvio guidato: solo se l'utente non l'ha già concluso e l'app è
-  // davvero vuota (chi arriva dalla 0.1.0 ha già motore, modelli o provider).
   useEffect(() => {
     (async () => {
       try {
@@ -178,7 +265,6 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  /** Un comando per la chat: si apre la pagina e glielo si passa. */
   const toChat = useCallback((request: ChatRequest) => {
     setAreaId("chat");
     setChatCommand({ ...request, nonce: Date.now() });
@@ -194,8 +280,6 @@ export default function App() {
     api.listProviders().then(setProviders).catch(() => {});
   }, []);
 
-  // I modelli caricati, per la tavolozza: la chiave cambia solo quando cambia
-  // l'elenco, non a ogni lettura dello stato.
   const loadedKey = (status?.models ?? []).map((m) => `${m.modelPath}\u0000${m.modelName}`).join("\n");
   const loadedModels = useMemo(
     () =>
@@ -226,8 +310,6 @@ export default function App() {
         group: t("Chat"),
         run: () => toChat({ type: "export" }),
       },
-      // Con un solo modello caricato basta una voce; con più modelli, una per
-      // ciascuno più quella che li toglie tutti (prima toglieva tutto senza dirlo).
       ...(loadedModels.length > 1
         ? [
             ...loadedModels.map((m) => ({
@@ -267,7 +349,6 @@ export default function App() {
       { id: "theme-light", label: t("Tema: chiaro"), group: t("Aspetto"), run: () => setTheme("light") },
       { id: "theme-dark", label: t("Tema: scuro"), group: t("Aspetto"), run: () => setTheme("dark") },
     ];
-    // Ricalcolate a ogni apertura: i testi seguono la lingua scelta.
   }, [toChat, refreshStatus, paletteOpen, loadedModels]);
 
   useEffect(() => {
@@ -278,8 +359,6 @@ export default function App() {
     return () => window.clearInterval(timer);
   }, [refreshStatus, refreshProviders]);
 
-  // Una volta per apertura della finestra, se l'utente non l'ha spento. Un
-  // errore (niente rete, GitHub irraggiungibile) non merita un avviso.
   const [update, setUpdate] = useState<UpdateInfo | null>(null);
   useEffect(() => {
     const timer = window.setTimeout(async () => {
@@ -292,15 +371,11 @@ export default function App() {
     return () => window.clearTimeout(timer);
   }, []);
 
-  // Il Markdown è la parte più pesante: si carica appena la finestra è pronta,
-  // invece che prima di mostrarla.
   useEffect(() => {
     const idle = window.setTimeout(preloadMarkdown, 300);
     return () => window.clearTimeout(idle);
   }, []);
 
-  // A ogni cambio di pagina l'elenco dei provider viene riletto, così la
-  // scelta del modello in chat è sempre aggiornata.
   useEffect(refreshProviders, [areaId, refreshProviders]);
 
   const chooseModel = useCallback((model: ModelRef) => {
@@ -312,8 +387,6 @@ export default function App() {
     }
   }, []);
 
-  // Il preset in uso è quello del modello scelto: per un modello locale la
-  // chiave è il percorso del file, per uno cloud provider + modello.
   const loadedPath = status?.loaded?.modelPath ?? null;
   const presetKey = useMemo(
     () =>
@@ -336,8 +409,6 @@ export default function App() {
     };
   }, [presetKey]);
 
-  // Le modifiche ai parametri valgono subito; il salvataggio su disco aspetta
-  // che l'utente smetta di muovere i controlli.
   const updatePreset = useCallback(
     (next: Preset) => {
       setPreset(next);
@@ -350,29 +421,76 @@ export default function App() {
     [presetKey],
   );
 
+  const sidebarClass = [
+    "sidebar",
+    sidebarCollapsed ? "collapsed" : "",
+    manualExpand && !sidebarCollapsed ? "expanded-manual" : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+
   return (
     <div className="shell">
       <a className="skip-link" href="#main">
         {t("Vai al contenuto")}
       </a>
-      <nav className="sidebar" aria-label={t("Pagine")}>
-        <div className="brand">
-          <img className="brand-mark" src={logoUrl} alt="" />
-          <span className="brand-name">
-            Person<span>AI</span>ly Hub
-          </span>
-        </div>
-        {AREAS.map((a) => (
+      <nav className={sidebarClass} aria-label={t("Pagine")}>
+        <div className="brand-bar">
+          <div className="brand">
+            <img className="brand-mark" src={logoUrl} alt="" />
+            <span className="brand-name">
+              Person<span>AI</span>ly Hub
+            </span>
+          </div>
           <button
-            key={a.id}
-            className={a.id === areaId ? "nav-item active" : "nav-item"}
-            aria-current={a.id === areaId ? "page" : undefined}
-            onClick={() => setAreaId(a.id)}
+            type="button"
+            className="sidebar-toggle"
+            aria-label={sidebarCollapsed ? t("Espandi barra laterale") : t("Comprimi barra laterale")}
+            title={sidebarCollapsed ? t("Espandi barra laterale") : t("Comprimi barra laterale")}
+            onClick={toggleSidebar}
           >
-            <Icon path={ICONS[a.id]} />
-            {t(a.label)}
+            <Icon path={ICONS.sidebarToggle} size={18} />
           </button>
-        ))}
+        </div>
+
+        <div className="sidebar-nav">
+          {NAV_GROUPS.map((group, groupIndex) => {
+            const isGroupCollapsed = Boolean(collapsedGroups[group.id]) && !sidebarCollapsed;
+            return (
+              <div key={group.id} className="nav-group">
+                {sidebarCollapsed ? (
+                  groupIndex > 0 && <div className="nav-group-divider" aria-hidden="true" />
+                ) : (
+                  <button
+                    type="button"
+                    className="nav-group-head"
+                    aria-expanded={!isGroupCollapsed}
+                    onClick={() => toggleGroup(group.id)}
+                  >
+                    <span>{t(group.label)}</span>
+                    <span className="nav-group-chevron" aria-hidden="true">
+                      {isGroupCollapsed ? "▸" : "▾"}
+                    </span>
+                  </button>
+                )}
+                {!isGroupCollapsed &&
+                  group.items.map((a) => (
+                    <button
+                      key={a.id}
+                      className={a.id === areaId ? "nav-item active" : "nav-item"}
+                      aria-current={a.id === areaId ? "page" : undefined}
+                      title={sidebarCollapsed ? t(a.label) : undefined}
+                      onClick={() => setAreaId(a.id)}
+                    >
+                      <Icon path={ICONS[a.id]} />
+                      <span className="nav-label">{t(a.label)}</span>
+                    </button>
+                  ))}
+              </div>
+            );
+          })}
+        </div>
+
         <StatusPanel status={status} core={core} />
       </nav>
 
@@ -400,8 +518,8 @@ export default function App() {
                 onModelChange={chooseModel}
                 preset={preset}
                 onPresetChange={updatePreset}
-                onOpenModels={() => setAreaId("models")}
-                onOpenSettings={() => setAreaId("settings")}
+                onOpenModels={() => openModels("llm")}
+                onOpenSettings={() => openKnowledge("data")}
               />
             </div>
             {areaId === "models" && (
@@ -410,21 +528,35 @@ export default function App() {
                 onStatusChange={refreshStatus}
                 providers={providers}
                 onProvidersChange={refreshProviders}
+                initialTab={modelsNav.tab}
+                tabNonce={modelsNav.nonce}
               />
             )}
             {areaId === "agents" && (
-              <AgentsArea status={status} providers={providers} onOpenModels={() => setAreaId("models")} />
+              <AgentsArea status={status} providers={providers} onOpenModels={() => openModels("llm")} />
             )}
             {compareOpened && (
               <div className="area-kept" hidden={areaId !== "compare"}>
                 <CompareArea status={status} providers={providers} lastModel={activeModel} />
               </div>
             )}
-            {areaId === "transcription" && <TranscriptionArea />}
-            {areaId === "speech" && <SpeechArea />}
-            {areaId === "media" && <MediaArea />}
-            {areaId === "companion" && <CompanionArea status={status} providers={providers} />}
-            {areaId === "settings" && <SettingsArea />}
+            {areaId === "audio" && <AudioArea onOpenAudioModels={() => openModels("audio")} />}
+            {areaId === "media" && <MediaArea mode="studio" onOpenModels={() => openModels("media")} />}
+            {areaId === "companion" && (
+              <CompanionArea
+                status={status}
+                providers={providers}
+                onOpenMemory={(characterId) => openKnowledge("data", `companion:${characterId}`)}
+              />
+            )}
+            {areaId === "knowledge" && (
+              <KnowledgeArea
+                initialTab={knowledgeNav.tab}
+                initialMemoryScope={knowledgeNav.scope}
+                tabNonce={knowledgeNav.nonce}
+              />
+            )}
+            {areaId === "settings" && <SettingsArea onOpenKnowledge={() => openKnowledge("data")} />}
           </Suspense>
         </div>
       </main>
@@ -452,9 +584,16 @@ export default function App() {
 function StatusPanel({ status, core }: { status: RuntimeStatus | null; core: CoreInfo | null }) {
   const gpu = status?.memory.gpu ?? null;
   const ramUsed = status ? status.memory.ramTotalBytes - status.memory.ramAvailableBytes : 0;
+  const summaryTitle = [
+    status?.loaded?.modelName ?? t("Nessun modello locale caricato"),
+    gpu ? `VRAM ${gb(gpu.usedBytes)} / ${gb(gpu.totalBytes)} GB` : null,
+    status ? `RAM ${gb(ramUsed)} / ${gb(status.memory.ramTotalBytes)} GB` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
 
   return (
-    <div className="status">
+    <div className="status" title={summaryTitle}>
       <div className="status-model" role="status">
         {status?.loading && !status.loaded
           ? t("Caricamento del modello…")
@@ -467,7 +606,7 @@ function StatusPanel({ status, core }: { status: RuntimeStatus | null; core: Cor
         )}
       </div>
       {status?.loaded && (
-        <div className="dim">
+        <div className="dim status-sub">
           {placementLabel(status.loaded.params)}
           {status.processRamBytes != null && ` · ${t("processo {gb} GB di RAM", { gb: gb(status.processRamBytes) })}`}
         </div>

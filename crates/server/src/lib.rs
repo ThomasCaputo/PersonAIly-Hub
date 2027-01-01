@@ -193,7 +193,8 @@ async fn guard(State(state): State<ApiState>, request: Request, next: Next) -> R
         .get(header::HOST)
         .and_then(|h| h.to_str().ok())
         .is_some_and(|host| {
-            host == format!("127.0.0.1:{port}") || host == format!("localhost:{port}")
+            host == format!("127.0.0.1:{port}")
+                || host.eq_ignore_ascii_case(&format!("localhost:{port}"))
         });
     if !host_ok {
         return ApiError::new(StatusCode::FORBIDDEN, "Indirizzo non ammesso.").into_response();

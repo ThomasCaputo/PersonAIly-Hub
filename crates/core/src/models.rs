@@ -76,15 +76,26 @@ const SPLIT_SUFFIX_LEN: usize = 20;
 /// Un modello diviso in più file: `nome-00001-of-00003.gguf`.
 /// Restituisce la parte (da 1) e il totale.
 pub fn split_part(file_name: &str) -> Option<(u32, u32)> {
-    let stem = file_name.to_lowercase();
-    let stem = stem.strip_suffix(".gguf")?;
-    let (rest, total) = stem.rsplit_once("-of-")?;
-    let (_, part) = rest.rsplit_once('-')?;
-    let digits = |s: &str| s.len() == 5 && s.bytes().all(|b| b.is_ascii_digit());
-    if !digits(part) || !digits(total) {
+    if file_name.len() < SPLIT_SUFFIX_LEN
+        || !file_name.is_char_boundary(file_name.len() - SPLIT_SUFFIX_LEN)
+    {
         return None;
     }
-    let (part, total): (u32, u32) = (part.parse().ok()?, total.parse().ok()?);
+    let suffix = &file_name[file_name.len() - SPLIT_SUFFIX_LEN..];
+    if !suffix.is_ascii()
+        || !suffix.starts_with('-')
+        || !suffix[6..10].eq_ignore_ascii_case("-of-")
+        || !suffix[15..20].eq_ignore_ascii_case(".gguf")
+    {
+        return None;
+    }
+    let part_str = &suffix[1..6];
+    let total_str = &suffix[10..15];
+    let digits = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(part_str) || !digits(total_str) {
+        return None;
+    }
+    let (part, total): (u32, u32) = (part_str.parse().ok()?, total_str.parse().ok()?);
     (part >= 1 && part <= total).then_some((part, total))
 }
 
@@ -99,8 +110,11 @@ pub fn split_files(first: &Path) -> Vec<PathBuf> {
         return vec![first.to_path_buf()];
     };
     let base = &name[..name.len() - SPLIT_SUFFIX_LEN];
+    let suffix = &name[name.len() - SPLIT_SUFFIX_LEN..];
+    let sep = &suffix[6..10];
+    let ext = &suffix[15..20];
     (1..=total)
-        .map(|part| first.with_file_name(format!("{base}-{part:05}-of-{total:05}.gguf")))
+        .map(|part| first.with_file_name(format!("{base}-{part:05}{sep}{total:05}{ext}")))
         .collect()
 }
 

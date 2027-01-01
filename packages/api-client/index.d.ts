@@ -344,7 +344,11 @@ parentId: number | null,
  * Le versioni di questo messaggio nei vari rami (lui compreso), dalla più
  * vecchia. Vuoto se ce n'è una sola. Solo nei messaggi da mostrare.
  */
-siblings: Array<number>, };
+siblings: Array<number>, 
+/**
+ * Voci della galleria create da questo strumento (`create_image`, `edit_image`, ADR 0040).
+ */
+mediaIds?: Array<number>, };
 
 export type AttachmentInfo = { name: string, kind: AttachmentKind, };
 

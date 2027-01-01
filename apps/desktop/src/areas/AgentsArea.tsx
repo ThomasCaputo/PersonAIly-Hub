@@ -18,6 +18,7 @@ import {
   type SessionStatus,
 } from "../api";
 import { Markdown } from "../components/Markdown";
+import { InfoTip } from "../components/InfoTip";
 import { ToolRequestCard } from "../components/ToolsBar";
 import { FallbackChoice } from "../components/FallbackSection";
 import { callsById, ModelPicker, ToolResult, toolLabel } from "./ChatArea";
@@ -137,23 +138,53 @@ export function AgentsArea({ status, providers, onOpenModels }: Props) {
   const running = sessions.filter((s) => isActive(s.status)).length;
 
   return (
-    <div className="agents">
-      <div className="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "sessions"} className={tab === "sessions" ? "tab active" : "tab"} onClick={() => setTab("sessions")}>
-          {t("Sessioni")}
-          {running > 0 && ` (${t("{n} al lavoro", { n: running })})`}
-        </button>
-        <button role="tab" aria-selected={tab === "agents"} className={tab === "agents" ? "tab active" : "tab"} onClick={() => setTab("agents")}>
-          {t("Agenti")}
-        </button>
-        <button role="tab" aria-selected={tab === "schedules"} className={tab === "schedules" ? "tab active" : "tab"} onClick={() => setTab("schedules")}>
-          {t("Pianificazioni")}
-        </button>
-        <button role="tab" aria-selected={tab === "actions"} className={tab === "actions" ? "tab active" : "tab"} onClick={() => setTab("actions")}>
-          {t("Registro azioni")}
-        </button>
+    <div className="workspace">
+      <div className="workspace-bar">
+        <div className="workspace-title">
+          <h1>{t("Agenti")}</h1>
+          <InfoTip
+            text={t(
+              "Un agente è un modello con istruzioni, cartelle di lavoro e permessi. Gli affidi un compito e lavora da solo, passo dopo passo, chiedendoti conferma quando serve.",
+            )}
+          />
+        </div>
+        <div className="workspace-tabs" role="tablist">
+          <button
+            role="tab"
+            aria-selected={tab === "sessions"}
+            className={tab === "sessions" ? "workspace-tab active" : "workspace-tab"}
+            onClick={() => setTab("sessions")}
+          >
+            {t("Sessioni")}
+            {running > 0 && ` (${t("{n} al lavoro", { n: running })})`}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "agents"}
+            className={tab === "agents" ? "workspace-tab active" : "workspace-tab"}
+            onClick={() => setTab("agents")}
+          >
+            {t("Agenti")}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "schedules"}
+            className={tab === "schedules" ? "workspace-tab active" : "workspace-tab"}
+            onClick={() => setTab("schedules")}
+          >
+            {t("Pianificazioni")}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "actions"}
+            className={tab === "actions" ? "workspace-tab active" : "workspace-tab"}
+            onClick={() => setTab("actions")}
+          >
+            {t("Registro azioni")}
+          </button>
+        </div>
       </div>
-      {error && <p className="error pre" role="alert">{tc(error)}</p>}
+      {error && <p className="error pre workspace-error" role="alert">{tc(error)}</p>}
 
       {tab === "sessions" && (
         <div className="agents-split">
@@ -622,90 +653,106 @@ function AgentsTab({
       .catch((e) => setError(String(e)));
   };
 
-  if (editing) {
-    return (
-      <AgentEditor
-        initial={editing}
-        providers={providers}
-        status={status}
-        onOpenModels={onOpenModels}
-        onCancel={() => setEditing(null)}
-        onSaved={() => {
-          setEditing(null);
-          onChanged();
-        }}
-      />
-    );
-  }
-
   return (
-    <div className="page">
-      <div className="section-head">
-        <h1>{t("Agenti")}</h1>
-        <button className="btn primary" onClick={() => setEditing(newAgent())}>
-          {t("Nuovo agente")}
-        </button>
-      </div>
-      <p className="dim note">
-        {t(
-          "Un agente è un modello con istruzioni, cartelle di lavoro e permessi. Gli affidi un compito e lavora da solo, passo dopo passo, chiedendoti conferma quando serve.",
-        )}
-      </p>
-      {agents.length === 0 && <p className="dim">{t("Nessun agente: creane uno per iniziare.")}</p>}
-      {agents.map((a) => (
-        <div key={a.id} className="card">
-          <div className="card-head">
-            <div>
-              <div className="card-title">{a.name}</div>
-              {a.description && <div className="dim">{a.description}</div>}
-            </div>
-            <div className="row">
-              <button className="btn primary" onClick={() => onStart(a.id)}>
-                {t("Affida un compito")}
-              </button>
-              <button className="btn" onClick={() => onSchedule(a.id)}>
-                {t("Pianifica")}
-              </button>
-              <button className="btn" onClick={() => setEditing(a)}>
-                {t("Modifica")}
-              </button>
-              <button className="btn" onClick={() => act(() => api.duplicateAgent(a.id))}>
-                {t("Duplica")}
-              </button>
-              <button
-                className="btn"
-                onClick={async () => {
-                  if (
-                    await confirmAction(
-                      t("Eliminare l'agente «{name}»? Le sue sessioni restano, le sue pianificazioni no.", {
-                        name: a.name,
-                      }),
-                    )
-                  ) {
-                    act(() => api.deleteAgent(a.id));
-                  }
-                }}
-              >
-                {t("Elimina")}
-              </button>
-            </div>
-          </div>
-          <div className="card-body dim">
-            {modelLabel(a, providers, library)} ·{" "}
-            {a.folders.length > 0 ? a.folders.map(baseName).join(", ") : t("nessuna cartella")} ·{" "}
-            {[
-              a.tools.files && t("file"),
-              a.tools.terminal && t("terminale"),
-              a.tools.web && t("web"),
-              a.mcpServers.length > 0 && t("{n} server MCP", { n: a.mcpServers.length }),
-            ]
-              .filter(Boolean)
-              .join(", ") || t("nessuno strumento")}{" "}
-            · {permissionLabel(a.tools.permission)}
-          </div>
+    <div className="workspace-body cols-2-wide">
+      <section className="pane">
+        <div className="pane-head">
+          <h2>{t("Agenti")}</h2>
+          <button className="btn primary compact" onClick={() => setEditing(newAgent())}>
+            {t("Nuovo agente")}
+          </button>
         </div>
-      ))}
-      {error && <p className="error pre" role="alert">{tc(error)}</p>}
+        <div className="pane-body">
+          {agents.length === 0 && <p className="dim">{t("Nessun agente: creane uno per iniziare.")}</p>}
+          {agents.map((a) => (
+            <div key={a.id} className={editing?.id === a.id ? "card loaded" : "card"}>
+              <div className="card-head">
+                <div>
+                  <div className="card-title">{a.name}</div>
+                  {a.description && <div className="dim">{a.description}</div>}
+                </div>
+                <div className="row">
+                  <button className="btn primary compact" onClick={() => onStart(a.id)}>
+                    {t("Affida un compito")}
+                  </button>
+                  <button className="btn compact" onClick={() => onSchedule(a.id)}>
+                    {t("Pianifica")}
+                  </button>
+                  <button className="btn compact" onClick={() => setEditing(a)}>
+                    {t("Modifica")}
+                  </button>
+                  <button className="btn compact" onClick={() => act(() => api.duplicateAgent(a.id))}>
+                    {t("Duplica")}
+                  </button>
+                  <button
+                    className="btn compact"
+                    onClick={async () => {
+                      if (
+                        await confirmAction(
+                          t("Eliminare l'agente «{name}»? Le sue sessioni restano, le sue pianificazioni no.", {
+                            name: a.name,
+                          }),
+                        )
+                      ) {
+                        if (editing?.id === a.id) setEditing(null);
+                        act(() => api.deleteAgent(a.id));
+                      }
+                    }}
+                  >
+                    {t("Elimina")}
+                  </button>
+                </div>
+              </div>
+              <div className="card-body dim">
+                {modelLabel(a, providers, library)} ·{" "}
+                {a.folders.length > 0 ? a.folders.map(baseName).join(", ") : t("nessuna cartella")} ·{" "}
+                {[
+                  a.tools.files && t("file"),
+                  a.tools.terminal && t("terminale"),
+                  a.tools.web && t("web"),
+                  a.mcpServers.length > 0 && t("{n} server MCP", { n: a.mcpServers.length }),
+                ]
+                  .filter(Boolean)
+                  .join(", ") || t("nessuno strumento")}{" "}
+                · {permissionLabel(a.tools.permission)}
+              </div>
+            </div>
+          ))}
+          {error && <p className="error pre" role="alert">{tc(error)}</p>}
+        </div>
+      </section>
+
+      <section className="pane">
+        <div className="pane-head">
+          <h2>
+            {editing
+              ? editing.id === 0
+                ? t("Nuovo agente")
+                : t("Modifica «{name}»", { name: editing.name })
+              : t("Configurazione agente")}
+          </h2>
+        </div>
+        <div className="pane-body">
+          {editing ? (
+            <AgentEditor
+              key={editing.id}
+              initial={editing}
+              providers={providers}
+              status={status}
+              onOpenModels={onOpenModels}
+              onCancel={() => setEditing(null)}
+              onSaved={() => {
+                setEditing(null);
+                onChanged();
+              }}
+            />
+          ) : (
+            <div className="empty">
+              <p className="dim">{t("Seleziona «Modifica» su un agente oppure creane uno nuovo.")}</p>
+            </div>
+          )}
+        </div>
+      </section>
     </div>
   );
 }
@@ -781,22 +828,22 @@ function AgentEditor({
   const needsFolder = (agent.tools.files || agent.tools.terminal) && agent.folders.length === 0;
 
   return (
-    <div className="page agent-editor">
-      <h1>{initial.id === 0 ? t("Nuovo agente") : t("Modifica «{name}»", { name: initial.name })}</h1>
-
-      <div className="field">
-        <label htmlFor="agent-name">{t("Nome")}</label>
-        <input id="agent-name" type="text" value={agent.name} onChange={(e) => set({ name: e.target.value })} />
-      </div>
-      <div className="field">
-        <label htmlFor="agent-description">{t("Descrizione")}</label>
-        <input
-          id="agent-description"
-          type="text"
-          value={agent.description}
-          placeholder={t("A cosa serve, in una riga")}
-          onChange={(e) => set({ description: e.target.value })}
-        />
+    <div className="agent-editor">
+      <div className="form-grid-2">
+        <div className="field">
+          <label htmlFor="agent-name">{t("Nome")}</label>
+          <input id="agent-name" type="text" value={agent.name} onChange={(e) => set({ name: e.target.value })} />
+        </div>
+        <div className="field">
+          <label htmlFor="agent-description">{t("Descrizione")}</label>
+          <input
+            id="agent-description"
+            type="text"
+            value={agent.description}
+            placeholder={t("A cosa serve, in una riga")}
+            onChange={(e) => set({ description: e.target.value })}
+          />
+        </div>
       </div>
 
       <ModelPicker
@@ -872,7 +919,7 @@ function AgentEditor({
             <input type="checkbox" checked={agent.tools.files} onChange={(e) => setTools({ files: e.target.checked })} />
             {t("File")}
           </label>
-          <label title={t("Comandi PowerShell nella cartella di lavoro")}>
+          <label title={t("Comandi nel terminale nella cartella di lavoro")}>
             <input
               type="checkbox"
               checked={agent.tools.terminal}

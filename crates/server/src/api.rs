@@ -36,6 +36,7 @@ pub(crate) fn routes() -> Router<ApiState> {
         .route("/api/status", get(status))
         .route("/api/models", get(models))
         .route("/api/voices", get(voices))
+        .route("/api/media/models", get(media_models))
         .route("/api/local/load", post(load_model))
         .route("/api/local/unload", post(unload_model))
         .route("/api/local/primary", post(set_primary_model))
@@ -129,6 +130,15 @@ async fn status(State(state): State<ApiState>) -> Json<RuntimeStatus> {
 async fn voices(State(state): State<ApiState>) -> ApiResult<Json<Vec<app_core::SpeechVoice>>> {
     Ok(Json(
         blocking(&state.core, |core| Ok(core.speech_voices())).await?,
+    ))
+}
+
+/// I modelli locali di immagini pronti per `POST /v1/images/*` (ADR 0040).
+async fn media_models(
+    State(state): State<ApiState>,
+) -> ApiResult<Json<Vec<app_core::media::ApiMediaModel>>> {
+    Ok(Json(
+        blocking(&state.core, |core| Ok(core.api_media_models())).await?,
     ))
 }
 
@@ -483,6 +493,13 @@ pub(crate) struct ModelSwitchEvent {
     pub reason: String,
 }
 
+/// Dati dell'evento `media`: uno strumento ha creato o modificato un elemento
+/// nella galleria multimediale.
+#[derive(Serialize, ts_rs::TS)]
+pub(crate) struct MediaEvent {
+    pub id: i64,
+}
+
 /// Dati dell'evento `error`, che chiude il flusso. (L'evento `done` porta un
 /// `SendOutcome`; `saved` nessun dato.)
 #[derive(Serialize, ts_rs::TS)]
@@ -512,6 +529,7 @@ fn chat_event(event: ChatEvent) -> axum::response::sse::Event {
         ChatEvent::ModelSwitch { from, to, reason } => {
             sse_json(Some("modelSwitch"), &ModelSwitchEvent { from, to, reason })
         }
+        ChatEvent::Media { id } => sse_json(Some("media"), &MediaEvent { id }),
     }
 }
 

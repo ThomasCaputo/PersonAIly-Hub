@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import {
   api,
   cloudPresetKey,
+  samePath,
   usd,
   modelFileName,
   type GenerationStats,
@@ -12,6 +13,7 @@ import {
   type StreamEvent,
 } from "../api";
 import { Markdown } from "../components/Markdown";
+import { InfoTip } from "../components/InfoTip";
 import { num, t, tc } from "../i18n";
 import { ModelPicker } from "./ChatArea";
 
@@ -124,24 +126,33 @@ export function CompareArea({ status, providers, lastModel }: Props) {
     bottomRef.current?.scrollIntoView({ block: "end" });
   }, [sides]);
 
+  useEffect(
+    () => () => {
+      if (timer.current !== null) window.clearTimeout(timer.current);
+    },
+    [],
+  );
+
   const ready = (side: Side) => {
     if (side.model.kind === "local") {
       const path = side.model.path;
-      return path ? (status?.models ?? []).some((m) => m.modelPath === path) : loadedName !== null;
+      return path ? (status?.models ?? []).some((m) => samePath(m.modelPath, path)) : loadedName !== null;
     }
     const model = side.model;
     return providers.some((p) => p.id === model.providerId && p.hasKey);
   };
   const generating = sides.some((s) => s.streaming !== null);
   // Due colonne sullo stesso modello locale si danno il turno; su modelli diversi no.
-  const localKey = (model: ModelRef) =>
-    model.kind === "local" ? (model.path ?? status?.loaded?.modelPath ?? "").toLowerCase() : null;
-  const bothLocal = localKey(sides[0].model) !== null && localKey(sides[0].model) === localKey(sides[1].model);
+  const localPathOf = (model: ModelRef) =>
+    model.kind === "local" ? (model.path ?? status?.loaded?.modelPath ?? null) : null;
+  const bothLocal =
+    localPathOf(sides[0].model) !== null && samePath(localPathOf(sides[0].model), localPathOf(sides[1].model));
   const canSend = !generating && sides.every(ready) && draft.trim() !== "";
 
   const nameOf = (model: ModelRef) => {
     if (model.kind === "local") {
-      if (model.path) return status?.models.find((m) => m.modelPath === model.path)?.modelName ?? modelFileName(model.path);
+      if (model.path)
+        return status?.models.find((m) => samePath(m.modelPath, model.path))?.modelName ?? modelFileName(model.path);
       return loadedName ?? t("Modello locale");
     }
     const provider = providers.find((p) => p.id === model.providerId);
@@ -152,7 +163,10 @@ export function CompareArea({ status, providers, lastModel }: Props) {
   const run = async (index: 0 | 1, text: string, side: Side) => {
     let conversationId = side.conversationId;
     try {
-      const key = side.model.kind === "cloud" ? cloudPresetKey(side.model.providerId, side.model.model) : status?.loaded?.modelPath;
+      const key =
+        side.model.kind === "cloud"
+          ? cloudPresetKey(side.model.providerId, side.model.model)
+          : (side.model.path ?? status?.loaded?.modelPath);
       if (!key) throw new Error(t("Nessun modello locale caricato"));
       const preset = await api.getPreset(key);
       const first = conversationId === null;
@@ -239,20 +253,26 @@ export function CompareArea({ status, providers, lastModel }: Props) {
 
   return (
     <div className="compare">
-      <div className="compare-head">
-        <h1>{t("Confronto tra modelli")}</h1>
-        {unsaved.length === 2 && (
-          <button className="btn" disabled={generating} onClick={() => unsaved.forEach(save)}>
-            {t("Salva entrambe")}
+      <div className="workspace-bar">
+        <div className="workspace-title">
+          <h1>{t("Confronto tra modelli")}</h1>
+          <InfoTip
+            text={t(
+              "Le due conversazioni restano solo qui: salva quelle che vuoi tenere nella chat. Le altre si cancellano con «Nuovo confronto» o chiudendo l'app.",
+            )}
+          />
+        </div>
+        <div className="workspace-actions">
+          {unsaved.length === 2 && (
+            <button className="btn compact" disabled={generating} onClick={() => unsaved.forEach(save)}>
+              {t("Salva entrambe")}
+            </button>
+          )}
+          <button className="btn compact" disabled={generating} onClick={restart}>
+            {t("Nuovo confronto")}
           </button>
-        )}
-        <button className="btn" disabled={generating} onClick={restart}>
-          {t("Nuovo confronto")}
-        </button>
+        </div>
       </div>
-      <p className="dim note">
-        {t("Le due conversazioni restano solo qui: salva quelle che vuoi tenere nella chat. Le altre si cancellano con «Nuovo confronto» o chiudendo l'app.")}
-      </p>
       {bothLocal && (
         <p className="notice">
           {t("Di modelli locali ne è caricato uno alla volta: le due colonne useranno lo stesso modello.")}

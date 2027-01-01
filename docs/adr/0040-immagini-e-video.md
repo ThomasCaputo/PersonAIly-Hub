@@ -1,6 +1,6 @@
 # 0040 — Immagini e video: creare e modificare con stable-diffusion.cpp o con i servizi cloud
 
-**Stato:** accettata (03-12-2026), da realizzare in 6 fasi; fasi 1 e 2 fatte il 03-12-2026. Scelte dell'utente: una pagina
+**Stato:** accettata (03-12-2026) e realizzata in 6 fasi (fasi 1 e 2 il 03-12-2026; fasi 3, 4, 5 e 6 il 13-12-2026). Scelte dell'utente: una pagina
 **"Immagini e video"**, creare e modificare sia immagini sia video, motore locale
 **stable-diffusion.cpp**, anche i **servizi cloud** se l'utente vuole e può usarli, e
 **nessun limite legato a un PC in particolare**: l'app si adatta all'hardware che trova.
@@ -278,3 +278,133 @@ usano i modelli più grandi a piena qualità, video più lunghi e risoluzioni pi
   768×512 in 21 s, zona in 12 s, allarga a 1024×640 in 19 s, ×2 in 22 s.
 - **Resta per dopo**: le code parallele su più GPU (fase 1) e la prova dal vivo dei modelli
   di modifica, che vanno scaricati.
+
+## Fase 3, come è stata fatta (13-12-2026)
+
+- **Provider già configurati, senza configurazione doppia.** Il nucleo riconosce i provider
+  OpenAI (`api.openai.com`) e Google AI Studio (`generativelanguage.googleapis.com`) già
+  salvati dall'utente e usa le loro chiavi nel portachiavi. In Modelli → Provider cloud è stato
+  aggiunto anche il modello pronto per Google AI Studio (Gemini).
+- **Scoperta dei modelli cloud.** L'elenco dei modelli di immagini si aggiorna dal servizio
+  (`GET /v1/models` per OpenAI, `GET /v1beta/models` con `x-goog-api-key` per Google), sia
+  con il pulsante "Aggiorna modelli" in Immagini e video sia in automatico quando si aggiornano
+  i modelli del provider; finché non si aggiorna, l'app propone un elenco iniziale aggiornato.
+- **OpenAI Images API (`providers/images.rs`).** Creazione su `POST /v1/images/generations`
+  (`output_format: "png"`, `size`, `quality`, senza `response_format` per i modelli
+  `gpt-image-*`) e modifica su `POST /v1/images/edits` multipart (a parole, su una zona con
+  maschera RGBA trasparente, e allarga con tela estesa e fusione `picture::blend` sul bordo).
+- **Google Gemini API (`providers/images.rs`).** Creazione e modifica a parole tramite
+  `POST /v1beta/models/{model}:generateContent` con `responseModalities: ["TEXT", "IMAGE"]`,
+  `imageConfig` (`aspectRatio`, `imageSize`) e `inlineData` per l'immagine sorgente. Le
+  risposte JPEG vengono normalizzate in PNG così metadati, miniature e galleria restano uguali.
+  I blocchi dei filtri (`content_policy_violation`, `promptFeedback.blockReason`, `finishReason`)
+  mostrano il messaggio del servizio.
+- **Locale di base, parallelo alla GPU, avvisi chiari.** Crea e Modifica si aprono sempre su
+  "Questo PC" (GE-3); passando a "Servizio cloud" mostrano chiaramente quando descrizione e
+  immagini lasciano il PC, rispettano il limite di spesa mensile, e i lavori cloud non bloccano
+  la coda locale della GPU. La galleria mostra l'origine del servizio e "Rifai" ripristina
+  provider, modello e opzioni cloud.
+- **Resta per dopo:** prova dal vivo con chiavi API vere di OpenAI e Google AI Studio.
+
+## Fase 4, come è stata fatta (13-12-2026)
+
+- **Catalogo Wan 2.2 in locale (`diffusion.rs`).** Aggiunti **Wan 2.2 TI2V 5B** (`Q4_K_M`,
+  `Q8_0`, ricetta `wan22-ti2v-5b`, testo + primo e ultimo fotogramma, con il suo VAE
+  `wan2.2_vae.safetensors`) e **Wan 2.2 T2V A14B** (`Q4_K_M`, `Q8_0`, ricetta `wan22-t2v`
+  a doppio modello alto/basso rumore, con `wan_2.1_vae.safetensors`), tutti Apache 2.0 e con
+  l'encoder `umt5-xxl` in comune. Dimensioni e SHA-256 controllati dai puntatori Git LFS di
+  Hugging Face il 13-12-2026. La memoria stimata cresce con risoluzione e fotogrammi latenti
+  (`frames / 4`) e la pagina propone il modello che entra nella VRAM rilevata senza
+  nascondere gli altri.
+- **Generazione locale via `sd-server /sdcpp/v1/vid_gen`.** Il server nativo gestisce anche
+  i video con avanzamento, anteprima e interruzione; chiede l'uscita nativa `output_format:
+  "avi"` (AVI MJPEG, senza ffmpeg), così il nucleo legge tutti i fotogrammi in Rust
+  (`video.rs`), genera la miniatura dal primo fotogramma e li codifica in MP4 H.264.
+- **Codifica MP4 H.264 senza ffmpeg (`video.rs`).** Su Windows carica dinamicamente Media
+  Foundation (`mfplat.dll`, `mfreadwrite.dll` da System32 con `libloading`, stesso schema
+  dell'MP3) usando `IMFSinkWriter` con `MFTranscodeContainerType_MPEG4` + `MFVideoFormat_H264`
+  (ingresso NV12). Su Linux carica dinamicamente `libopenh264` (`WelsCreateSVCEncoder`) e
+  impacchetta i NAL H.264 in un contenitore MP4 ISO-BMFF scritto in Rust. Se il codificatore
+  di sistema manca (edizioni Windows "N" senza Media Feature Pack o Linux senza `libopenh264`),
+  salva i fotogrammi come sequenza di PNG (`frame-0001.png`…) con un avviso chiaro.
+- **Video cloud (`providers/videos.rs`).** Usa i provider già configurati: **OpenAI Videos
+  API** (`POST /v1/videos`, JSON o multipart con `input_reference`, polling su
+  `GET /v1/videos/{id}` con percentuale, download MP4 su `/content`) e **Google Gemini Veo**
+  (`POST /v1beta/models/{model}:predictLongRunning` con supporto a `image` e `lastFrame`,
+  polling sull'operazione, controllo del dominio di download e gestione di `raiMediaFilteredReasons`).
+  La scoperta dei modelli aggiorna insieme immagini e video.
+- **Scheda Video e galleria (`MediaVideo.tsx`, `MediaArea.tsx`).** La scheda **Video** si
+  apre sempre su "Questo PC" (GE-3); nel cloud chiede conferma a ogni lavoro con durata e
+  risoluzione senza inventare prezzi. La galleria riproduce gli MP4 in linea con `<video>`,
+  mostra il distintivo "Video", ripristina tutte le impostazioni con "Rifai" e permette di
+  mandare qualunque immagine della galleria come primo fotogramma con "Usa per video".
+- **Resta per dopo:** prova dal vivo con Wan 2.2 scaricato sulla GPU, prova su Windows con
+  Media Foundation e prova con chiavi API vere di OpenAI Sora e Google Veo.
+
+## Fase 5, come è stata fatta (13-12-2026)
+
+- **Lettura e metadati dei video senza ffmpeg (`video.rs`).** Su Windows usa Media Foundation
+  (`IMFSourceReader` via `MFCreateSourceReaderFromURL`, caricata dinamicamente con `libloading`
+  da System32, uscita NV12 → RGBA) per leggere MP4, MOV e gli altri formati con codec installati.
+  Su Linux aggiunge un demuxer ISO-BMFF in Rust (`moov`/`trak`/`stsd`/`avcC`/`stsz`/`stsc`/`stco`)
+  abbinato al decoder di `libopenh264` (`WelsCreateDecoder` / `ISVCDecoder::DecodeFrameNoDelay` /
+  `FlushFrame`) e adegua il codificatore all'ABI 2.6 (`libopenh264.so.8`, `SLayerBSInfo` da 56 byte)
+  mantenendo la compatibilità con OpenH264 2.5 (`so.7`). Supporta inoltre AVI MJPEG e le cartelle
+  di sequenza PNG salvate come riserva.
+- **Catalogo Wan 2.1 VACE (`diffusion.rs`).** Aggiunti **Wan 2.1 VACE 1.3B** (`Q4_K_M`, `Q8_0`,
+  leggero per GPU da 8–12 GB) e **Wan 2.1 VACE 14B** (`Q4_K_M`, `Q8_0`, per 24 GB o più di VRAM),
+  ricetta `wan21-vace`, licenza Apache 2.0, condividendo `umt5-xxl` e `wan_2.1_vae.safetensors`
+  già in catalogo (dimensioni e SHA-256 verificati dai puntatori Git LFS di Hugging Face il
+  13-12-2026). `video_body` supporta `control_frames` e `vace_strength`.
+- **Tre modi di Video → Modifica (`ops/media.rs`, `providers/videos.rs`):**
+  - **Ingrandisci** (`UpscaleVideo`, solo locale): ingrandisce ogni fotogramma ×2 o ×4 con
+    Real-ESRGAN (`sd-cli -M upscale`), controlla prima la RAM libera, aggiorna fotogramma per
+    fotogramma con anteprima e ricodifica l'MP4 al frame rate originale.
+  - **Cambia stile o contenuto** (`EditVideo`): in locale con Wan 2.1 VACE; calcola la lunghezza
+    massima del pezzo dalla VRAM disponibile (`max_frames_for_memory`) e spezza automaticamente i
+    video più lunghi in pezzi sovrapposti (`plan_video_chunks`) uniti con fusione lineare dolce
+    (`stitch_chunks`), senza tetto fisso. Nel cloud usa il remix nativo OpenAI
+    (`POST /v1/videos/{id}/remix`) per i video Sora creati in galleria, oppure il fotogramma
+    iniziale (e finale per Google Veo) come riferimento.
+  - **Continua** (`ExtendVideo`): estrae l'ultimo fotogramma del video e genera la continuazione
+    in locale (Wan 2.2 TI2V 5B o Wan 2.1 VACE, concatenando più segmenti per durate lunghe) o nel
+    cloud (OpenAI Sora / Google Veo), unendo il seguito al video originale con transizione dolce.
+- **Interfaccia e galleria (`MediaVideoEdit.tsx`, `MediaArea.tsx`).** La scheda **Video** ha ora
+  il selettore **Crea / Modifica** come Immagini, parte sempre su "Questo PC" (GE-3), mostra
+  anteprima `<video>` e metadati del file scelto, segnala il lavoro a pezzi sovrapposti e chiede
+  conferma prima di ogni modifica nel cloud. Nella galleria i video hanno il pulsante **Modifica**
+  e **Rifai** ripristina tutte le impostazioni di modifica video.
+- **Resta per dopo:** prova dal vivo con Wan 2.1 VACE e Real-ESRGAN su video reali, prova su
+  Windows con `IMFSourceReader` e prova con chiavi API vere di OpenAI Sora e Google Veo.
+
+## Fase 6, come è stata fatta (13-12-2026)
+
+- **Strumenti `create_image` e `edit_image` (`tools/mod.rs`, `ops/media.rs`, `ops/rounds.rs`).**
+  Offerti automaticamente in chat, negli agenti e nel companion non appena almeno un modello
+  di immagini è pronto (in locale con `stable-diffusion.cpp` e un modello scaricato, oppure
+  con un servizio cloud scelto esplicitamente dall'utente nelle Impostazioni di Immagini e
+  video, mai di base per GE-3). `edit_image` accetta voci della galleria (`media:<id>`),
+  `latest`/`ultima`, immagini allegate alla conversazione oppure file dentro le cartelle
+  concesse (mai fuori). In locale usa un modello di modifica (`EditMode::Instruct`) o, in
+  mancanza, un modello di creazione con immagine di partenza (`init_image` + forza).
+- **Permessi e conferme (`ops/rounds.rs`).** Rischio `Risk::Edit` come `write_file` e
+  `create_audio`: in locale segue il livello della conversazione; quando il modello scelto
+  nelle Impostazioni è cloud (`tool_provider_id`), attiva `always_ask` così chiede **sempre**
+  conferma a ogni chiamata (anche con "Consenti tutto" o "Consenti sempre"), avvisando
+  chiaramente quale provider riceve descrizione e immagini.
+- **Immagini in linea in chat, agenti e companion (`store.rs`, `ChatArea.tsx`, `Companion.tsx`).**
+  Ogni risultato va in galleria e salva i propri `mediaIds` in `ToolData`/`Message`: in chat e
+  negli agenti le immagini compaiono subito sotto la riga dello strumento con "Mostra nella
+  cartella", e il companion le mostra come miniature cliccabili nel fumetto tramite l'evento
+  `ChatEvent::Media`.
+- **API locale compatibile OpenAI (`crates/server/src/openai.rs`, `crates/server/src/api.rs`).**
+  Aggiunti `POST /v1/images/generations` (JSON: `prompt`, `model`, `n`, `size`,
+  `response_format: "b64_json"`, `seed`, `negative_prompt`), `POST /v1/images/edits`
+  (`multipart/form-data` come OpenAI con `image`, `mask` trasparente convertita con
+  `picture::mask_from_openai_png`, `prompt`, `model`, `n`, `size`, `response_format`, oltre a
+  JSON base64) e `GET /api/media/models` per elencare i modelli locali pronti. Dall'API si
+  usano **solo modelli locali** (i modelli cloud rispondono `403`, gli sconosciuti `404`),
+  passano dalla coda condivisa, interrompono il lavoro se il client chiude e non finiscono in
+  galleria.
+- **Resta per dopo:** prova dal vivo degli strumenti in chat/companion e delle chiamate
+  `/v1/images/*` con `sd-server` e un modello locale scaricato.

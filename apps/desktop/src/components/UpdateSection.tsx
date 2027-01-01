@@ -51,7 +51,13 @@ export function UpdateOffer({ update }: { update: UpdateInfo }) {
         </button>
       ) : (
         <>
-          <p className="dim note">{t("Questa è la versione portatile: scarica la nuova e sostituisci il file.")}</p>
+          <p className="dim note">
+            {update.packageKind === "system"
+              ? t(
+                  "Questa installazione usa un pacchetto di sistema (.deb o .rpm): scarica la nuova versione dalla pagina delle release.",
+                )
+              : t("Questa è la versione portatile: scarica la nuova e sostituisci il file.")}
+          </p>
           <button className="btn" onClick={() => api.openExternal(RELEASES_URL)}>
             {t("Apri la pagina delle release")}
           </button>

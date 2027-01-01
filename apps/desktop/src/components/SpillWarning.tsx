@@ -24,7 +24,7 @@ export function SpillWarning({ status }: { status: RuntimeStatus | null }) {
           <li>{t("Chiudi i programmi che occupano la VRAM (giochi, browser con molte schede, altri modelli).")}</li>
           <li>
             {tn(
-              "Per impedirlo del tutto: Pannello di controllo NVIDIA → Gestisci le impostazioni 3D → voce {policy} → {value}. Da quel momento un modello troppo grande darà errore invece di rallentare.",
+              "Su Windows, per impedirlo del tutto: Pannello di controllo NVIDIA → Gestisci le impostazioni 3D → voce {policy} → {value}. Da quel momento un modello troppo grande darà errore invece di rallentare.",
               {
                 policy: <em>CUDA - Sysmem Fallback Policy</em>,
                 value: <em>Prefer No Sysmem Fallback</em>,

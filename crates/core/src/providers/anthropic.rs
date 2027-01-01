@@ -212,6 +212,13 @@ fn request_body(
     body
 }
 
+fn api_key_header(api_key: &str) -> Result<reqwest::header::HeaderValue> {
+    let mut val = reqwest::header::HeaderValue::from_str(api_key)
+        .map_err(|_| Error::msg("Chiave API con caratteri non validi."))?;
+    val.set_sensitive(true);
+    Ok(val)
+}
+
 async fn send(
     http: &reqwest::Client,
     provider: &Provider,
@@ -220,7 +227,7 @@ async fn send(
 ) -> Result<reqwest::Response> {
     let mut request = http
         .post(format!("{}/v1/messages", provider.base()))
-        .header("x-api-key", api_key)
+        .header("x-api-key", api_key_header(api_key)?)
         .header("anthropic-version", API_VERSION)
         .json(body);
     if body.get("fallbacks").is_some() {
@@ -254,12 +261,28 @@ pub async fn stream(
             extras,
         )
     };
-    let mut response = send(http, provider, api_key, &body(true)).await?;
+    let mut response = tokio::select! {
+        res = send(http, provider, api_key, &body(true)) => res?,
+        _ = cancel.notified() => {
+            return Ok(ChatOutcome {
+                cancelled: true,
+                ..Default::default()
+            });
+        }
+    };
 
     // 400 = richiesta non valida: di solito un modello più vecchio che non
     // conosce le comodità richieste. Si riprova con la richiesta essenziale.
     if response.status().as_u16() == 400 {
-        response = send(http, provider, api_key, &body(false)).await?;
+        response = tokio::select! {
+            res = send(http, provider, api_key, &body(false)) => res?,
+            _ = cancel.notified() => {
+                return Ok(ChatOutcome {
+                    cancelled: true,
+                    ..Default::default()
+                });
+            }
+        };
     }
     if !response.status().is_success() {
         return Err(chat::http_error(response).await);
@@ -307,13 +330,21 @@ struct Block {
 #[derive(Debug, Default)]
 struct Blocks(Vec<Block>);
 
+const MAX_CONTENT_BLOCKS: usize = 1024;
+
 impl Blocks {
-    fn at(&mut self, event: &Value) -> &mut Block {
-        let index = event.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+    fn at(&mut self, event: &Value) -> Result<&mut Block> {
+        let raw = event.get("index").and_then(Value::as_u64).unwrap_or(0);
+        let Ok(index) = usize::try_from(raw) else {
+            return Err(Error::msg("risposta del servizio non valida (indice fuori limite)"));
+        };
+        if index >= MAX_CONTENT_BLOCKS {
+            return Err(Error::msg("risposta del servizio con troppi blocchi"));
+        }
         if self.0.len() <= index {
             self.0.resize_with(index + 1, Block::default);
         }
-        &mut self.0[index]
+        Ok(&mut self.0[index])
     }
 
     /// Ricompone la risposta nel formato del servizio ed estrae le chiamate
@@ -383,11 +414,11 @@ fn apply_event(
             }
         }
         Some("content_block_start") => {
-            blocks.at(event).start = event["content_block"].clone();
+            blocks.at(event)?.start = event["content_block"].clone();
         }
         Some("content_block_delta") => {
             let delta = &event["delta"];
-            let block = blocks.at(event);
+            let block = blocks.at(event)?;
             let piece = |key: &str| delta.get(key).and_then(Value::as_str).unwrap_or("");
             match delta.get("type").and_then(Value::as_str) {
                 Some("text_delta") => {
@@ -449,18 +480,15 @@ pub async fn fetch_models(
 
     // Il limite di pagine evita un ciclo infinito se il servizio risponde in modo anomalo.
     for _ in 0..20 {
-        // Gli identificatori dei modelli contengono solo lettere, cifre, punti e
-        // trattini: si possono mettere nell'indirizzo così come sono.
-        let mut url = format!("{}/v1/models?limit=100", provider.base());
+        let mut req = http
+            .get(format!("{}/v1/models", provider.base()))
+            .query(&[("limit", "100")])
+            .header("x-api-key", api_key_header(api_key)?)
+            .header("anthropic-version", API_VERSION);
         if let Some(after) = &after {
-            url.push_str(&format!("&after_id={after}"));
+            req = req.query(&[("after_id", after.as_str())]);
         }
-        let response = http
-            .get(url)
-            .header("x-api-key", api_key)
-            .header("anthropic-version", API_VERSION)
-            .send()
-            .await?;
+        let response = req.send().await?;
         if !response.status().is_success() {
             return Err(chat::http_error(response).await);
         }

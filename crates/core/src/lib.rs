@@ -39,6 +39,7 @@ pub mod snapshots;
 pub mod store;
 pub mod tools;
 pub mod transcription;
+pub mod video;
 pub mod voice;
 pub mod vrm;
 pub mod whisper;
@@ -53,6 +54,7 @@ pub use ops::companion_initiative::{
 };
 pub use ops::companion_screen::PAUSE_FOREVER;
 pub use ops::engine::model_file_name;
+pub use ops::media::{ApiMediaModelKind, MAX_IMAGES_PER_JOB, parse_api_size};
 pub use ops::plugins::PluginCommandInfo;
 pub use ops::speech_files::{SpeechFileRequest, SpeechVoice};
 
@@ -716,7 +718,7 @@ pub struct EngineUpdate {
 impl Core {
     /// Apre il nucleo usando `data_dir` per archivio, preset, binari e registri.
     pub fn new(data_dir: &Path) -> Result<Self> {
-        std::fs::create_dir_all(data_dir)?;
+        instance::ensure_private_dir(data_dir)?;
         let http = reqwest::Client::builder().no_proxy().build()?;
         // Un ripristino scelto dall'utente si applica qui, ad archivio chiuso.
         if let Err(e) = backup::apply_pending(data_dir) {
@@ -800,7 +802,45 @@ fn cloud_client() -> reqwest::Result<reqwest::Client> {
     reqwest::Client::builder()
         .connect_timeout(std::time::Duration::from_secs(20))
         .read_timeout(std::time::Duration::from_secs(600))
+        .redirect(safe_redirect_policy())
         .build()
+}
+
+/// Rinvii HTTP sicuri: impedisce il declassamento da `https://` a `http://`
+/// e i rinvii da un server remoto verso indirizzi locali o privati (SSRF).
+pub(crate) fn safe_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() >= 10 {
+            return attempt.error("troppi rinvii HTTP");
+        }
+        let next = attempt.url();
+        if let Some(prev) = attempt.previous().last() {
+            if prev.scheme() == "https" && next.scheme() != "https" {
+                return attempt.error("rinvio non sicuro da https:// a http:// rifiutato");
+            }
+            let prev_local = is_local_host(prev);
+            if !prev_local && (is_local_host(next) || is_non_public_ip_url(next)) {
+                return attempt.error("rinvio verso un indirizzo locale o privato rifiutato");
+            }
+        }
+        attempt.follow()
+    })
+}
+
+pub(crate) fn is_local_host(url: &reqwest::Url) -> bool {
+    matches!(
+        url.host_str(),
+        Some("localhost" | "127.0.0.1" | "[::1]" | "::1")
+    )
+}
+
+pub(crate) fn is_non_public_ip_url(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return true;
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| !tools::web::is_public_ip(&ip))
 }
 
 /// Unisce le parti di un prompt di sistema, saltando quelle vuote.

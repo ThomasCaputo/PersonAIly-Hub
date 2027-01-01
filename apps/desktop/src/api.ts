@@ -208,6 +208,8 @@ export type Message = {
   parentId: number | null;
   /** Le versioni di questo messaggio nei vari rami (lui compreso), dalla più vecchia; vuoto se è una sola. */
   siblings: number[];
+  /** Voci della galleria create da questo strumento (create_image / edit_image, ADR 0040). */
+  mediaIds?: number[];
 };
 
 export type ToolCall = { id: string; name: string; arguments: unknown };
@@ -538,6 +540,8 @@ export type GenerationStats = {
   promptTokens: number | null;
   completionTokens: number | null;
   tokensPerSecond: number | null;
+  cacheReadTokens?: number | null;
+  cacheWriteTokens?: number | null;
 };
 
 export type SendOutcome = {
@@ -580,6 +584,13 @@ export type ProviderInfo = Provider & {
 /** Senza `path`, il modello locale principale; con `path`, quel file (ADR 0029). */
 export type ModelRef = { kind: "local"; path?: string } | { kind: "cloud"; providerId: string; model: string };
 
+/** Confronta due percorsi: insensibile alle maiuscole su Windows, esatto su Linux/POSIX. */
+export function samePath(a: string | null | undefined, b: string | null | undefined): boolean {
+  if (!a || !b) return false;
+  const win = /^[a-zA-Z]:[\\/]|^\\\\/.test(a) || /^[a-zA-Z]:[\\/]|^\\\\/.test(b);
+  return win ? a.replace(/\//g, "\\").toLowerCase() === b.replace(/\//g, "\\").toLowerCase() : a === b;
+}
+
 /** Il nome di un file di modello, senza cartella né `.gguf`. */
 export const modelFileName = (path: string) => (path.split(/[\\/]/).pop() ?? path).replace(/\.gguf$/i, "");
 
@@ -595,7 +606,9 @@ export type StreamEvent =
   | { type: "saved" }
   | ({ type: "toolRequest" } & ToolRequest)
   /** Il modello cloud ha dato errore: risponde un modello della coda di riserva. */
-  | { type: "modelSwitch"; from: string; to: string; reason: string };
+  | { type: "modelSwitch"; from: string; to: string; reason: string }
+  /** Uno strumento ha creato o modificato un'immagine in galleria (ADR 0040). */
+  | { type: "media"; id: number };
 
 export type CoreInfo = { version: string; schemaVersion: number };
 
@@ -747,13 +760,21 @@ export type MediaSettings = {
   pngMetadata: boolean;
   /** Tempi misurati sul PC, li scrive il nucleo. */
   timings: Record<string, number>;
-  /** Il modello per modificare a parole, per rifare una zona, per ingrandire. */
+  /** Il modello per modificare a parole, per rifare una zona, per ingrandire, per creare video. */
   editModel: string | null;
   inpaintModel: string | null;
   upscaleModel: string | null;
+  videoModel?: string | null;
+  videoEditModel?: string | null;
   /** Li scrive solo il nucleo (si aggiungono con `addMediaModel`/`addMediaLora`). */
   userModels: UserModel[];
   loras: UserLora[];
+  cloudProviderId?: string | null;
+  cloudModel?: string | null;
+  cloudVideoProviderId?: string | null;
+  cloudVideoModel?: string | null;
+  toolProviderId?: string | null;
+  toolCloudModel?: string | null;
 };
 
 export type UserModelKind = "sd1" | "sdxl" | "variant";
@@ -767,8 +788,36 @@ export type UserModel = {
 };
 export type UserLora = { id: string; name: string; file: string; size: number };
 
-export type ModelUse = "createImage" | "editImage" | "inpaint" | "upscale";
-export type EditMode = "create" | "instruct" | "inpaint" | "outpaint" | "upscale";
+export type ModelUse = "createImage" | "editImage" | "inpaint" | "upscale" | "createVideo" | "editVideo";
+export type EditMode =
+  | "create"
+  | "instruct"
+  | "inpaint"
+  | "outpaint"
+  | "upscale"
+  | "createVideo"
+  | "upscaleVideo"
+  | "editVideo"
+  | "extendVideo";
+
+export type VideoSourceInfo = {
+  width: number;
+  height: number;
+  fps: number;
+  frameCount: number;
+  durationSecs: number;
+};
+
+export type VideoDefaults = {
+  width: number;
+  height: number;
+  fps: number;
+  defaultFrames: number;
+  maxFrames: number;
+  frameStep: number;
+  initImage: boolean;
+  endImage: boolean;
+};
 export type Expand = { left: number; top: number; right: number; bottom: number };
 export type MediaLoraChoice = { id: string; weight: number };
 
@@ -786,7 +835,7 @@ export type MediaModelInfo = {
   name: string;
   quant: string;
   displayName: string;
-  files: { file: string; repo: string; sizeBytes: number; ready: boolean; shared: boolean }[];
+  files: { slot?: string; file: string; repo: string; sizeBytes: number; ready: boolean; shared: boolean }[];
   ready: boolean;
   downloadBytes: number;
   missingBytes: number;
@@ -812,6 +861,25 @@ export type MediaModelInfo = {
   /** Riceve l'immagine da modificare come riferimento (modelli di modifica). */
   reference: boolean;
   maskStrength: number | null;
+  video?: VideoDefaults | null;
+};
+
+export type CloudMediaService = "openAi" | "google";
+
+export type CloudMediaModel = {
+  id: string;
+  name: string;
+};
+
+export type CloudMediaProvider = {
+  id: string;
+  name: string;
+  service: CloudMediaService;
+  hasKey: boolean;
+  models: CloudMediaModel[];
+  fetched: boolean;
+  videoModels?: CloudMediaModel[];
+  videoFetched?: boolean;
 };
 
 export type MediaStatus = {
@@ -822,6 +890,7 @@ export type MediaStatus = {
   active: string | null;
   settings: MediaSettings;
   models: MediaModelInfo[];
+  cloudProviders: CloudMediaProvider[];
   recommendedModel: string | null;
   /** Il modello proposto per ogni uso (`editImage`, `inpaint`, `upscale`). */
   recommendedByUse: Partial<Record<ModelUse, string>>;
@@ -855,6 +924,24 @@ export type ImageRequest = {
   /** Di quanto ingrandire: 2 o 4. */
   scale?: number;
   loras?: MediaLoraChoice[];
+  /** `null` = modello locale; altrimenti l'id del provider cloud scelto. */
+  providerId?: string | null;
+  /** Qualità per i servizi cloud (`auto`, `low`, `medium`, `high`, o `1K`/`2K`/`4K`). */
+  cloudQuality?: string | null;
+  /** Formato/proporzione per i servizi cloud (`auto`, `1024x1024`, `16:9`…). */
+  cloudFormat?: string | null;
+  /** Ultimo fotogramma facoltativo per i video. */
+  endImage?: string | null;
+  /** Durata richiesta per i video (secondi). */
+  durationSecs?: number | null;
+  /** Fotogrammi al secondo per i video locali. */
+  fps?: number | null;
+  /** Fotogrammi totali per i video locali. */
+  videoFrames?: number | null;
+  /** Video sorgente (file MP4/MOV/AVI o cartella PNG) per Video → Modifica. */
+  sourceVideo?: string | null;
+  /** Identificatore lato servizio di un video cloud (es. OpenAI Sora) per il remix. */
+  cloudVideoId?: string | null;
 };
 
 export type MemoryChoice = {
@@ -871,6 +958,8 @@ export type MediaJob = {
   phase: "queued" | "running" | "done" | "failed" | "cancelled";
   request: ImageRequest;
   modelName: string;
+  /** `"local"`, oppure il nome del provider cloud. */
+  origin: string;
   stage: string;
   image: number;
   step: number;
@@ -883,6 +972,8 @@ export type MediaJob = {
   previewRev: number;
   offload: boolean;
   freedGpu: boolean;
+  notice?: string | null;
+  progressPercent?: number | null;
 };
 
 export type MediaActivity = {
@@ -933,6 +1024,12 @@ function pngUrl(bytes: ArrayBuffer): string | null {
   return URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
 }
 
+/** I byte di un video MP4 dal nucleo come indirizzo `blob:` (da liberare con `URL.revokeObjectURL`). */
+function mp4Url(bytes: ArrayBuffer): string | null {
+  if (bytes.byteLength === 0) return null;
+  return URL.createObjectURL(new Blob([bytes], { type: "video/mp4" }));
+}
+
 /** Un allegato già salvato con un messaggio, ripreso in un ramo (nel nucleo `STORED_PREFIX`). */
 const STORED_PREFIX = "allegato:";
 export const storedAttachmentRef = (messageId: number, index: number, name: string) =>
@@ -946,11 +1043,11 @@ export function attachmentName(path: string): string {
 
 // ── Voce in chat (ADR 0032) ──
 
-export type VoiceEngine = "windows" | "piper";
+export type VoiceEngine = "windows" | "piper" | "custom" | "sample";
 export type VoiceRef = { engine: VoiceEngine; id: string };
 
 export type VoiceSettings = {
-  /** La voce per l'italiano; `null` = la prima voce di Windows in italiano. */
+  /** La voce per l'italiano; `null` = la prima voce disponibile in italiano. */
   voiceIt: VoiceRef | null;
   voiceEn: VoiceRef | null;
   /** Velocità della lettura: 1 = normale (da 0,5 a 2). */
@@ -978,6 +1075,39 @@ export type DictationModelInfo = {
   installed: boolean;
   /** È caricato in memoria adesso. */
   loaded: boolean;
+  customPath?: string | null;
+};
+
+/** Il modello di clonazione vocale zero-shot (Pocket TTS con sherpa-onnx). */
+export type CloningModelInfo = {
+  id: string;
+  sizeBytes: number;
+  license: string;
+  licenseUrl: string;
+  installed: boolean;
+  customPath?: string | null;
+};
+
+/** Un modello vocale locale caricato dall'utente (Piper/VITS, Kokoro, Matcha). */
+export type UserVoiceModel = {
+  id: string;
+  name: string;
+  language: string;
+  kind: string;
+  speakerId: number;
+  noise: [number, number];
+  path: string;
+  owned: boolean;
+  sizeBytes: number;
+};
+
+/** Una voce campionata dall'utente (da file audio o dal microfono). */
+export type VoiceSampleInfo = {
+  id: string;
+  name: string;
+  language: string;
+  durationSecs: number;
+  sizeBytes: number;
 };
 
 export type SystemVoice = { id: string; name: string; language: string; female: boolean };
@@ -1010,6 +1140,9 @@ export type VoiceStatus = {
   settings: VoiceSettings;
   systemVoices: SystemVoice[];
   piperVoices: PiperVoiceInfo[];
+  customVoices?: UserVoiceModel[];
+  voiceSamples?: VoiceSampleInfo[];
+  cloningModel?: CloningModelInfo;
   sherpaVersion: string;
   sherpaAvailable: boolean;
   sherpaInstalled: boolean;
@@ -1019,6 +1152,7 @@ export type VoiceStatus = {
   downloads: VoiceDownload[];
   dictationModel: DictationModelInfo;
   recording: boolean;
+  sampling?: boolean;
   speaking: string | null;
 };
 
@@ -1080,8 +1214,12 @@ export const SPEECH_MAX_CHARS = 200_000;
 /** La chiave della lettura di prova della pagina (come nel nucleo). */
 export const SPEECH_PREVIEW_KEY = "sintesi-anteprima";
 
-/** L'errore del microfono negato da Windows: l'interfaccia offre le impostazioni di privacy. */
-export const MIC_DENIED_PREFIX = "Windows non lascia usare il microfono";
+/** L'errore del microfono negato dal sistema: l'interfaccia offre le impostazioni audio/privacy. */
+export const MIC_DENIED_PREFIXES = [
+  "Windows non lascia usare il microfono",
+  "Il sistema non lascia usare il microfono",
+];
+export const isMicDeniedError = (error: string) => MIC_DENIED_PREFIXES.some((p) => error.startsWith(p));
 
 /**
  * Segue gli eventi della voce. Restituisce la funzione che smette di seguirli;
@@ -1107,6 +1245,18 @@ export const api = {
   startVoiceDownload: (id: string) => invoke<void>("start_voice_download", { id }),
   dismissVoiceDownload: (id: string) => invoke<void>("dismiss_voice_download", { id }),
   removePiperVoice: (id: string) => invoke<void>("remove_piper_voice", { id }),
+  addCustomVoiceModel: (path: string, name: string, language: string, speakerId = 0) =>
+    invoke<UserVoiceModel>("add_custom_voice_model", { path, name, language, speakerId }),
+  removeCustomVoiceModel: (id: string) => invoke<void>("remove_custom_voice_model", { id }),
+  setCustomCloningModel: (path: string | null) => invoke<void>("set_custom_cloning_model", { path }),
+  setCustomDictationModel: (path: string | null) => invoke<void>("set_custom_dictation_model", { path }),
+  addVoiceSampleFromFile: (path: string, name: string, language: string) =>
+    invoke<VoiceSampleInfo>("add_voice_sample_from_file", { path, name, language }),
+  startVoiceSample: () => invoke<void>("start_voice_sample"),
+  stopVoiceSample: (name: string, language: string) => invoke<VoiceSampleInfo>("stop_voice_sample", { name, language }),
+  cancelVoiceSample: () => invoke<void>("cancel_voice_sample"),
+  removeVoiceSample: (id: string) => invoke<void>("remove_voice_sample", { id }),
+  playVoiceSample: (id: string) => invoke<void>("play_voice_sample", { id }),
   startDictation: () => invoke<void>("start_dictation"),
   /** Spegne il microfono e restituisce il testo detto (vuoto se non si è sentito parlare). */
   stopDictation: () => invoke<string>("stop_dictation"),
@@ -1133,7 +1283,8 @@ export const api = {
   startWhisperModelDownload: (id: string) => invoke<void>("start_whisper_model_download", { id }),
   cancelWhisperDownload: (id: string) => invoke<void>("cancel_whisper_download", { id }),
   dismissWhisperDownload: (id: string) => invoke<void>("dismiss_whisper_download", { id }),
-  addWhisperModel: (path: string) => invoke<void>("add_whisper_model", { path }),
+  addWhisperModel: (path: string, engine?: "whisper" | "parakeet" | null) =>
+    invoke<void>("add_whisper_model", engine ? { path, engine } : { path }),
   removeWhisperModel: (path: string) => invoke<void>("remove_whisper_model", { path }),
   startTranscription: (path: string, forceCpu: boolean, attachment: boolean) =>
     invoke<number>("start_transcription", { path, forceCpu, attachment }),
@@ -1146,6 +1297,8 @@ export const api = {
   mediaActivity: () => invoke<MediaActivity>("media_activity"),
   setMediaSettings: (settings: MediaSettings) => invoke<void>("set_media_settings", { settings }),
   mediaDevices: () => invoke<SdDevice[]>("media_devices"),
+  refreshMediaCloudModels: (providerId: string) =>
+    invoke<CloudMediaModel[]>("refresh_media_cloud_models", { providerId }),
   startSdInstall: (variant: SdVariant, latest: boolean) => invoke<void>("start_sd_install", { variant, latest }),
   dismissSdInstall: () => invoke<void>("dismiss_sd_install"),
   checkSdUpdate: (force: boolean) => invoke<SdUpdate>("check_sd_update", { force }),
@@ -1154,12 +1307,27 @@ export const api = {
   cancelMediaDownload: (id: string) => invoke<void>("cancel_media_download", { id }),
   dismissMediaDownload: (id: string) => invoke<void>("dismiss_media_download", { id }),
   removeMediaModel: (id: string) => invoke<void>("remove_media_model", { id }),
-  addMediaModel: (path: string, kind: UserModelKind, base: string | null, name: string) =>
-    invoke<string>("add_media_model", { path, kind, base, name }),
+  addMediaModel: (
+    path: string,
+    kind: UserModelKind,
+    base: string | null,
+    name: string,
+    extraSlots?: Record<string, string>,
+  ) =>
+    invoke<string>(
+      "add_media_model",
+      extraSlots && Object.keys(extraSlots).length > 0
+        ? { path, kind, base, name, extraSlots }
+        : { path, kind, base, name },
+    ),
   addMediaLora: (path: string, name: string) => invoke<string>("add_media_lora", { path, name }),
   removeMediaLora: (id: string) => invoke<void>("remove_media_lora", { id }),
   /** L'immagine di partenza di una modifica come `blob:` (PNG o JPEG: il browser riconosce il tipo). */
   mediaSourceImage: async (path: string) => pngUrl(await invoke<ArrayBuffer>("media_source_image", { path })),
+  /** Metadati di un video scelto per Video → Modifica. */
+  mediaSourceVideoInfo: (path: string) => invoke<VideoSourceInfo>("media_source_video_info", { path }),
+  /** Il video sorgente come `blob:` MP4 per l'anteprima in linea (null se non MP4). */
+  mediaSourceVideo: async (path: string) => mp4Url(await invoke<ArrayBuffer>("media_source_video", { path })),
   startImageJob: (request: ImageRequest) => invoke<number>("start_image_job", { request }),
   cancelMediaJob: (id: number) => invoke<void>("cancel_media_job", { id }),
   dismissMediaJob: (id: number) => invoke<void>("dismiss_media_job", { id }),
@@ -1167,6 +1335,7 @@ export const api = {
   mediaJobPreview: async (id: number) => pngUrl(await invoke<ArrayBuffer>("media_job_preview", { id })),
   mediaItems: () => invoke<MediaItem[]>("media_items"),
   mediaItemImage: async (id: number) => pngUrl(await invoke<ArrayBuffer>("media_item_image", { id })),
+  mediaItemVideo: async (id: number) => mp4Url(await invoke<ArrayBuffer>("media_item_image", { id })),
   mediaItemThumbnail: async (id: number) => pngUrl(await invoke<ArrayBuffer>("media_item_thumbnail", { id })),
   mediaItemPath: (id: number) => invoke<string>("media_item_path", { id }),
   revealMediaItem: (id: number) => invoke<void>("reveal_media_item", { id }),
@@ -1418,8 +1587,9 @@ export interface UpdateInfo {
   /** Note di rilascio, in Markdown. */
   notes: string | null;
   date: string | null;
-  /** `false` per l'exe portatile: la versione nuova si scarica a mano. */
+  /** `true` se l'app può installare l'aggiornamento da sola (NSIS su Windows, AppImage su Linux). */
   installable: boolean;
+  packageKind?: "nsis" | "portable" | "appimage" | "system";
 }
 
 export interface UpdateProgress {

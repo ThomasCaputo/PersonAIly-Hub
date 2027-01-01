@@ -254,3 +254,107 @@ async fn un_corpo_illeggibile_risponde_in_json() {
     );
     f.close().await;
 }
+
+#[tokio::test]
+async fn endpoint_immagini_openai_solo_locali() {
+    let f = Fixture::new("images", InstanceKind::App).await;
+
+    // Elenco modelli locali pronti (inizialmente vuoto).
+    let list: Value = f
+        .get("/api/media/models")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(list, json!([]));
+
+    // Prompt vuoto -> 400.
+    let empty = f
+        .post("/v1/images/generations")
+        .json(&json!({ "prompt": "   " }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(empty.status(), 400);
+
+    // response_format diverso da b64_json -> 400.
+    let url_fmt = f
+        .post("/v1/images/generations")
+        .json(&json!({ "prompt": "un pino", "response_format": "url" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(url_fmt.status(), 400);
+
+    // Modelli cloud sempre rifiutati dall'API locale -> 403 (ADR 0040).
+    for cloud_model in ["gpt-image-1", "dall-e-3", "openai/gpt-image-1"] {
+        let res = f
+            .post("/v1/images/generations")
+            .json(&json!({ "prompt": "un pino", "model": cloud_model }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), 403, "modello cloud {cloud_model}");
+        let body: Value = res.json().await.unwrap();
+        assert_eq!(body["error"]["type"], "permission_error");
+    }
+
+    // Modello sconosciuto -> 404.
+    let unknown = f
+        .post("/v1/images/generations")
+        .json(&json!({ "prompt": "un pino", "model": "modello-che-non-esiste" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unknown.status(), 404);
+
+    // `auto` senza motore installato -> 400 con messaggio chiaro.
+    let no_engine = f
+        .post("/v1/images/generations")
+        .json(&json!({ "prompt": "un pino", "model": "auto", "size": "512x512", "n": 1 }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(no_engine.status(), 400);
+    let body: Value = no_engine.json().await.unwrap();
+    assert!(
+        body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("stable-diffusion.cpp")
+    );
+
+    // `/v1/images/edits` multipart: rifiuta i modelli cloud con 403 e gestisce la mancanza di motore.
+    let mut mp = Vec::new();
+    mp.extend_from_slice(
+        b"--testb\r\nContent-Disposition: form-data; name=\"prompt\"\r\n\r\nnotturno\r\n",
+    );
+    mp.extend_from_slice(
+        b"--testb\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\ngpt-image-1\r\n",
+    );
+    mp.extend_from_slice(
+        b"--testb\r\nContent-Disposition: form-data; name=\"image\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n\x89PNG\r\n\x1a\n1234\r\n--testb--\r\n",
+    );
+    let edit_cloud = f
+        .post("/v1/images/edits")
+        .header("content-type", "multipart/form-data; boundary=testb")
+        .body(mp)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(edit_cloud.status(), 403);
+
+    // Content-Type non ammesso -> 415.
+    let bad_ct = f
+        .post("/v1/images/edits")
+        .header("content-type", "text/plain")
+        .body("ciao")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(bad_ct.status(), 415);
+
+    f.close().await;
+}

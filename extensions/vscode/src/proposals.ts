@@ -37,19 +37,48 @@ export class Proposals implements vscode.TextDocumentContentProvider, vscode.Dis
     this.rejectItem.command = "personailyHub.rejectProposal";
     this.listeners = [
       vscode.window.onDidChangeActiveTextEditor(() => this.updateButtons()),
-      vscode.window.tabGroups.onDidChangeTabs(() => this.updateButtons()),
+      vscode.window.tabGroups.onDidChangeTabs(() => {
+        this.pruneClosedTabs();
+        this.updateButtons();
+      }),
     ];
   }
 
   dispose(): void {
+    void vscode.commands.executeCommand("setContext", "personailyHub.viewingProposal", false);
     this.acceptItem.dispose();
     this.rejectItem.dispose();
+    this.changed.dispose();
     this.listeners.forEach((l) => l.dispose());
+  }
+
+  /** Rimuove dalla memoria le proposte le cui schede diff sono state chiuse a mano dall'utente. */
+  private pruneClosedTabs(): void {
+    if (this.proposals.size === 0) return;
+    const openPreviews = new Set<string>();
+    for (const group of vscode.window.tabGroups.all) {
+      for (const tab of group.tabs) {
+        const input = tab.input;
+        if (input instanceof vscode.TabInputTextDiff && input.modified.scheme === PROPOSAL_SCHEME) {
+          openPreviews.add(input.modified.toString());
+        } else if (input instanceof vscode.TabInputText && input.uri.scheme === PROPOSAL_SCHEME) {
+          openPreviews.add(input.uri.toString());
+        }
+      }
+    }
+    for (const [id, proposal] of [...this.proposals]) {
+      const key = proposal.preview.toString();
+      if (!openPreviews.has(key)) {
+        this.proposals.delete(id);
+        this.previews.delete(key);
+      }
+    }
   }
 
   private updateButtons(): void {
     const id = this.activeId();
     const visible = id !== undefined && this.proposals.has(id);
+    void vscode.commands.executeCommand("setContext", "personailyHub.viewingProposal", visible);
     for (const item of [this.acceptItem, this.rejectItem]) {
       if (visible) item.show();
       else item.hide();

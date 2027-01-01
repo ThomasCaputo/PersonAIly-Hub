@@ -157,10 +157,17 @@ pub fn extract_zip(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        #[cfg(unix)]
+        let exec_mode = entry.unix_mode().filter(|m| m & 0o111 != 0);
         let mut out = std::fs::File::create(&target)?;
         // La dimensione dichiarata dallo zip può mentire: si conta ciò che esce.
         let limit = limits.bytes - total + 1;
         let written = std::io::copy(&mut (&mut entry).take(limit), &mut out)?;
+        #[cfg(unix)]
+        if let Some(mode) = exec_mode {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = out.set_permissions(std::fs::Permissions::from_mode((mode & 0o755) | 0o700));
+        }
         total += written;
         if total > limits.bytes {
             return Err(Error::msg(limits.too_big));

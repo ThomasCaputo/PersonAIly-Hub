@@ -30,11 +30,20 @@ type CatalogEntry = {
   todo?: string;
 };
 
+const SAMPLE_FOLDER =
+  typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent)
+    ? "C:\\percorso\\della\\cartella"
+    : "/percorso/della/cartella";
+const SAMPLE_REPO =
+  typeof navigator !== "undefined" && /win/i.test(navigator.platform || navigator.userAgent)
+    ? "C:\\percorso\\del\\repository"
+    : "/percorso/del/repository";
+
 const CATALOG: CatalogEntry[] = [
   {
     name: "Filesystem",
     what: msg("Legge e scrive i file di una cartella."),
-    server: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", "C:\\percorso\\della\\cartella"] },
+    server: { command: "npx", args: ["-y", "@modelcontextprotocol/server-filesystem", SAMPLE_FOLDER] },
     todo: msg("Sostituisci l'ultimo argomento con la cartella da usare. Serve Node.js."),
   },
   {
@@ -52,7 +61,7 @@ const CATALOG: CatalogEntry[] = [
   {
     name: "Git",
     what: msg("Legge la storia e lo stato di un repository git."),
-    server: { command: "uvx", args: ["mcp-server-git", "--repository", "C:\\percorso\\del\\repository"] },
+    server: { command: "uvx", args: ["mcp-server-git", "--repository", SAMPLE_REPO] },
     todo: msg("Sostituisci l'ultimo argomento con il repository. Serve uv (Python)."),
   },
   {
@@ -143,6 +152,23 @@ export function McpSection() {
     url: null,
     busy: false,
   });
+  const pendingOauthId = useRef<string | null>(null);
+  useEffect(
+    () => () => {
+      if (pendingOauthId.current) {
+        api.mcpOauthCancel(pendingOauthId.current).catch(() => {});
+        pendingOauthId.current = null;
+      }
+    },
+    [],
+  );
+
+  const cancelPendingOauth = () => {
+    if (pendingOauthId.current) {
+      api.mcpOauthCancel(pendingOauthId.current).catch(() => {});
+      pendingOauthId.current = null;
+    }
+  };
 
   /** I server dei plugin: identificatore → nome del plugin. */
   const [owners, setOwners] = useState<Record<string, string>>({});
@@ -158,6 +184,7 @@ export function McpSection() {
   }, []);
 
   const edit = (server: McpServer, todo?: string) => {
+    cancelPendingOauth();
     setDraft(toDraft({ ...EMPTY, ...server }, todo));
     setCatalog(false);
     setProbe({ busy: false, tools: null, error: null });
@@ -181,10 +208,13 @@ export function McpSection() {
       setDraft({ ...draft, server: { ...draft.server, id: saved.id } });
       refresh();
       const start = await api.mcpOauthStart(saved.id);
+      pendingOauthId.current = saved.id;
       setOauth((o) => ({ ...o, host: start.host, url: start.url }));
       const status = await api.mcpOauthFinish(saved.id);
+      pendingOauthId.current = null;
       setOauth({ status, host: null, url: null, busy: false });
     } catch (e) {
+      pendingOauthId.current = null;
       setOauth((o) => ({ ...o, host: null, url: null, busy: false }));
       setError(String(e));
     }
@@ -472,7 +502,7 @@ export function McpSection() {
           )}
           <p className="dim note" id="mcp-secret-note">
             {t(
-              "I valori vengono salvati nel Gestore credenziali di Windows, come le chiavi API: nell'archivio dell'app restano solo i nomi.",
+              "I valori vengono salvati nel portachiavi del sistema, come le chiavi API: nell'archivio dell'app restano solo i nomi.",
             )}
           </p>
           <div className="row">
@@ -482,7 +512,13 @@ export function McpSection() {
             <button className="btn" disabled={probe.busy} onClick={test}>
               {probe.busy ? t("Avvio in corso…") : t("Prova")}
             </button>
-            <button className="btn" onClick={() => setDraft(null)}>
+            <button
+              className="btn"
+              onClick={() => {
+                cancelPendingOauth();
+                setDraft(null);
+              }}
+            >
               {t("Annulla")}
             </button>
           </div>

@@ -183,6 +183,9 @@ pub enum VoiceSource {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         espeak_data: Option<String>,
     },
+    /// Un campione audio (WAV) incluso nel pacchetto, usato con Pocket TTS.
+    #[serde(rename_all = "camelCase")]
+    Sample { audio: String },
 }
 
 /// Un personaggio come lo vede l'interfaccia.
@@ -500,6 +503,13 @@ fn validate(source: &Source, manifest: &Manifest) -> Result<()> {
                 if v.id.trim().is_empty() || v.id.len() > 300 {
                     return Err(Error::msg("Voce del personaggio non valida."));
                 }
+                if matches!(
+                    v.engine,
+                    VoiceEngine::Piper | VoiceEngine::Sample | VoiceEngine::Custom
+                ) && !voice::is_safe_id(&v.id)
+                {
+                    return Err(Error::msg("Identificatore della voce non valido."));
+                }
                 if v.engine == VoiceEngine::Piper && voice::piper_voice(&v.id).is_none() {
                     return Err(Error::msg("Voce Piper sconosciuta."));
                 }
@@ -522,10 +532,26 @@ fn validate(source: &Source, manifest: &Manifest) -> Result<()> {
                         return Err(Error::msg(format!("Manca il file {file}.")));
                     }
                 }
-                if let (Some(data), Source::Dir(dir)) = (espeak_data, source)
-                    && !inside(dir, data)?.is_dir()
-                {
-                    return Err(Error::msg(format!("Manca la cartella {data}.")));
+                if let (Some(data), Source::Dir(dir)) = (espeak_data, source) {
+                    let p = inside(dir, data)?;
+                    let is_real_dir = std::fs::symlink_metadata(&p)
+                        .is_ok_and(|m| !m.file_type().is_symlink() && m.is_dir());
+                    if !is_real_dir {
+                        return Err(Error::msg(format!("Manca la cartella {data}.")));
+                    }
+                }
+            }
+            VoiceSource::Sample { audio } => {
+                if extension(audio) != "wav" {
+                    return Err(Error::msg(
+                        "La voce campionata del personaggio deve essere un file .wav.",
+                    ));
+                }
+                if let Source::Dir(dir) = source {
+                    inside(dir, audio)?;
+                }
+                if !source.exists(audio) {
+                    return Err(Error::msg(format!("Manca il file {audio}.")));
                 }
             }
         }
@@ -781,13 +807,14 @@ pub struct ImportOutcome {
 
 /// Il personaggio installato con questo nome, se c'è.
 fn same_name(dir: &Path, name: &str) -> Option<String> {
+    let wanted = name.trim().to_lowercase();
     list(dir, &BTreeMap::new())
         .into_iter()
         .filter(|c| !c.builtin)
         .find(|c| {
             c.manifest
                 .as_ref()
-                .is_some_and(|m| m.name.trim().eq_ignore_ascii_case(name.trim()))
+                .is_some_and(|m| m.name.trim().to_lowercase() == wanted)
         })
         .map(|c| c.id)
 }
@@ -974,17 +1001,38 @@ pub fn set_vrm_emotion(
     Ok(manifest)
 }
 
+/// Aggiorna la voce del personaggio nel suo `companion.json` (solo personaggi non di base).
+pub fn set_voice(dir: &Path, id: &str, voice: Option<PackVoice>) -> Result<Manifest> {
+    if id == BUILTIN_ID {
+        return Err(Error::msg(
+            "Il personaggio di base non si modifica: duplicalo prima.",
+        ));
+    }
+    let path = package_dir(dir, id)?;
+    let source = Source::Dir(path.clone());
+    let mut manifest = read_manifest(&source)?;
+    manifest.voice = voice;
+    validate(&source, &manifest)?;
+    write_manifest(&path, &manifest)?;
+    Ok(manifest)
+}
+
 /// Scrive il personaggio in un `.zip`, dentro una cartella con il suo nome.
 /// `extra` sono file in più da mettere nel pacchetto (la memoria, se
 /// l'utente sceglie di includerla).
 pub fn export(dir: &Path, id: &str, dest: &Path, extra: &[(&str, Vec<u8>)]) -> Result<()> {
     let source = source_of(dir, id)?;
     read_manifest(&source)?;
-    let partial = dest.with_extension("zip.part");
+    let mut partial_os = dest.as_os_str().to_os_string();
+    partial_os.push(".part");
+    let partial = PathBuf::from(partial_os);
+    if std::fs::symlink_metadata(&partial).is_ok() {
+        let _ = std::fs::remove_file(&partial);
+    }
     let zip_error =
         |e: zip::result::ZipError| Error::msg(format!("esportazione non riuscita: {e}"));
     let result = (|| {
-        let mut zip = zip::ZipWriter::new(std::fs::File::create(&partial)?);
+        let mut zip = zip::ZipWriter::new(crate::instance::create_private_file(&partial)?);
         let options = zip::write::SimpleFileOptions::default()
             .compression_method(zip::CompressionMethod::Deflated);
         for file in source.files() {
@@ -999,6 +1047,14 @@ pub fn export(dir: &Path, id: &str, dest: &Path, extra: &[(&str, Vec<u8>)]) -> R
             zip.write_all(&bytes)?;
         }
         for (name, bytes) in extra {
+            if name.is_empty()
+                || name.contains('\\')
+                || !Path::new(name)
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+            {
+                return Err(Error::msg("Nome di file extra non valido nell'esportazione."));
+            }
             zip.start_file(format!("{id}/{name}"), options)
                 .map_err(zip_error)?;
             zip.write_all(bytes)?;

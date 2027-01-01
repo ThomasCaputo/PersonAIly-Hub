@@ -202,7 +202,27 @@ export class VrmStage {
   dispose() {
     this.disposed = true;
     cancelAnimationFrame(this.frame);
-    if (this.vrm) VRMUtils.deepDispose(this.vrm.scene);
+    if (this.vrm) {
+      this.vrm.scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        const materials = Array.isArray(mesh.material) ? mesh.material : mesh.material ? [mesh.material] : [];
+        for (const mat of materials) {
+          for (const value of Object.values(mat)) {
+            if (value instanceof THREE.Texture) {
+              const img = value.image as { close?: () => void } | null | undefined;
+              if (img && typeof img.close === "function") {
+                try {
+                  img.close();
+                } catch {
+                  // Già chiuso.
+                }
+              }
+            }
+          }
+        }
+      });
+      VRMUtils.deepDispose(this.vrm.scene);
+    }
     this.renderer.dispose();
     this.renderer.forceContextLoss();
     this.vrm = null;

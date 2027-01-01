@@ -21,6 +21,7 @@ import {
 } from "../api";
 import { msg, t, tc, tn } from "../i18n";
 import { confirmAction } from "../dialogs";
+import { InfoTip } from "../components/InfoTip";
 import {
   EditSection,
   LoraPicker,
@@ -31,6 +32,27 @@ import {
   useSetting,
   type EditForm,
 } from "./MediaEdit";
+import {
+  CloudModelFields,
+  TargetToggle,
+  cloudFormatsFor,
+  cloudQualitiesFor,
+  resolveCloudSelection,
+  type MediaTarget,
+} from "./MediaCloud";
+import {
+  VideoCreateSection,
+  emptyCloudVideo,
+  localVideoFormFor,
+  type CloudVideoForm,
+  type LocalVideoForm,
+} from "./MediaVideo";
+import {
+  VideoEditSection,
+  emptyVideoEditForm,
+  videoEditFormOf,
+  type VideoEditForm,
+} from "./MediaVideoEdit";
 
 /** Ogni quanto si legge l'avanzamento dei lavori e dei download. */
 const POLL_MS = 1000;
@@ -46,6 +68,10 @@ const MODEL_NOTE: Record<string, string> = {
   "FLUX.1 schnell": msg("Velocissimo (4 passi), buono per prove e bozze."),
   "Qwen-Image": msg("Il più preciso con le scritte e le scene complesse, ma lento e pesante."),
   "SDXL base 1.0": msg("Il modello classico: leggero, con tanti stili e LoRA in giro."),
+  "Wan 2.2 TI2V 5B": msg("Crea video dal testo, da un'immagine o tra primo e ultimo fotogramma; adatto anche a GPU da 12–16 GB."),
+  "Wan 2.2 T2V A14B": msg("Alta qualità dal testo (modello doppio alto/basso rumore), pensato per 24 GB o più di VRAM."),
+  "Wan 2.1 VACE 1.3B": msg("Modifica stile e contenuto di un video o lo continua; leggero, adatto anche a GPU da 8–12 GB."),
+  "Wan 2.1 VACE 14B": msg("Alta qualità per modificare stile e contenuto di un video; pensato per 24 GB o più di VRAM."),
 };
 
 /** Le fasi del motore, come le chiama `sd-server`. */
@@ -60,21 +86,33 @@ const STAGE_LABEL: Record<string, string> = {
   decoding: msg("Rifinitura dell'immagine"),
   vae_decode: msg("Rifinitura dell'immagine"),
   decode: msg("Rifinitura dell'immagine"),
+  decoding_video: msg("Lettura dei fotogrammi del video"),
   upscaling: msg("Ingrandimento"),
+  uploading: msg("Invio dell'immagine al servizio cloud"),
+  cloud: msg("Creazione nel cloud"),
+  encoding: msg("Codifica MP4"),
+  polling: msg("Creazione video nel cloud"),
+  downloading: msg("Download del video"),
 };
 
-/** Che cosa ha fatto un lavoro di "Modifica", per le schede e la galleria. */
+/** Che cosa ha fatto un lavoro di "Modifica" o "Video", per le schede e la galleria. */
 const MODE_LABEL: Record<string, string> = {
   instruct: msg("modificata a parole"),
   inpaint: msg("zona rifatta"),
   outpaint: msg("tela allargata"),
   upscale: msg("ingrandita"),
+  createVideo: msg("video"),
+  upscaleVideo: msg("video ingrandito"),
+  editVideo: msg("video modificato"),
+  extendVideo: msg("video continuato"),
 };
 
 function modeLabel(request: Partial<ImageRequest>): string | null {
   const mode = request.mode;
   if (!mode || mode === "create") return null;
-  return mode === "upscale" ? `${t(MODE_LABEL.upscale)} ×${request.scale ?? 4}` : t(MODE_LABEL[mode]);
+  if (mode === "upscale") return `${t(MODE_LABEL.upscale)} ×${request.scale ?? 4}`;
+  if (mode === "upscaleVideo") return `${t(MODE_LABEL.upscaleVideo)} ×${request.scale ?? 4}`;
+  return MODE_LABEL[mode] ? t(MODE_LABEL[mode]) : null;
 }
 
 /** I formati proposti: larghezza e altezza in proporzione. */
@@ -175,14 +213,51 @@ function estimate(settings: MediaSettings, model: MediaModelInfo, form: Form): n
 
 const fileName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 
-/** Immagini e video con stable-diffusion.cpp (ADR 0040). */
-export function MediaArea() {
+/** Il modulo di "Crea" nel cloud. */
+type CloudCreateForm = {
+  providerId: string | null;
+  model: string | null;
+  prompt: string;
+  format: string;
+  quality: string;
+  count: number;
+  initImage: string | null;
+};
+
+function emptyCloudCreate(): CloudCreateForm {
+  return {
+    providerId: null,
+    model: null,
+    prompt: "",
+    format: "auto",
+    quality: "auto",
+    count: 1,
+    initImage: null,
+  };
+}
+
+/** Immagini e video con stable-diffusion.cpp o con i servizi cloud (ADR 0040). */
+export function MediaArea({
+  mode = "all",
+  onOpenModels,
+}: {
+  /** "studio" = solo creazione, modifica, lavori e galleria; "models" = motori, modelli e impostazioni media; "all" = completo. */
+  mode?: "studio" | "models" | "all";
+  onOpenModels?: () => void;
+} = {}) {
   const [tab, setTab] = useState<"images" | "video">("images");
   const [status, setStatus] = useState<MediaStatus | null>(null);
   const [activity, setActivity] = useState<MediaActivity | null>(null);
   const [items, setItems] = useState<MediaItem[]>([]);
   const [error, setError] = useState<string | null>(null);
+  const [createTarget, setCreateTarget] = useState<MediaTarget>("local");
   const [form, setForm] = useState<Form | null>(null);
+  const [cloudForm, setCloudForm] = useState<CloudCreateForm>(() => emptyCloudCreate());
+  const [videoTarget, setVideoTarget] = useState<MediaTarget>("local");
+  const [videoView, setVideoView] = useState<"create" | "edit">("create");
+  const [videoForm, setVideoForm] = useState<LocalVideoForm | null>(null);
+  const [cloudVideoForm, setCloudVideoForm] = useState<CloudVideoForm>(() => emptyCloudVideo());
+  const [videoEditForm, setVideoEditForm] = useState<VideoEditForm>(() => emptyVideoEditForm());
   const [view, setView] = useState<"create" | "edit">("create");
   const [editForm, setEditForm] = useState<EditForm>(() => emptyEditForm());
   const finishedDownloads = useRef<Set<string>>(new Set());
@@ -234,12 +309,19 @@ export function MediaArea() {
 
   // Il modulo parte dal modello scelto (o dal primo scaricato).
   const readyModels = status?.models.filter((m) => m.ready && m.uses.includes("createImage")) ?? [];
+  const readyVideoModels = status?.models.filter((m) => m.ready && m.uses.includes("createVideo")) ?? [];
   useEffect(() => {
     if (!status || form) return;
     const ready = status.models.filter((m) => m.ready && m.uses.includes("createImage"));
     const model = ready.find((m) => m.id === status.settings.model) ?? ready[0] ?? null;
     if (model) setForm(formFor(model));
   }, [status, form]);
+  useEffect(() => {
+    if (!status || videoForm) return;
+    const ready = status.models.filter((m) => m.ready && m.uses.includes("createVideo"));
+    const model = ready.find((m) => m.id === status.settings.videoModel) ?? ready[0] ?? null;
+    if (model) setVideoForm(localVideoFormFor(model));
+  }, [status, videoForm]);
 
   const act = async (action: () => Promise<unknown>) => {
     setError(null);
@@ -259,14 +341,95 @@ export function MediaArea() {
     act(() => api.setMediaSettings(settings));
   };
 
-  /** Rimette nel modulo descrizione e impostazioni di un'immagine della galleria. */
+  /** Rimette nel modulo descrizione e impostazioni di una voce della galleria. */
   const reuse = (item: MediaItem, asStart: boolean) => {
     if (!status) return;
+    const r = item.request ?? {};
+    // Un video modificato si rifà in Video → Modifica.
+    const editedVideo = asStart ? null : videoEditFormOf(r, item.seed);
+    if (editedVideo) {
+      setVideoEditForm(editedVideo);
+      setTab("video");
+      setVideoView("edit");
+      formRef.current?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+    // Un video creato si rifà in Video → Crea.
+    if (!asStart && (item.kind === "video" || r.mode === "createVideo")) {
+      if (r.providerId) {
+        setCloudVideoForm({
+          providerId: r.providerId,
+          model: r.model ?? item.modelId,
+          prompt: item.prompt,
+          negativePrompt: item.negativePrompt,
+          format: r.cloudFormat ?? "",
+          quality: r.cloudQuality ?? "720p",
+          durationSecs: r.durationSecs ?? 4,
+          initImage: r.initImage ?? null,
+          endImage: r.endImage ?? null,
+        });
+        setVideoTarget("cloud");
+      } else {
+        const model = status.models.find((m) => m.id === item.modelId && m.ready) ?? readyVideoModels[0];
+        if (model) {
+          const base = localVideoFormFor(model, videoForm ?? undefined);
+          setVideoForm({
+            ...base,
+            prompt: item.prompt,
+            negativePrompt: item.negativePrompt,
+            format: "custom",
+            width: item.width || base.width,
+            height: item.height || base.height,
+            durationSecs: r.durationSecs ?? base.durationSecs,
+            fps: r.fps ?? base.fps,
+            steps: r.steps ?? model.steps,
+            cfg: r.cfg ?? model.cfg,
+            randomSeed: item.seed === null,
+            seed: item.seed ?? 0,
+            initImage: r.initImage ?? null,
+            endImage: r.endImage ?? null,
+            loras: r.loras ?? [],
+          });
+          setVideoTarget("local");
+        }
+      }
+      setTab("video");
+      setVideoView("create");
+      formRef.current?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
     // Un lavoro di "Modifica" si rifà in "Modifica".
-    const edited = asStart ? null : editFormOf(item.request ?? {}, item.seed);
+    const edited = asStart ? null : editFormOf(r, item.seed);
     if (edited) {
       setEditForm(edited);
+      setTab("images");
       setView("edit");
+      formRef.current?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+    if (!asStart && r.providerId) {
+      setCloudForm({
+        providerId: r.providerId,
+        model: r.model ?? item.modelId,
+        prompt: item.prompt,
+        format: r.cloudFormat ?? "auto",
+        quality: r.cloudQuality ?? "auto",
+        count: 1,
+        initImage: r.initImage ?? null,
+      });
+      setCreateTarget("cloud");
+      setTab("images");
+      setView("create");
+      formRef.current?.scrollIntoView({ behavior: "smooth" });
+      return;
+    }
+    if (asStart && createTarget === "cloud") {
+      act(async () => {
+        const path = await api.mediaItemPath(item.id);
+        setCloudForm((prev) => ({ ...prev, initImage: path }));
+      });
+      setTab("images");
+      setView("create");
       formRef.current?.scrollIntoView({ behavior: "smooth" });
       return;
     }
@@ -279,7 +442,6 @@ export function MediaArea() {
         setForm({ ...base, ...(form ?? {}), model: model.id, initImage: path });
       });
     } else {
-      const r = item.request ?? {};
       setForm({
         ...base,
         prompt: item.prompt,
@@ -297,90 +459,236 @@ export function MediaArea() {
         strength: r.strength ?? base.strength,
         loras: r.loras ?? [],
       });
+      setCreateTarget("local");
     }
+    setTab("images");
     setView("create");
     formRef.current?.scrollIntoView({ behavior: "smooth" });
   };
 
-  /** Porta un'immagine della galleria in "Modifica". */
+  /** Porta un'immagine della galleria in Immagini → Modifica o un video in Video → Modifica. */
   const edit = (item: MediaItem) =>
     act(async () => {
       const path = await api.mediaItemPath(item.id);
-      setEditForm((previous) => ({ ...previous, source: path, maskFile: null }));
-      setView("edit");
+      if (item.kind === "video") {
+        setVideoEditForm((previous) => ({
+          ...previous,
+          source: path,
+          cloudVideoId: item.request?.cloudVideoId ?? null,
+        }));
+        setTab("video");
+        setVideoView("edit");
+      } else {
+        setEditForm((previous) => ({ ...previous, source: path, maskFile: null }));
+        setTab("images");
+        setView("edit");
+      }
+      formRef.current?.scrollIntoView({ behavior: "smooth" });
+    });
+
+  /** Usa un'immagine della galleria come primo fotogramma in Video → Crea. */
+  const sendToVideo = (item: MediaItem) =>
+    act(async () => {
+      const path = await api.mediaItemPath(item.id);
+      setCloudVideoForm((prev) => ({ ...prev, initImage: path }));
+      if (videoForm) {
+        setVideoForm({ ...videoForm, initImage: path });
+      } else if (readyVideoModels[0]) {
+        setVideoForm({ ...localVideoFormFor(readyVideoModels[0]), initImage: path });
+      }
+      setTab("video");
+      setVideoView("create");
       formRef.current?.scrollIntoView({ behavior: "smooth" });
     });
 
   if (!status) {
     return (
-      <div className="page">
-        <h1>{t("Immagini e video")}</h1>
-        {error ? <p className="error pre">{tc(error)}</p> : <p className="dim">{t("Caricamento…")}</p>}
+      <div className={mode === "models" ? "pane-body" : "workspace"}>
+        {mode !== "models" && (
+          <div className="workspace-bar">
+            <div className="workspace-title">
+              <h1>{t("Immagini e video")}</h1>
+            </div>
+          </div>
+        )}
+        <div className="pane-body">
+          {error ? <p className="error pre">{tc(error)}</p> : <p className="dim">{t("Caricamento…")}</p>}
+        </div>
       </div>
     );
   }
 
-  return (
-    <div className="page">
-      <h1>{t("Immagini e video")}</h1>
-      <div className="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === "images"} className={tab === "images" ? "tab active" : "tab"} onClick={() => setTab("images")}>
-          {t("Immagini")}
-        </button>
-        <button role="tab" aria-selected={tab === "video"} className={tab === "video" ? "tab active" : "tab"} onClick={() => setTab("video")}>
-          {t("Video")}
-        </button>
-      </div>
-
-      {tab === "video" && (
-        <section className="section">
-          <p className="dim">{t("I video arrivano con una prossima versione.")}</p>
+  if (mode === "models") {
+    return (
+      <div className="workspace-body cols-2">
+        <section className="pane">
+          <div className="pane-head">
+            <h2>{t("Modelli immagini, video e LoRA")}</h2>
+          </div>
+          <div className="pane-body">
+            <ModelsSection status={status} activity={activity} act={act} onUse={(model) => saveSettings(useSetting(model))} />
+          </div>
         </section>
-      )}
 
-      {tab === "images" && (
-        <>
-          <p className="dim">
-            {t("Crea immagini su questo PC con stable-diffusion.cpp: le descrizioni e i risultati non lasciano il computer.")}
-          </p>
-          <div className="segmented media-view" role="tablist">
-            <button role="tab" aria-selected={view === "create"} className={view === "create" ? "active" : ""} onClick={() => setView("create")}>
+        <section className="pane">
+          <div className="pane-head">
+            <h2>{t("Motore e impostazioni media")}</h2>
+          </div>
+          <div className="pane-body">
+            <EngineSection status={status} activity={activity} act={act} onChange={saveSettings} />
+            <SettingsSection status={status} onChange={saveSettings} />
+            {error && (
+              <p className="error pre" role="alert">
+                {tc(error)}
+              </p>
+            )}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  const activeView = tab === "video" ? videoView : view;
+  const setActiveView = (next: "create" | "edit") => (tab === "video" ? setVideoView(next) : setView(next));
+
+  return (
+    <div className="workspace">
+      <div className="workspace-bar">
+        <div className="workspace-title">
+          <h1>{t("Immagini e video")}</h1>
+          <InfoTip
+            text={
+              tab === "video"
+                ? t("Crea e modifica video su questo PC con Wan e Real-ESRGAN (salvati in MP4), oppure con OpenAI Sora o Google Veo.")
+                : t("Crea e modifica immagini su questo PC con stable-diffusion.cpp, oppure con un servizio cloud che scegli tu.")
+            }
+          />
+        </div>
+
+        <div className="workspace-tabs" role="tablist">
+          <button
+            role="tab"
+            aria-selected={tab === "images"}
+            className={tab === "images" ? "workspace-tab active" : "workspace-tab"}
+            onClick={() => setTab("images")}
+          >
+            {t("Immagini")}
+          </button>
+          <button
+            role="tab"
+            aria-selected={tab === "video"}
+            className={tab === "video" ? "workspace-tab active" : "workspace-tab"}
+            onClick={() => setTab("video")}
+          >
+            {t("Video")}
+          </button>
+        </div>
+
+        <div className="workspace-actions">
+          <div className="workspace-tabs" role="tablist">
+            <button
+              role="tab"
+              aria-selected={activeView === "create"}
+              className={activeView === "create" ? "workspace-tab active" : "workspace-tab"}
+              onClick={() => setActiveView("create")}
+            >
               {t("Crea")}
             </button>
-            <button role="tab" aria-selected={view === "edit"} className={view === "edit" ? "active" : ""} onClick={() => setView("edit")}>
+            <button
+              role="tab"
+              aria-selected={activeView === "edit"}
+              className={activeView === "edit" ? "workspace-tab active" : "workspace-tab"}
+              onClick={() => setActiveView("edit")}
+            >
               {t("Modifica")}
             </button>
           </div>
-          {view === "create" ? (
-            <CreateSection
-              sectionRef={formRef}
-              status={status}
-              form={form}
-              setForm={setForm}
-              onError={setError}
-              onChange={poll}
-            />
-          ) : (
-            <EditSection
-              sectionRef={formRef}
-              status={status}
-              form={editForm}
-              setForm={setEditForm}
-              onSettings={saveSettings}
-              onError={setError}
-              onChange={poll}
-            />
+          {onOpenModels && (
+            <button className="btn compact" onClick={onOpenModels}>
+              {t("Modelli e motore")} ↗
+            </button>
           )}
-          <JobsSection activity={activity} onError={setError} onChange={poll} />
-          <GallerySection items={items} onReuse={reuse} onEdit={edit} onError={setError} onChange={refreshItems} />
-          <ModelsSection status={status} activity={activity} act={act} onUse={(model) => saveSettings(useSetting(model))} />
-          <SettingsSection status={status} onChange={saveSettings} />
-          <EngineSection status={status} activity={activity} act={act} onChange={saveSettings} />
-        </>
-      )}
+        </div>
+      </div>
+
+      <div className="workspace-body cols-2-wide">
+        <section className="pane">
+          <div className="pane-body">
+            {tab === "video" ? (
+              videoView === "create" ? (
+                <VideoCreateSection
+                  sectionRef={formRef}
+                  status={status}
+                  target={videoTarget}
+                  setTarget={setVideoTarget}
+                  form={videoForm}
+                  setForm={setVideoForm}
+                  cloudForm={cloudVideoForm}
+                  setCloudForm={setCloudVideoForm}
+                  onSettings={saveSettings}
+                  onRefresh={refresh}
+                  onError={setError}
+                  onChange={poll}
+                />
+              ) : (
+                <VideoEditSection
+                  sectionRef={formRef}
+                  status={status}
+                  form={videoEditForm}
+                  setForm={setVideoEditForm}
+                  onSettings={saveSettings}
+                  onRefresh={refresh}
+                  onError={setError}
+                  onChange={poll}
+                />
+              )
+            ) : view === "create" ? (
+              <CreateSection
+                sectionRef={formRef}
+                status={status}
+                target={createTarget}
+                setTarget={setCreateTarget}
+                form={form}
+                setForm={setForm}
+                cloudForm={cloudForm}
+                setCloudForm={setCloudForm}
+                onSettings={saveSettings}
+                onRefresh={refresh}
+                onError={setError}
+                onChange={poll}
+              />
+            ) : (
+              <EditSection
+                sectionRef={formRef}
+                status={status}
+                form={editForm}
+                setForm={setEditForm}
+                onSettings={saveSettings}
+                onRefresh={refresh}
+                onError={setError}
+                onChange={poll}
+              />
+            )}
+          </div>
+        </section>
+
+        <section className="pane">
+          <div className="pane-body">
+            <JobsSection activity={activity} onError={setError} onChange={poll} />
+            <GallerySection items={items} onReuse={reuse} onEdit={edit} onVideo={sendToVideo} onError={setError} onChange={refreshItems} />
+            {mode === "all" && (
+              <>
+                <ModelsSection status={status} activity={activity} act={act} onUse={(model) => saveSettings(useSetting(model))} />
+                <SettingsSection status={status} onChange={saveSettings} />
+                <EngineSection status={status} activity={activity} act={act} onChange={saveSettings} />
+              </>
+            )}
+          </div>
+        </section>
+      </div>
 
       {error && (
-        <p className="error pre" role="alert">
+        <p className="error pre workspace-error" role="alert">
           {tc(error)}
         </p>
       )}
@@ -393,29 +701,181 @@ export function MediaArea() {
 function CreateSection({
   sectionRef,
   status,
+  target,
+  setTarget,
   form,
   setForm,
+  cloudForm,
+  setCloudForm,
+  onSettings,
+  onRefresh,
   onError,
   onChange,
 }: {
   sectionRef: React.RefObject<HTMLElement | null>;
   status: MediaStatus;
+  target: MediaTarget;
+  setTarget: (target: MediaTarget) => void;
   form: Form | null;
   setForm: (form: Form) => void;
+  cloudForm: CloudCreateForm;
+  setCloudForm: (form: CloudCreateForm) => void;
+  onSettings: (patch: Partial<MediaSettings>) => void;
+  onRefresh: () => void;
   onError: (error: string | null) => void;
   onChange: () => void;
 }) {
   const readyModels = status.models.filter((m) => m.ready && m.uses.includes("createImage"));
   const model = form ? (readyModels.find((m) => m.id === form.model) ?? null) : null;
 
+  if (target === "cloud") {
+    const { provider, model: cloudModel } = resolveCloudSelection(status, cloudForm.providerId, cloudForm.model);
+    const updateCloud = (patch: Partial<CloudCreateForm>) => setCloudForm({ ...cloudForm, ...patch });
+    const pickCloudStart = async () => {
+      const picked = await open({
+        title: t("Scegli l'immagine di partenza"),
+        filters: [{ name: t("Immagini"), extensions: ["png", "jpg", "jpeg"] }],
+      });
+      if (typeof picked === "string") updateCloud({ initImage: picked });
+    };
+    const createCloud = async () => {
+      if (!provider || !cloudModel) return;
+      onError(null);
+      try {
+        await api.startImageJob({
+          model: cloudModel,
+          providerId: provider.id,
+          cloudFormat: cloudForm.format === "auto" ? null : cloudForm.format,
+          cloudQuality: cloudForm.quality === "auto" ? null : cloudForm.quality,
+          prompt: cloudForm.prompt,
+          negativePrompt: "",
+          width: 0,
+          height: 0,
+          count: Math.min(10, Math.max(1, cloudForm.count)),
+          seed: null,
+          steps: null,
+          cfg: null,
+          initImage: cloudForm.initImage,
+          strength: null,
+          memory: "auto",
+          mode: "create",
+          loras: [],
+        });
+      } catch (e) {
+        onError(String(e));
+      }
+      onChange();
+    };
+    const canSubmit = provider !== null && provider.hasKey && cloudModel !== "" && cloudForm.prompt.trim() !== "";
+    return (
+      <section className="section" ref={sectionRef}>
+        <h2>{t("Crea")}</h2>
+        <TargetToggle value={target} onChange={setTarget} />
+        <CloudModelFields
+          idPrefix="create"
+          status={status}
+          provider={provider}
+          model={cloudModel}
+          sendsImage={cloudForm.initImage !== null}
+          onSelect={(providerId, nextModel) =>
+            updateCloud({ providerId, model: nextModel, format: "auto", quality: "auto" })
+          }
+          onSettings={onSettings}
+          onRefresh={onRefresh}
+          onError={onError}
+        />
+        {provider && (
+          <>
+            <div className="field">
+              <label htmlFor="media-cloud-prompt">{t("Descrizione")}</label>
+              <textarea
+                id="media-cloud-prompt"
+                rows={3}
+                value={cloudForm.prompt}
+                placeholder={t("Che cosa vuoi vedere: soggetto, luogo, luce, stile…")}
+                onChange={(e) => updateCloud({ prompt: e.target.value })}
+              />
+            </div>
+            <div className="row media-numbers">
+              <div className="field">
+                <label htmlFor="media-cloud-format">{t("Formato")}</label>
+                <select
+                  id="media-cloud-format"
+                  value={cloudForm.format}
+                  onChange={(e) => updateCloud({ format: e.target.value })}
+                >
+                  {cloudFormatsFor(provider.service).map((f) => (
+                    <option key={f.id} value={f.id}>
+                      {t(f.label)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="media-cloud-quality">
+                  {provider.service === "openAi" ? t("Qualità") : t("Risoluzione")}
+                </label>
+                <select
+                  id="media-cloud-quality"
+                  value={cloudForm.quality}
+                  onChange={(e) => updateCloud({ quality: e.target.value })}
+                >
+                  {cloudQualitiesFor(provider.service).map((q) => (
+                    <option key={q.id} value={q.id}>
+                      {t(q.label)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="field">
+                <label htmlFor="media-cloud-count">{t("Quante immagini")}</label>
+                <input
+                  id="media-cloud-count"
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={cloudForm.count}
+                  onChange={(e) => updateCloud({ count: Math.max(1, Math.min(10, Number(e.target.value) || 1)) })}
+                />
+              </div>
+            </div>
+            <div className="field">
+              <span className="row">
+                <span>{t("Immagine di partenza")}</span>
+                {cloudForm.initImage ? (
+                  <>
+                    <span className="mono">{fileName(cloudForm.initImage)}</span>
+                    <button className="btn-link" onClick={() => updateCloud({ initImage: null })}>
+                      {t("Togli")}
+                    </button>
+                  </>
+                ) : (
+                  <button className="btn-link" onClick={pickCloudStart}>
+                    {t("Scegli…")}
+                  </button>
+                )}
+              </span>
+            </div>
+            <div className="row">
+              <button className="btn primary" disabled={!canSubmit} onClick={createCloud}>
+                {t("Crea")}
+              </button>
+            </div>
+          </>
+        )}
+      </section>
+    );
+  }
+
   if (status.active === null || !form || !model) {
     return (
       <section className="section" ref={sectionRef}>
         <h2>{t("Crea")}</h2>
+        <TargetToggle value={target} onChange={setTarget} />
         <div className="estimate bad">
           {status.active === null
-            ? t("Per creare immagini installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello.")
-            : t("Scarica un modello di immagini (qui sotto, in Modelli).")}
+            ? t("Per creare immagini in locale installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello, oppure passa a Servizio cloud.")
+            : t("Scarica un modello di immagini (qui sotto, in Modelli), oppure passa a Servizio cloud.")}
         </div>
       </section>
     );
@@ -447,6 +907,7 @@ function CreateSection({
   return (
     <section className="section" ref={sectionRef}>
       <h2>{t("Crea")}</h2>
+      <TargetToggle value={target} onChange={setTarget} />
       <div className="field">
         <label htmlFor="media-model">{t("Modello")}</label>
         <select
@@ -688,13 +1149,27 @@ function jobLabel(job: MediaJob): string {
       return t("In coda");
     case "running": {
       const stage = STAGE_LABEL[job.stage] ? t(STAGE_LABEL[job.stage]) : t("Al lavoro");
-      const image = job.request.count > 1 ? ` · ${t("immagine {n} di {total}", { n: Math.max(1, job.image), total: job.request.count })}` : "";
+      const isVideoMulti = job.request.mode === "editVideo" || job.request.mode === "extendVideo";
+      const image =
+        job.request.count > 1
+          ? ` · ${
+              isVideoMulti
+                ? t("pezzo {n} di {total}", { n: Math.max(1, job.image), total: job.request.count })
+                : t("immagine {n} di {total}", { n: Math.max(1, job.image), total: job.request.count })
+            }`
+          : "";
       const step =
         job.stage === "sampling" && job.steps > 0
           ? ` · ${t("passo {step} di {steps}", { step: job.step, steps: job.steps })}`
           : job.stage === "upscaling" && job.steps > 0
-            ? ` · ${t("riquadro {step} di {steps}", { step: job.step, steps: job.steps })}`
-            : "";
+            ? ` · ${
+                job.request.mode === "upscaleVideo"
+                  ? t("fotogramma {step} di {steps}", { step: job.step, steps: job.steps })
+                  : t("riquadro {step} di {steps}", { step: job.step, steps: job.steps })
+              }`
+            : job.progressPercent != null
+              ? ` · ${job.progressPercent}%`
+              : "";
       return `${stage}${image}${step}`;
     }
     case "done":
@@ -707,13 +1182,15 @@ function jobLabel(job: MediaJob): string {
 }
 
 function jobPercent(job: MediaJob): number {
-  if (job.phase !== "running" || job.steps === 0) return 0;
+  if (job.phase !== "running") return 0;
+  if (job.progressPercent != null) return Math.min(100, Math.max(0, job.progressPercent));
+  if (job.steps === 0) return 0;
   const count = Math.max(1, job.request.count);
   const image = Math.max(0, job.image - 1);
   const step =
     job.stage === "sampling" || job.stage === "upscaling"
       ? job.step
-      : job.stage === "decoding" || job.stage === "vae_decode"
+      : job.stage === "decoding" || job.stage === "vae_decode" || job.stage === "encoding"
         ? job.steps
         : 0;
   return Math.min(100, Math.round(((image + step / job.steps) / count) * 100));
@@ -791,7 +1268,7 @@ function JobCard({
                 : job.request.prompt}
           </strong>{" "}
           <span className="dim">
-            · {job.modelName}
+            {job.origin !== "local" && `· ${job.origin} `}· {job.modelName}
             {job.request.prompt !== "" && modeLabel(job.request) && ` · ${modeLabel(job.request)}`} · {jobLabel(job)}
             {job.phase === "running" && job.estimateSecs !== null && ` · ${t("{done} di circa {total}", { done: duration(job.elapsedSecs), total: duration(job.estimateSecs) })}`}
             {job.offload && ` · ${t("pesi in RAM")}`}
@@ -817,6 +1294,7 @@ function JobCard({
         </span>
       </div>
       {job.error && <div className="pre">{tc(job.error)}</div>}
+      {job.notice && <div className="dim note block pre">{tc(job.notice)}</div>}
       {choice && (
         <div className="row media-memory-choice">
           {choice.canFreeGpu && (
@@ -840,7 +1318,7 @@ function JobCard({
           )}
           {choice.offloadRamBytes > choice.ramAvailableBytes && (
             <span className="dim note block">
-              {t("Con la RAM servono circa {need} e ne sono liberi {free}: Windows userà il file di paging, molto più lento.", {
+              {t("Con la RAM servono circa {need} e ne sono liberi {free}: il sistema userà la memoria su disco (swap/paging), molto più lenta.", {
                 need: size(choice.offloadRamBytes),
                 free: size(choice.ramAvailableBytes),
               })}
@@ -870,12 +1348,14 @@ function GallerySection({
   items,
   onReuse,
   onEdit,
+  onVideo,
   onError,
   onChange,
 }: {
   items: MediaItem[];
   onReuse: (item: MediaItem, asStart: boolean) => void;
   onEdit: (item: MediaItem) => void;
+  onVideo: (item: MediaItem) => void;
   onError: (error: string | null) => void;
   onChange: () => void;
 }) {
@@ -893,7 +1373,11 @@ function GallerySection({
   };
 
   const remove = async (target: MediaItem) => {
-    if (!(await confirmAction(t("Eliminare questa immagine? Il file viene cancellato dal disco.")))) return;
+    const msgText =
+      target.kind === "video"
+        ? t("Eliminare questo video? Il file viene cancellato dal disco.")
+        : t("Eliminare questa immagine? Il file viene cancellato dal disco.");
+    if (!(await confirmAction(msgText))) return;
     if (selected === target.id) setSelected(null);
     run(() => api.deleteMediaItem(target.id));
   };
@@ -901,8 +1385,18 @@ function GallerySection({
   return (
     <section className="section">
       <h2>{t("Galleria")}</h2>
-      {items.length === 0 && <p className="dim note">{t("Le immagini create compaiono qui.")}</p>}
-      {item && <GalleryDetail item={item} onReuse={onReuse} onEdit={() => onEdit(item)} onReveal={() => run(() => api.revealMediaItem(item.id))} onDelete={() => remove(item)} onClose={() => setSelected(null)} />}
+      {items.length === 0 && <p className="dim note">{t("Le immagini e i video creati compaiono qui.")}</p>}
+      {item && (
+        <GalleryDetail
+          item={item}
+          onReuse={onReuse}
+          onEdit={() => onEdit(item)}
+          onVideo={() => onVideo(item)}
+          onReveal={() => run(() => api.revealMediaItem(item.id))}
+          onDelete={() => remove(item)}
+          onClose={() => setSelected(null)}
+        />
+      )}
       <div className="media-grid">
         {items.map((i) => (
           <button
@@ -911,7 +1405,14 @@ function GallerySection({
             title={i.prompt}
             onClick={() => setSelected(i.id === selected ? null : i.id)}
           >
-            {i.exists ? <Thumbnail id={i.id} alt={i.prompt} /> : <span className="dim">{t("File non trovato")}</span>}
+            {i.exists ? (
+              <>
+                <Thumbnail id={i.id} alt={i.prompt} isVideo={i.kind === "video"} />
+                {i.kind === "video" && <span className="media-thumb-badge">{t("Video")}</span>}
+              </>
+            ) : (
+              <span className="dim">{t("File non trovato")}</span>
+            )}
           </button>
         ))}
       </div>
@@ -920,8 +1421,9 @@ function GallerySection({
 }
 
 /** Una miniatura che si carica quando arriva sullo schermo. */
-function Thumbnail({ id, alt }: { id: number; alt: string }) {
+function Thumbnail({ id, alt, isVideo }: { id: number; alt: string; isVideo: boolean }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
 
   useEffect(() => {
@@ -941,8 +1443,9 @@ function Thumbnail({ id, alt }: { id: number; alt: string }) {
           }
           created = next;
           setUrl(next);
+          setLoaded(true);
         })
-        .catch(() => {});
+        .catch(() => !cancelled && setLoaded(true));
     });
     observer.observe(element);
     return () => {
@@ -952,13 +1455,22 @@ function Thumbnail({ id, alt }: { id: number; alt: string }) {
     };
   }, [id]);
 
-  return <span ref={ref}>{url ? <img src={url} alt={alt} loading="lazy" /> : null}</span>;
+  return (
+    <span ref={ref}>
+      {url ? (
+        <img src={url} alt={alt} loading="lazy" />
+      ) : loaded && isVideo ? (
+        <span className="media-thumb-video">{alt.slice(0, 48) || t("Video")}</span>
+      ) : null}
+    </span>
+  );
 }
 
 function GalleryDetail({
   item,
   onReuse,
   onEdit,
+  onVideo,
   onReveal,
   onDelete,
   onClose,
@@ -966,18 +1478,23 @@ function GalleryDetail({
   item: MediaItem;
   onReuse: (item: MediaItem, asStart: boolean) => void;
   onEdit: () => void;
+  onVideo: () => void;
   onReveal: () => void;
   onDelete: () => void;
   onClose: () => void;
 }) {
   const [url, setUrl] = useState<string | null>(null);
+  const [videoFailed, setVideoFailed] = useState(false);
+  const isVideo = item.kind === "video";
+  const isSequence = isVideo && !item.path.toLowerCase().endsWith(".mp4");
 
   useEffect(() => {
     let created: string | null = null;
     let cancelled = false;
-    if (item.exists) {
-      api
-        .mediaItemImage(item.id)
+    setVideoFailed(false);
+    if (item.exists && !isSequence) {
+      const loader = isVideo ? api.mediaItemVideo(item.id) : api.mediaItemImage(item.id);
+      loader
         .then((next) => {
           if (cancelled) {
             if (next) URL.revokeObjectURL(next);
@@ -993,12 +1510,35 @@ function GalleryDetail({
       if (created) URL.revokeObjectURL(created);
       setUrl(null);
     };
-  }, [item.id, item.exists]);
+  }, [item.id, item.exists, isVideo, isSequence]);
 
   const request = item.request ?? {};
   return (
     <div className="media-detail">
-      {url && <img src={url} alt={item.prompt} />}
+      {url &&
+        (isVideo ? (
+          videoFailed ? (
+            <div className="estimate">
+              {t("Impossibile riprodurre il video nell'app (codec non disponibile nel sistema): aprilo dalla cartella.")}
+            </div>
+          ) : (
+            <video
+              src={url}
+              controls
+              playsInline
+              loop
+              aria-label={item.prompt || t("Video")}
+              onError={() => setVideoFailed(true)}
+            />
+          )
+        ) : (
+          <img src={url} alt={item.prompt} />
+        ))}
+      {isSequence && item.exists && (
+        <div className="estimate">
+          {t("Video salvato come sequenza di PNG: apri la cartella per vedere tutti i fotogrammi.")}
+        </div>
+      )}
       <div className="media-detail-info">
         {item.prompt && <p>{item.prompt}</p>}
         {item.negativePrompt && (
@@ -1007,11 +1547,16 @@ function GalleryDetail({
           </p>
         )}
         <p className="dim">
-          {item.modelName} · {item.width} × {item.height}
+          {item.origin !== "local" && `${item.origin} · `}
+          {item.modelName}
+          {item.width > 0 && item.height > 0 && ` · ${item.width} × ${item.height}`}
+          {request.durationSecs != null && ` · ${t("{s} s", { s: request.durationSecs })}`}
+          {request.fps != null && ` · ${request.fps} fps`}
           {item.seed !== null && ` · ${t("seme {seed}", { seed: item.seed })}`}
           {request.steps != null && ` · ${t("{n} passi", { n: request.steps })}`}
           {request.cfg != null && ` · ${t("guidance {cfg}", { cfg: request.cfg })}`}
           {request.initImage && ` · ${t("da un'immagine di partenza")}`}
+          {request.endImage && ` · ${t("con ultimo fotogramma")}`}
           {modeLabel(request) && ` · ${modeLabel(request)}`}
           {(request.loras?.length ?? 0) > 0 && ` · ${t("con {n} LoRA", { n: request.loras!.length })}`}
         </p>
@@ -1025,9 +1570,14 @@ function GalleryDetail({
               {t("Modifica")}
             </button>
           )}
-          {item.exists && (
+          {item.exists && !isVideo && (
             <button className="btn" onClick={() => onReuse(item, true)}>
               {t("Usa come partenza")}
+            </button>
+          )}
+          {item.exists && !isVideo && (
+            <button className="btn" onClick={onVideo}>
+              {t("Usa per video")}
             </button>
           )}
           {item.exists && (
@@ -1063,6 +1613,8 @@ const MODEL_GROUPS: { use: ModelUse; title: string }[] = [
   { use: "editImage", title: msg("Per modificare a parole") },
   { use: "inpaint", title: msg("Per rifare una zona e allargare") },
   { use: "upscale", title: msg("Per ingrandire") },
+  { use: "createVideo", title: msg("Per creare video") },
+  { use: "editVideo", title: msg("Per modificare video") },
 ];
 
 function ModelsSection({
@@ -1169,9 +1721,14 @@ function ModelRow({
         ) : (
           <span className="dim note block">
             {t("Licenza")}:{" "}
-            <a href={model.licenseUrl} target="_blank" rel="noreferrer">
+            <button
+              type="button"
+              className="btn-link"
+              title={model.licenseUrl}
+              onClick={() => api.openExternal(model.licenseUrl).catch(() => {})}
+            >
               {model.license}
-            </a>
+            </button>
             {!model.commercial && <strong> · {t("uso commerciale vietato")}</strong>}
             {partial && ` · ${t("alcuni file ci sono già")}`}
           </span>
@@ -1257,6 +1814,12 @@ function SettingsSection({
   onChange: (patch: Partial<MediaSettings>) => void;
 }) {
   const settings = status.settings;
+  const readyCloud = status.cloudProviders.filter((p) => p.hasKey && p.models.length > 0);
+  const toolCloudProvider = readyCloud.find((p) => p.id === settings.toolProviderId) ?? null;
+  const toolCloudModel =
+    toolCloudProvider?.models.find((m) => m.id === settings.toolCloudModel)?.id ??
+    toolCloudProvider?.models[0]?.id ??
+    "";
   const pickFolder = async () => {
     const picked = await open({ directory: true, title: t("Scegli la cartella per le immagini") });
     if (typeof picked === "string") onChange({ outputDir: picked });
@@ -1264,6 +1827,49 @@ function SettingsSection({
   return (
     <section className="section">
       <h2>{t("Impostazioni")}</h2>
+      <div className="field">
+        <label htmlFor="media-tool-target">{t("Strumenti in chat, agenti e companion (create_image / edit_image)")}</label>
+        <div className="row">
+          <select
+            id="media-tool-target"
+            value={toolCloudProvider?.id ?? ""}
+            onChange={(e) => {
+              const id = e.target.value;
+              if (!id) {
+                onChange({ toolProviderId: null, toolCloudModel: null });
+              } else {
+                const chosen = readyCloud.find((p) => p.id === id);
+                onChange({ toolProviderId: id, toolCloudModel: chosen?.models[0]?.id ?? null });
+              }
+            }}
+          >
+            <option value="">{t("Questo PC (modelli scelti nella pagina)")}</option>
+            {readyCloud.map((p) => (
+              <option key={p.id} value={p.id}>
+                {t("{name} (servizio cloud)", { name: p.name })}
+              </option>
+            ))}
+          </select>
+          {toolCloudProvider && (
+            <select
+              aria-label={t("Modello cloud per gli strumenti")}
+              value={toolCloudModel}
+              onChange={(e) => onChange({ toolCloudModel: e.target.value || null })}
+            >
+              {toolCloudProvider.models.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
+        <span className="dim note">
+          {toolCloudProvider
+            ? t("Con un servizio cloud, descrizione e immagini lasciano il PC: ogni chiamata chiede sempre conferma prima di partire.")
+            : t("Usa i modelli locali scelti in questa pagina, senza internet. Le immagini create compaiono in chat e finiscono nella galleria.")}
+        </span>
+      </div>
       <div className="field">
         <span>{t("Cartella delle immagini")}</span>
         <span className="row">

@@ -80,9 +80,10 @@ impl Core {
         if let Some(&known) = self.transcription.has_nvidia.get() {
             return known;
         }
-        let found = tokio::task::spawn_blocking(|| sysmon::snapshot().gpu.is_some())
-            .await
-            .unwrap_or(false);
+        let found =
+            tokio::task::spawn_blocking(|| sysmon::snapshot().gpu.is_some_and(|g| g.is_nvidia()))
+                .await
+                .unwrap_or(false);
         *self.transcription.has_nvidia.get_or_init(|| found)
     }
 
@@ -92,10 +93,11 @@ impl Core {
         let settings = self.transcription_settings();
         let data_dir = self.data_dir.clone();
         let extra = settings.extra_models.clone();
+        let extra_engines = settings.extra_engines.clone();
         let (engines, models) = tokio::task::spawn_blocking(move || {
             (
                 whisper::installed(&data_dir),
-                whisper_models(&data_dir, &extra),
+                whisper_models(&data_dir, &extra, &extra_engines),
             )
         })
         .await
@@ -103,13 +105,14 @@ impl Core {
         let active = whisper::find(&self.data_dir, settings.variant).map(|e| e.dir_name);
         TranscriptionStatus {
             build: whisper::WHISPER_CPP_BUILD,
-            recommended: if has_nvidia {
+            recommended: if has_nvidia && !WhisperVariant::Cuda.files().is_empty() {
                 WhisperVariant::Cuda
             } else {
                 WhisperVariant::Cpu
             },
             variants: WhisperVariant::ALL
                 .into_iter()
+                .filter(|variant| !variant.files().is_empty())
                 .map(|variant| WhisperVariantInfo {
                     variant,
                     download_bytes: variant.download_bytes(),
@@ -168,6 +171,12 @@ impl Core {
         variant: WhisperVariant,
         on_progress: impl FnMut(install::Progress),
     ) -> Result<()> {
+        let files = variant.files();
+        if files.is_empty() {
+            return Err(Error::msg(
+                "Questa variante di whisper.cpp non è disponibile per questo sistema.",
+            ));
+        }
         let bin_dir = whisper::bin_dir(&self.data_dir);
         let target = bin_dir.join(variant.dir_name());
         // Il server acceso userebbe i file che si stanno sostituendo; finché
@@ -181,7 +190,7 @@ impl Core {
             &bin_dir,
             &variant.dir_name(),
             &WhisperVariant::release_url(),
-            variant.files(),
+            files,
             on_progress,
         )
         .await?;
@@ -432,10 +441,20 @@ impl Core {
 
     /// Aggiunge un modello già scaricato, scelto dall'utente. Diventa quello in uso.
     pub fn add_whisper_model(&self, path: &str) -> Result<()> {
+        self.add_whisper_model_with_engine(path, None)
+    }
+
+    /// Aggiunge un modello di trascrizione locale (Whisper `.bin` o Parakeet `.bin`/`.gguf`),
+    /// con eventuale scelta esplicita del motore. Diventa quello in uso.
+    pub fn add_whisper_model_with_engine(
+        &self,
+        path: &str,
+        engine: Option<whisper::ModelEngine>,
+    ) -> Result<()> {
         let file = Path::new(path);
-        if !file.is_file() || !whisper::looks_like_model(file) {
+        if !file.is_file() || !whisper::looks_like_transcription_model(file, engine) {
             return Err(Error::msg(
-                "Questo file non è un modello di whisper.cpp (ggml-….bin).",
+                "Questo file non è un modello di trascrizione supportato (Whisper ggml .bin oppure Parakeet .bin/.gguf).",
             ));
         }
         let mut settings = self.transcription_settings();
@@ -443,14 +462,22 @@ impl Core {
         if !owned && !settings.extra_models.iter().any(|m| m == path) {
             settings.extra_models.push(path.to_string());
         }
+        if let Some(eng) = engine {
+            settings.extra_engines.insert(path.to_string(), eng);
+        }
         settings.model = Some(path.to_string());
         self.set_transcription_settings(&settings)
     }
 
     /// Il file sta direttamente nella cartella dei modelli dell'app (un
-    /// percorso con `..` non inganna: conta la cartella che lo contiene).
+    /// percorso con `..` o grafia diversa su Windows non inganna: si confrontano
+    /// i percorsi canonici).
     fn owns_whisper_model(&self, file: &Path) -> bool {
-        file.parent() == Some(whisper::models_dir(&self.data_dir).as_path())
+        let models_dir = whisper::models_dir(&self.data_dir);
+        match (file.canonicalize(), models_dir.canonicalize()) {
+            (Ok(real_file), Ok(real_dir)) => real_file.parent() == Some(real_dir.as_path()),
+            _ => file.parent() == Some(models_dir.as_path()),
+        }
     }
 
     /// Toglie un modello: quelli scaricati dall'app si cancellano dal disco,
@@ -461,9 +488,12 @@ impl Core {
         let file = Path::new(path);
         let owned = self.owns_whisper_model(file);
         if owned {
-            if !whisper::looks_like_model(file) {
+            if !whisper::looks_like_transcription_model(
+                file,
+                settings.extra_engines.get(path).copied(),
+            ) {
                 return Err(Error::msg(
-                    "Questo file non è un modello di whisper.cpp (ggml-….bin).",
+                    "Questo file non è un modello di trascrizione supportato (Whisper ggml .bin oppure Parakeet .bin/.gguf).",
                 ));
             }
             std::fs::remove_file(file)?;
@@ -473,6 +503,7 @@ impl Core {
             ));
         }
         settings.extra_models.retain(|m| m != path);
+        settings.extra_engines.remove(path);
         for slot in [
             &mut settings.model,
             &mut settings.chat_model,
@@ -1010,12 +1041,20 @@ impl Core {
         let installed = whisper::find(&self.data_dir, settings.variant).ok_or_else(|| {
             Error::msg("whisper.cpp non è installato: installalo dalla pagina Trascrizione.")
         })?;
-        let downloaded: Vec<String> = whisper_models(&self.data_dir, &settings.extra_models)
-            .into_iter()
-            .filter_map(|m| m.path)
-            .collect();
+        let downloaded: Vec<String> = whisper_models(
+            &self.data_dir,
+            &settings.extra_models,
+            &settings.extra_engines,
+        )
+        .into_iter()
+        .filter_map(|m| m.path)
+        .collect();
         let model = model_for_use(settings, attachment, &downloaded)?;
-        let engine = whisper::engine_of(&model);
+        let engine = settings
+            .extra_engines
+            .get(&model)
+            .copied()
+            .unwrap_or_else(|| whisper::engine_of(&model));
         let exe = match engine {
             whisper::ModelEngine::Whisper => installed.exe,
             whisper::ModelEngine::Parakeet => whisper::parakeet_exe(&installed.exe)
@@ -1152,7 +1191,11 @@ pub(crate) fn model_for_use(
 
 /// I modelli del catalogo (scaricati o no), quelli trovati nella cartella
 /// dell'app e quelli aggiunti a mano.
-fn whisper_models(data_dir: &Path, extra: &[String]) -> Vec<WhisperModelInfo> {
+fn whisper_models(
+    data_dir: &Path,
+    extra: &[String],
+    extra_engines: &std::collections::BTreeMap<String, whisper::ModelEngine>,
+) -> Vec<WhisperModelInfo> {
     let dir = whisper::models_dir(data_dir);
     let mut out: Vec<WhisperModelInfo> = whisper::CATALOG
         .iter()
@@ -1182,11 +1225,16 @@ fn whisper_models(data_dir: &Path, extra: &[String]) -> Vec<WhisperModelInfo> {
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
-            p.extension().is_some_and(|e| e == "bin")
+            p.extension().is_some_and(|e| e == "bin" || e == "gguf")
                 && p.file_name()
                     .and_then(|n| n.to_str())
                     .is_some_and(|n| !known.contains(&n))
-                && whisper::looks_like_model(p)
+                && whisper::looks_like_transcription_model(
+                    p,
+                    extra_engines
+                        .get(&p.to_string_lossy().into_owned())
+                        .copied(),
+                )
         })
         .collect();
     found.sort();
@@ -1197,11 +1245,16 @@ fn whisper_models(data_dir: &Path, extra: &[String]) -> Vec<WhisperModelInfo> {
     for (path, owned) in others {
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
         let text = path.to_string_lossy().into_owned();
+        let engine = extra_engines
+            .get(&text)
+            .copied()
+            .unwrap_or_else(|| whisper::engine_of(&text));
+        let translates = engine == whisper::ModelEngine::Whisper && whisper::translates(&text);
         out.push(WhisperModelInfo {
             name: whisper::model_name(&text),
             catalog_id: None,
-            engine: whisper::engine_of(&text),
-            translates: whisper::translates(&text),
+            engine,
+            translates,
             path: path.is_file().then_some(text),
             size_bytes: size,
             owned,

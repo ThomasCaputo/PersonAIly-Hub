@@ -8,7 +8,11 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Message, ToolCall } from "../api";
 
-vi.mock("@tauri-apps/api/core", () => ({ invoke: async () => null, Channel: class {} }));
+const invokeMock = vi.fn(async (cmd: string) => {
+  if (cmd === "media_item_image") return new Uint8Array([137, 80, 78, 71]).buffer;
+  return null;
+});
+vi.mock("@tauri-apps/api/core", () => ({ invoke: invokeMock, Channel: class {} }));
 vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({}) }));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ open: async () => null, save: async () => null }));
 
@@ -74,5 +78,33 @@ describe("ToolResult", () => {
     const calls = callsById([message({ role: "assistant", toolCalls: [{ id: "a", name: "n", arguments: {} }] })]);
     expect(calls.get("a")?.name).toBe("n");
     expect(calls.get("b")).toBeUndefined();
+  });
+
+  it("mostra subito in chat l'immagine creata da create_image", async () => {
+    invokeMock.mockClear();
+    const createObj = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:img-42");
+    const revokeObj = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const call: ToolCall = { id: "c1", name: "create_image", arguments: { prompt: "un pino" } };
+    const el = render(
+      message({
+        toolName: "create_image",
+        content: "Creata l'immagine media:42 (1024×1024, modello: Z-Image Turbo Q4_K).",
+        mediaIds: [42],
+      }),
+      call,
+    );
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    const img = el.querySelector<HTMLImageElement>(".tool-media-image");
+    expect(img).not.toBeNull();
+    expect(img!.getAttribute("src")).toBe("blob:img-42");
+    const revealBtn = el.querySelector<HTMLButtonElement>(".tool-media-card button");
+    expect(revealBtn?.textContent).toBe("Mostra nella cartella");
+    await act(async () => revealBtn!.click());
+    expect(invokeMock).toHaveBeenCalledWith("reveal_media_item", { id: 42 });
+    createObj.mockRestore();
+    revokeObj.mockRestore();
   });
 });

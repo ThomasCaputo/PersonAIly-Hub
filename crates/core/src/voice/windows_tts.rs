@@ -159,14 +159,21 @@ pub fn parse_wav(bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
         let len = u32_at(at + 4).ok_or_else(bad)? as usize;
         let body = at + 8;
         if id == b"fmt " {
+            if len < 16 || body.checked_add(len).is_none_or(|end| end > bytes.len()) {
+                return Err(bad());
+            }
             let tag = u16_at(body).ok_or_else(bad)?;
             let channels = u16_at(body + 2).ok_or_else(bad)?.max(1);
             let rate = u32_at(body + 4).ok_or_else(bad)?;
+            if rate == 0 || rate > 384_000 {
+                return Err(bad());
+            }
             let bits = u16_at(body + 14).ok_or_else(bad)?;
             format = Some((tag, channels, rate, bits));
         } else if id == b"data" {
             let (tag, channels, rate, bits) = format.ok_or_else(bad)?;
-            let data = &bytes[body..(body + len).min(bytes.len())];
+            let end = body.saturating_add(len).min(bytes.len());
+            let data = &bytes[body..end];
             let channels = usize::from(channels);
             let samples: Vec<f32> = match (tag, bits) {
                 (1, 16) => data
@@ -198,7 +205,10 @@ pub fn parse_wav(bytes: &[u8]) -> Result<(Vec<f32>, u32)> {
             return Ok((samples, rate));
         }
         // I blocchi hanno lunghezza pari.
-        at = body + len + (len & 1);
+        let Some(next) = body.checked_add(len).and_then(|n| n.checked_add(len & 1)) else {
+            break;
+        };
+        at = next;
     }
     Err(bad())
 }

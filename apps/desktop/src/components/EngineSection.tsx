@@ -9,6 +9,27 @@ import {
   type Preferences,
 } from "../api";
 import { locale, msg, t, tc, tn } from "../i18n";
+import { InfoTip } from "./InfoTip";
+
+type ActiveInstall = {
+  kind: EngineVariant | "update" | null;
+  progress: InstallProgress | null;
+  error: string | null;
+  doneRev: number;
+};
+
+/**
+ * Stato dell'installazione di llama.cpp condiviso a livello di modulo:
+ * cambiando pagina mentre il download è in corso e tornando indietro,
+ * l'avanzamento resta visibile senza mostrare errori falsi.
+ */
+let activeInstall: ActiveInstall = { kind: null, progress: null, error: null, doneRev: 0 };
+const installListeners = new Set<() => void>();
+
+function setActiveInstall(patch: Partial<ActiveInstall>) {
+  activeInstall = { ...activeInstall, ...patch };
+  installListeners.forEach((fn) => fn());
+}
 
 const VARIANT_LABEL: Record<EngineVariant, string> = {
   cuda: msg("per GPU NVIDIA (CUDA)"),
@@ -27,14 +48,16 @@ const IDLE_CHOICES = [0, 5, 15, 30, 60, 120];
 export function EngineSection() {
   const [status, setStatus] = useState<EngineStatus | null>(null);
   const [choice, setChoice] = useState<EngineVariant | null>(null);
-  const [installing, setInstalling] = useState<EngineVariant | "update" | null>(null);
-  const [progress, setProgress] = useState<InstallProgress | null>(null);
+  const [installState, setInstallState] = useState<ActiveInstall>(activeInstall);
   const [preferences, setPreferences] = useState<Preferences | null>(null);
   const [error, setError] = useState<string | null>(null);
   // Build più recente su GitHub (ADR 0038).
   const [update, setUpdate] = useState<EngineUpdate | null>(null);
   const [checking, setChecking] = useState(false);
   const [updateError, setUpdateError] = useState<string | null>(null);
+
+  const installing = installState.kind;
+  const progress = installState.progress;
 
   const refresh = useCallback(() => {
     api
@@ -45,6 +68,19 @@ export function EngineSection() {
       })
       .catch((e) => setError(String(e)));
   }, []);
+
+  useEffect(() => {
+    const sync = () => setInstallState({ ...activeInstall });
+    installListeners.add(sync);
+    sync();
+    return () => {
+      installListeners.delete(sync);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (installState.doneRev > 0) refresh();
+  }, [installState.doneRev, refresh]);
 
   const checkUpdate = useCallback(async (force: boolean) => {
     setChecking(true);
@@ -79,34 +115,37 @@ export function EngineSection() {
   const pickedSize = status.variants.find((v) => v.variant === picked)?.downloadBytes ?? status.downloadBytes;
 
   const install = async (variant: EngineVariant) => {
+    if (activeInstall.kind !== null) return;
     setError(null);
-    setInstalling(variant);
-    setProgress({ phase: "download", doneBytes: 0, totalBytes: pickedSize });
+    setActiveInstall({
+      kind: variant,
+      progress: { phase: "download", doneBytes: 0, totalBytes: pickedSize },
+      error: null,
+    });
     try {
-      await api.installEngine(variant, setProgress);
+      await api.installEngine(variant, (p) => setActiveInstall({ progress: p }));
     } catch (e) {
-      setError(String(e));
+      setActiveInstall({ error: String(e) });
     } finally {
-      setInstalling(null);
-      setProgress(null);
-      refresh();
+      setActiveInstall({ kind: null, progress: null, doneRev: activeInstall.doneRev + 1 });
     }
   };
 
   const installUpdate = async () => {
-    if (!update) return;
+    if (!update || activeInstall.kind !== null) return;
     setError(null);
-    setInstalling("update");
-    setProgress({ phase: "download", doneBytes: 0, totalBytes: update.downloadBytes });
+    setActiveInstall({
+      kind: "update",
+      progress: { phase: "download", doneBytes: 0, totalBytes: update.downloadBytes },
+      error: null,
+    });
     try {
-      await api.installEngineUpdate(setProgress);
+      await api.installEngineUpdate((p) => setActiveInstall({ progress: p }));
       await checkUpdate(false);
     } catch (e) {
-      setError(String(e));
+      setActiveInstall({ error: String(e) });
     } finally {
-      setInstalling(null);
-      setProgress(null);
-      refresh();
+      setActiveInstall({ kind: null, progress: null, doneRev: activeInstall.doneRev + 1 });
     }
   };
 
@@ -272,8 +311,15 @@ export function EngineSection() {
       )}
 
       {preferences && (
-        <div className="field">
-          <label htmlFor="idle-unload">{t("Scarica il modello dalla memoria")}</label>
+        <div className="field-inline">
+          <label htmlFor="idle-unload">
+            {t("Scarica il modello dalla memoria")}
+            <InfoTip
+              text={t(
+                "Libera VRAM e RAM quando il modello non serve, anche con la finestra chiusa. Lo ricarichi dalla scheda del modello.",
+              )}
+            />
+          </label>
           <select
             id="idle-unload"
             value={preferences.idleUnloadMinutes}
@@ -288,34 +334,32 @@ export function EngineSection() {
               </option>
             ))}
           </select>
-          <span className="dim note">
-            {t(
-              "Libera VRAM e RAM quando il modello non serve, anche con la finestra chiusa. Lo ricarichi dalla scheda del modello.",
-            )}
-          </span>
         </div>
       )}
 
       {preferences && (
         <div className="field">
-          <label className="check">
+          <label className="switch-row">
+            <span className="switch-label">
+              {t("Più modelli locali insieme")}
+              <InfoTip
+                text={t(
+                  "«Carica» aggiunge il modello accanto a quelli già caricati, finché entra nella memoria di questo PC, tenendo un margine per il sistema. Spento, caricare un modello sostituisce quello di prima.",
+                )}
+              />
+            </span>
             <input
               type="checkbox"
               checked={preferences.multiModel}
               onChange={(e) => saveMulti({ multiModel: e.target.checked })}
             />
-            <span>
-              <strong>{t("Più modelli locali insieme")}</strong>
-              <span className="dim note block">
-                {t(
-                  "«Carica» aggiunge il modello accanto a quelli già caricati, finché entra nella memoria di questo PC, tenendo un margine per il sistema. Spento, caricare un modello sostituisce quello di prima.",
-                )}
-              </span>
-            </span>
           </label>
           {preferences.multiModel && (
-            <div className="row">
-              <label htmlFor="max-local-models">{t("Al massimo")}</label>
+            <div className="field-inline">
+              <label htmlFor="max-local-models">
+                {t("Al massimo")}
+                <InfoTip text={t("Vuoto: decide la memoria. Utile per tenere libera la VRAM per altro.")} />
+              </label>
               <input
                 id="max-local-models"
                 type="number"
@@ -325,13 +369,12 @@ export function EngineSection() {
                 value={preferences.maxLocalModels || ""}
                 onChange={(e) => saveMulti({ maxLocalModels: Math.max(0, Math.min(16, Math.round(Number(e.target.value)) || 0)) })}
               />
-              <span className="dim note">{t("Vuoto: decide la memoria. Utile per tenere libera la VRAM per altro.")}</span>
             </div>
           )}
         </div>
       )}
 
-      {error && <p className="error pre" role="alert">{tc(error)}</p>}
+      {(error ?? installState.error) && <p className="error pre" role="alert">{tc(error ?? installState.error ?? "")}</p>}
     </section>
   );
 }

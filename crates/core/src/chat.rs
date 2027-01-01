@@ -96,6 +96,8 @@ pub enum ChatEvent {
         /// L'errore del primo modello, accorciato.
         reason: String,
     },
+    /// Uno strumento ha creato o modificato un'immagine in galleria (ADR 0040).
+    Media { id: i64 },
 }
 
 /// Esito di una generazione.
@@ -432,7 +434,11 @@ fn apply_chunk(
                 .into_iter()
                 .flatten()
             {
+                const MAX_TOOL_CALLS: usize = 256;
                 let index = piece.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                if index >= MAX_TOOL_CALLS {
+                    continue;
+                }
                 if calls.len() <= index {
                     calls.resize_with(index + 1, PartialCall::default);
                 }
@@ -542,6 +548,10 @@ pub(crate) struct SseParser {
 }
 
 impl SseParser {
+    /// Limite massimo di una singola riga SSE non ancora terminata da `\n`,
+    /// per impedire esaurimento della memoria su stream anomali o malevoli.
+    const MAX_LINE_BYTES: usize = 16 * 1024 * 1024;
+
     pub(crate) fn push(&mut self, chunk: &[u8]) -> Vec<String> {
         self.buffer.extend_from_slice(chunk);
         let mut out = Vec::new();
@@ -551,6 +561,9 @@ impl SseParser {
             if let Some(data) = line.trim_end().strip_prefix("data:") {
                 out.push(data.trim_start().to_string());
             }
+        }
+        if self.buffer.len() > Self::MAX_LINE_BYTES {
+            self.buffer.clear();
         }
         out
     }

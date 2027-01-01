@@ -477,6 +477,8 @@ impl Core {
             }
             None => String::new(),
         };
+        // Creazione e modifica di immagini (ADR 0040), quando un modello è pronto.
+        defs.extend(self.media_tool_defs());
         let (mut chat, title) = {
             let store = self.store();
             match replace {

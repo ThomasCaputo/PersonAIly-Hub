@@ -50,6 +50,9 @@ pub struct TranscriptionSettings {
     pub variant: Option<WhisperVariant>,
     /// Modelli aggiunti scegliendo un file fuori dalla cartella dell'app.
     pub extra_models: Vec<String>,
+    /// Motore scelto a mano per alcuni modelli aggiunti (percorso → Whisper/Parakeet).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub extra_engines: std::collections::BTreeMap<String, crate::whisper::ModelEngine>,
 }
 
 impl Default for TranscriptionSettings {
@@ -64,6 +67,7 @@ impl Default for TranscriptionSettings {
             vad: true,
             variant: None,
             extra_models: Vec::new(),
+            extra_engines: std::collections::BTreeMap::new(),
         }
     }
 }
@@ -183,8 +187,7 @@ pub(crate) struct Cancel {
 impl Cancel {
     pub fn cancel(&self) {
         self.flag.store(true, Ordering::SeqCst);
-        // `notify_one` lascia il permesso anche se nessuno sta aspettando.
-        self.notify.notify_one();
+        self.notify.notify_waiters();
     }
 
     pub fn is_cancelled(&self) -> bool {
@@ -192,9 +195,15 @@ impl Cancel {
     }
 
     pub async fn cancelled(&self) {
-        if !self.is_cancelled() {
-            self.notify.notified().await;
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+        // Registra il waiter *prima* di leggere il flag: così nessun `cancel()`
+        // concorrente può andare perso, e più waiter si svegliano tutti insieme.
+        notified.as_mut().enable();
+        if self.is_cancelled() {
+            return;
         }
+        notified.await;
     }
 }
 

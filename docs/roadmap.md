@@ -313,10 +313,31 @@ Ciò che resta (certificato Authenticode, prove dal vivo, tag) è in
       ([ADR 0035](adr/0035-corsia-della-voce.md)).
 - [ ] Corsia della voce provata nell'app: tempo di una frase con il modello caricato, RAM,
       dettatura mentre si trascrive un file sul processore.
+- [x] Contesto oltre il nativo con YaRN (fino a 2×) e comportamento a contesto pieno scelto
+      per chat ([ADR 0030](adr/0030-contesto-pieno-e-yarn.md)).
+- [x] Companion sul desktop: finestra trasparente con avatar 2D o 3D (VRM), conversazione
+      continua e voce, vista dello schermo, iniziativa regolabile e scheda del personaggio
+      ([ADR 0033](adr/0033-companion-desktop.md)).
+- [x] Memoria a lungo termine generale e per personaggio del companion
+      ([ADR 0036](adr/0036-memoria.md)).
+- [x] File di supporto dei modelli riconosciuti dai metadati (visione, teste MTP, bozza,
+      LoRA) ([ADR 0037](adr/0037-file-di-supporto-dei-modelli.md)).
+- [x] Aggiornamento di llama.cpp dall'app ([ADR 0038](adr/0038-aggiornamento-llama-cpp.md)).
+- [ ] Pulsante di aggiornamento di llama.cpp provato nell'app.
+- [x] Sintesi vocale in file MP3/WAV, strumento `create_audio` e `POST /v1/audio/speech`
+      ([ADR 0039](adr/0039-sintesi-vocale-in-file.md)).
+- [ ] Pagina Sintesi vocale provata nell'app.
+- [x] Immagini e video: creazione e modifica in locale (`stable-diffusion.cpp`,
+      Real-ESRGAN, Wan 2.1/2.2) e in cloud (OpenAI, Google), strumenti
+      `create_image`/`edit_image` e API locale `/v1/images/*`
+      ([ADR 0040](adr/0040-immagini-e-video.md)). Fasi 1–2 provate dal vivo (Z-Image,
+      Real-ESRGAN); fasi 3–6 provate nei test automatici.
+- [ ] Immagini e video provati dal vivo per i modelli di modifica, Wan 2.1/2.2, chiavi
+      cloud reali, strumenti in chat/companion e `/v1/images/*` con `sd-server`.
 
 ## Dopo
 
-Linux e macOS (GE-2), Gemini (CL-3).
+macOS (GE-2), Gemini con API nativa (CL-3).
 
 Idee ancora da valutare: catalogo di plugin da installare con un clic.
 

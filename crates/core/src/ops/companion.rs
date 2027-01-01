@@ -7,7 +7,7 @@ use crate::companion::{
     self, AvatarData, CompanionInfo, CompanionText, ImageSlot, ImportOutcome, Manifest, PackVoice,
     VoiceSource,
 };
-use crate::voice::{self, PIPER_VOICES, SynthVoice, sherpa};
+use crate::voice::{self, SynthVoice, sherpa};
 use crate::vrm::VrmInfo;
 
 pub use super::companion_initiative::InitiativeSettings;
@@ -459,6 +459,25 @@ impl Core {
         }
         let settings = self.companion_settings();
         let model = settings.model.unwrap_or(ModelRef::Local { path: None });
+        // Se il companion punta a un modello locale specifico della libreria e
+        // non è ancora in memoria, lo carica automaticamente con il suo preset.
+        if let ModelRef::Local {
+            path: Some(ref path),
+        } = model
+            && self.engine_for(path).is_none()
+        {
+            let params = self.preset(path)?.load;
+            let replace_others = !self.preferences().multi_model;
+            self.load_model_with(
+                path,
+                &params,
+                LoadOptions {
+                    replace_others,
+                    ..LoadOptions::default()
+                },
+            )
+            .await?;
+        }
         let conversation_id = self.companion_conversation()?;
         let sampling = self.preset(&self.target(&model)?.preset_key())?.sampling;
         // Il prompt del personaggio lo mette `send_with`, come per la Chat.
@@ -479,14 +498,215 @@ impl Core {
     /// Legge la risposta del companion mentre arriva, con la voce del
     /// personaggio; senza una voce sua, con quella scelta per la lingua.
     pub fn companion_speak(&self, markdown: &str, done: bool) -> Result<()> {
-        let fixed = self.companion_voice()?;
+        let fixed = self.companion_voice_for(&self.active_companion())?;
         self.speak_with(COMPANION_SPEECH_KEY, markdown, done, fixed)
     }
 
-    fn companion_voice(&self) -> Result<Option<(SynthVoice, f32)>> {
-        let id = self.active_companion();
+    /// Fa sentire una frase di prova con la voce di un personaggio specifico.
+    pub fn preview_companion_voice(&self, id: &str, text: &str) -> Result<()> {
+        let fixed = self.companion_voice_for(id)?;
+        let sample = if text.trim().is_empty() {
+            if self.english_interface() {
+                "Hello! This is my voice."
+            } else {
+                "Ciao! Questa è la mia voce."
+            }
+        } else {
+            text
+        };
+        self.stop_reading();
+        self.speak_with("anteprima", sample, true, fixed)
+    }
+
+    /// Imposta (o riporta a automatica con `None`) la voce del personaggio.
+    pub fn set_companion_voice(
+        &self,
+        id: &str,
+        voice: Option<PackVoice>,
+    ) -> Result<companion::Manifest> {
+        companion::set_voice(&self.companions_dir(), id, voice)
+    }
+
+    /// Importa un file audio (WAV, MP3, M4A, FLAC, OGG, …) come voce campionata
+    /// inclusa nel pacchetto del personaggio.
+    pub async fn set_companion_voice_sample_file(
+        &self,
+        id: &str,
+        audio_path: &str,
+        rate: Option<f32>,
+    ) -> Result<companion::Manifest> {
         let dir = self.companions_dir();
-        let manifest = companion::manifest(&dir, &id)?;
+        let package = companion::package_dir(&dir, id)?;
+        let src = PathBuf::from(audio_path.trim());
+        if !src.is_file() {
+            return Err(Error::msg("Il file audio scelto non esiste."));
+        }
+        let dest = package.join("voice-sample.wav");
+        tokio::task::spawn_blocking(move || super::voice::import_audio_sample_to(&src, &dest))
+            .await
+            .map_err(|e| Error::msg(e.to_string()))??;
+        companion::set_voice(
+            &dir,
+            id,
+            Some(PackVoice {
+                source: VoiceSource::Sample {
+                    audio: "voice-sample.wav".into(),
+                },
+                rate,
+            }),
+        )
+    }
+
+    /// Ferma la registrazione vocale dal microfono e salva il campione
+    /// direttamente nel pacchetto del personaggio.
+    pub async fn stop_voice_sample_for_companion(
+        &self,
+        id: &str,
+        rate: Option<f32>,
+    ) -> Result<companion::Manifest> {
+        let dir = self.companions_dir();
+        let package = companion::package_dir(&dir, id)?;
+        let dest = package.join("voice-sample.wav");
+        self.finish_voice_sample_to(&dest).await?;
+        companion::set_voice(
+            &dir,
+            id,
+            Some(PackVoice {
+                source: VoiceSource::Sample {
+                    audio: "voice-sample.wav".into(),
+                },
+                rate,
+            }),
+        )
+    }
+
+    /// Importa un modello Piper `.onnx` (con il suo `.onnx.json` o `tokens.txt`)
+    /// direttamente dentro il pacchetto del personaggio.
+    pub async fn set_companion_voice_piper(
+        &self,
+        id: &str,
+        onnx_path: &str,
+        rate: Option<f32>,
+    ) -> Result<companion::Manifest> {
+        let dir = self.companions_dir();
+        let package = companion::package_dir(&dir, id)?;
+        let src = PathBuf::from(onnx_path.trim());
+        if !src.is_file()
+            || !src
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
+        {
+            return Err(Error::msg("Scegli un file modello Piper .onnx."));
+        }
+        let voice_dir = package.join("voice");
+        let (rel_model, rel_tokens, rel_espeak) = tokio::task::spawn_blocking(move || -> Result<_> {
+            if voice_dir.is_dir() {
+                let _ = std::fs::remove_dir_all(&voice_dir);
+            }
+            let json_beside = PathBuf::from(format!("{}.json", src.display()));
+            let json_stem = src.with_extension("json");
+            let json_src = if json_beside.is_file() {
+                Some(json_beside)
+            } else if json_stem.is_file() {
+                Some(json_stem)
+            } else {
+                None
+            };
+            let fname = src
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("model.onnx")
+                .to_string();
+            if let Some(json) = json_src {
+                sherpa::import_piper_onnx(&src, &json, &voice_dir)?;
+            } else {
+                let tokens = src
+                    .parent()
+                    .map(|p| p.join("tokens.txt"))
+                    .filter(|p| p.is_file())
+                    .ok_or_else(|| {
+                        Error::msg(
+                            "Accanto al file .onnx manca il file .onnx.json (Piper) o tokens.txt (sherpa-onnx).",
+                        )
+                    })?;
+                if !companion::has_sherpa_metadata(&src) {
+                    return Err(Error::msg(
+                        "Il file .onnx non ha i metadati di sherpa-onnx e manca il file .onnx.json per aggiungerli.",
+                    ));
+                }
+                std::fs::create_dir_all(&voice_dir)?;
+                std::fs::copy(&src, voice_dir.join(&fname))?;
+                std::fs::copy(&tokens, voice_dir.join("tokens.txt"))?;
+            }
+            let espeak = if let Some(src_espeak) = src
+                .parent()
+                .map(|p| p.join("espeak-ng-data"))
+                .filter(|p| p.is_dir())
+            {
+                const MAX_ESPEAK_BYTES: u64 = 64 * 1024 * 1024;
+                fn copy_all(s: &Path, d: &Path, depth: u8, bytes: &mut u64) -> Result<()> {
+                    if depth > 16 {
+                        return Err(Error::msg("Struttura di espeak-ng-data troppo profonda."));
+                    }
+                    std::fs::create_dir_all(d)?;
+                    for e in std::fs::read_dir(s)? {
+                        let e = e?;
+                        let ft = e.file_type()?;
+                        if ft.is_symlink() {
+                            continue;
+                        }
+                        let t = d.join(e.file_name());
+                        if ft.is_dir() {
+                            copy_all(&e.path(), &t, depth + 1, bytes)?;
+                        } else if ft.is_file() {
+                            *bytes = bytes.saturating_add(e.metadata()?.len());
+                            if *bytes > MAX_ESPEAK_BYTES {
+                                return Err(Error::msg(
+                                    "La cartella espeak-ng-data supera il limite di 64 MB.",
+                                ));
+                            }
+                            std::fs::copy(e.path(), t)?;
+                        }
+                    }
+                    Ok(())
+                }
+                let mut copied = 0u64;
+                copy_all(
+                    &src_espeak,
+                    &voice_dir.join("espeak-ng-data"),
+                    0,
+                    &mut copied,
+                )?;
+                Some("voice/espeak-ng-data".to_string())
+            } else {
+                None
+            };
+            Ok((
+                format!("voice/{fname}"),
+                "voice/tokens.txt".to_string(),
+                espeak,
+            ))
+        })
+        .await
+        .map_err(|e| Error::msg(e.to_string()))??;
+        companion::set_voice(
+            &dir,
+            id,
+            Some(PackVoice {
+                source: VoiceSource::Piper {
+                    model: rel_model,
+                    tokens: rel_tokens,
+                    espeak_data: rel_espeak,
+                },
+                rate,
+            }),
+        )
+    }
+
+    fn companion_voice_for(&self, id: &str) -> Result<Option<(SynthVoice, f32)>> {
+        let dir = self.companions_dir();
+        let manifest = companion::manifest(&dir, id)?;
         let Some(PackVoice { source, rate }) = manifest.voice else {
             return Ok(None);
         };
@@ -503,7 +723,7 @@ impl Core {
                         "sherpa-onnx non è installato: installalo da Impostazioni → Voce.",
                     ));
                 }
-                let package = companion::package_dir(&dir, &id)?;
+                let package = companion::package_dir(&dir, id)?;
                 let model = package.join(&model);
                 if !companion::has_sherpa_metadata(&model) {
                     return Err(Error::msg(
@@ -512,25 +732,27 @@ impl Core {
                 }
                 let data_dir = match espeak_data {
                     Some(data) => package.join(data),
-                    None => PIPER_VOICES
-                        .iter()
-                        .find_map(|v| voice::piper_files(&self.data_dir, v.id))
-                        .map(|files| files.data_dir)
-                        .ok_or_else(|| {
-                            Error::msg(
-                                "La voce del personaggio ha bisogno dei dati di espeak-ng: scarica una voce Piper in Impostazioni → Voce, oppure mettili nel personaggio.",
-                            )
-                        })?,
+                    None => voice::any_espeak_data(&self.data_dir).ok_or_else(|| {
+                        Error::msg(
+                            "La voce del personaggio ha bisogno dei dati di espeak-ng: scarica una voce Piper in Impostazioni → Voce, oppure mettili nel personaggio.",
+                        )
+                    })?,
                 };
-                SynthVoice::Piper {
+                SynthVoice::Sherpa {
                     lib_dir: voice::sherpa_lib_dir(&self.data_dir),
-                    files: sherpa::PiperFiles {
+                    files: Box::new(sherpa::TtsModelFiles::Vits(sherpa::PiperFiles {
                         model,
                         tokens: package.join(&tokens),
                         data_dir,
-                    },
+                    })),
                     noise: (0.667, 0.8),
+                    speaker_id: 0,
+                    reference_wav: None,
                 }
+            }
+            VoiceSource::Sample { audio } => {
+                let package = companion::package_dir(&dir, id)?;
+                self.resolve_sample_wav(&package.join(audio))?
             }
         };
         Ok(Some((synth, rate)))

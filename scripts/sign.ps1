@@ -47,7 +47,8 @@ elseif ($env:WINDOWS_CERT_THUMBPRINT) {
             Sort-Object FullName -Descending | Select-Object -First 1
     }
     if (-not $signtool) { throw "signtool.exe not found: install the Windows SDK" }
-    & $signtool.Source sign /sha1 $env:WINDOWS_CERT_THUMBPRINT /fd sha256 /tr $timestamp /td sha256 /d 'PersonAIly Hub' $Path
+    $signtoolExe = if ($signtool.Source) { $signtool.Source } else { $signtool.FullName }
+    & $signtoolExe sign /sha1 $env:WINDOWS_CERT_THUMBPRINT /fd sha256 /tr $timestamp /td sha256 /d 'PersonAIly Hub' $Path
     if ($LASTEXITCODE -ne 0) { throw "signtool failed on $Path" }
 }
 else {

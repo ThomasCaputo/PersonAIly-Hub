@@ -31,13 +31,17 @@ const SYNTH_IDLE: Duration = Duration::from_secs(5 * 60);
 const PLAYER_TAIL: Duration = Duration::from_millis(400);
 
 /// Quale motore dice il testo.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "lowercase")]
 pub enum VoiceEngine {
-    /// Le voci installate in Windows: nessun download.
+    /// Le voci installate nel sistema (Windows): nessun download.
     Windows,
-    /// sherpa-onnx con una voce Piper scaricata.
+    /// sherpa-onnx con una voce Piper scaricata dal catalogo.
     Piper,
+    /// Modello vocale locale caricato dall'utente (Piper/VITS, Kokoro, Matcha).
+    Custom,
+    /// Voce campionata (da file audio o microfono) con Pocket TTS.
+    Sample,
 }
 
 /// Una voce scelta: il motore e il suo identificatore (l'Id di Windows o
@@ -223,12 +227,31 @@ pub const DICTATION_LICENSE_URL: &str = "https://huggingface.co/nvidia/parakeet-
 /// La dettatura si scarica dalla memoria dopo questo tempo senza usarla.
 pub const DICTATION_IDLE: Duration = Duration::from_secs(5 * 60);
 
+/// Il modello della clonazione vocale (Pocket TTS int8 per sherpa-onnx):
+/// clona una voce da un breve campione audio in 6 lingue (italiano e inglese compresi).
+pub const POCKET_MODEL_ID: &str = "pocket-tts-int8";
+pub const POCKET_MODEL: EngineFile = EngineFile {
+    name: "sherpa-onnx-pocket-tts-int8-2026-01-26.tar.bz2",
+    size: 98_337_865,
+    sha256: "f4da7c7bd465f7b91e89191487fe90504396a51d6f0bcf94d0787633e2657293",
+};
+pub const POCKET_LICENSE: &str = "CC BY 4.0";
+pub const POCKET_LICENSE_URL: &str = "https://huggingface.co/kyutai/pocket-tts";
+/// Frequenza (Hz) e durata massima (s) dei campioni vocali registrati o importati.
+pub const SAMPLE_RATE_CLONE: u32 = 24_000;
+pub const SAMPLE_MAX_SECS: u32 = 20;
+
 /// Cartella dei modelli della dettatura.
 pub fn dictation_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("models").join("voice-asr")
 }
 
-pub fn dictation_files(data_dir: &Path) -> Option<sherpa::AsrFiles> {
+pub fn dictation_files(data_dir: &Path, custom_dir: Option<&str>) -> Option<sherpa::AsrFiles> {
+    if let Some(custom) = custom_dir
+        && let Some(files) = sherpa::AsrFiles::find(Path::new(custom))
+    {
+        return Some(files);
+    }
     sherpa::AsrFiles::find(&dictation_dir(data_dir).join(DICTATION_MODEL_ID))
 }
 
@@ -243,21 +266,83 @@ pub struct DictationModelInfo {
     pub installed: bool,
     /// È caricato in memoria adesso.
     pub loaded: bool,
+    /// Percorso di un modello locale caricato dall'utente, se scelto.
+    pub custom_path: Option<String>,
+}
+
+/// Stato del modello per clonare/campionare le voci (Pocket TTS).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloningModelInfo {
+    pub id: &'static str,
+    pub size_bytes: u64,
+    pub license: &'static str,
+    pub license_url: &'static str,
+    pub installed: bool,
+    /// Percorso di un modello Pocket TTS locale scelto dall'utente, se presente.
+    pub custom_path: Option<String>,
+}
+
+fn default_noise() -> (f32, f32) {
+    (0.667, 0.8)
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// Un modello vocale locale aggiunto dall'utente (Piper/VITS, Kokoro, Matcha).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UserVoiceModel {
+    pub id: String,
+    pub name: String,
+    /// `it`, `en`, o `multi`.
+    pub language: String,
+    /// `piper`, `kokoro`, `matcha`.
+    pub kind: String,
+    #[serde(default)]
+    pub speaker_id: i32,
+    #[serde(default = "default_noise")]
+    pub noise: (f32, f32),
+    /// Cartella del modello (relativa a `models/voices/custom/` se `owned`, altrimenti assoluta).
+    pub path: String,
+    #[serde(default = "default_true")]
+    pub owned: bool,
+    pub size_bytes: u64,
+}
+
+/// Una voce campionata dall'utente (da file audio o microfono).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceSampleInfo {
+    pub id: String,
+    pub name: String,
+    /// `it`, `en`, o `multi`.
+    pub language: String,
+    pub duration_secs: f32,
+    pub size_bytes: u64,
 }
 
 pub fn piper_voice(id: &str) -> Option<&'static PiperVoice> {
     PIPER_VOICES.iter().find(|v| v.id == id)
 }
 
-/// La libreria di sherpa-onnx per Windows x64: con il runtime C collegato
-/// dentro (MT), così non servono le librerie di Visual C++.
+/// La libreria di sherpa-onnx per Windows x64 (con runtime C collegato
+/// dentro, MT) e per Linux x64.
 #[cfg(windows)]
 pub const SHERPA_FILES: &[EngineFile] = &[EngineFile {
     name: "sherpa-onnx-v1.13.8-win-x64-shared-MT-Release-lib.tar.bz2",
     size: 8_032_957,
     sha256: "b8eedf41bd6d3779218887b48367bb7a3ece5aaa7667f01f69ee823a12b0a9e7",
 }];
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub const SHERPA_FILES: &[EngineFile] = &[EngineFile {
+    name: "sherpa-onnx-v1.13.8-linux-x64-shared-lib.tar.bz2",
+    size: 9_816_899,
+    sha256: "3892d184be41027e18165e67f549cd4e4cdd8dcd73ac5579e97afd55e14e30b6",
+}];
+#[cfg(not(any(windows, target_os = "linux")))]
 pub const SHERPA_FILES: &[EngineFile] = &[];
 
 pub fn sherpa_release_url() -> String {
@@ -274,20 +359,24 @@ pub fn sherpa_bin_dir(data_dir: &Path) -> PathBuf {
 
 /// Dove sta la libreria della versione in uso.
 pub fn sherpa_lib_dir(data_dir: &Path) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    let folder = format!(
+        "sherpa-onnx-v{}-linux-x64-shared-lib",
+        sherpa::SHERPA_ONNX_VERSION
+    );
+    #[cfg(not(target_os = "linux"))]
+    let folder = format!(
+        "sherpa-onnx-v{}-win-x64-shared-MT-Release-lib",
+        sherpa::SHERPA_ONNX_VERSION
+    );
     sherpa_bin_dir(data_dir)
         .join(sherpa::SHERPA_ONNX_VERSION)
-        .join(format!(
-            "sherpa-onnx-v{}-win-x64-shared-MT-Release-lib",
-            sherpa::SHERPA_ONNX_VERSION
-        ))
+        .join(folder)
         .join("lib")
 }
 
 pub fn sherpa_installed(data_dir: &Path) -> bool {
-    !SHERPA_FILES.is_empty()
-        && sherpa_lib_dir(data_dir)
-            .join("sherpa-onnx-c-api.dll")
-            .is_file()
+    !SHERPA_FILES.is_empty() && sherpa_lib_dir(data_dir).join(sherpa::LIBRARY).is_file()
 }
 
 /// Cartella delle voci Piper scaricate.
@@ -295,8 +384,77 @@ pub fn voices_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("models").join("voices")
 }
 
+/// Cartella dei modelli vocali importati dall'utente.
+pub fn custom_voices_dir(data_dir: &Path) -> PathBuf {
+    voices_dir(data_dir).join("custom")
+}
+
+/// Cartella dei campioni audio delle voci campionate.
+pub fn voice_samples_dir(data_dir: &Path) -> PathBuf {
+    voices_dir(data_dir).join("samples")
+}
+
+/// `true` se `id` è un singolo nome di cartella/file sicuro (senza `/`, `\`, `..`, `:`).
+pub(crate) fn is_safe_id(id: &str) -> bool {
+    let mut comps = Path::new(id).components();
+    !id.is_empty()
+        && id.len() <= 200
+        && !id.contains(['/', '\\', ':', '\0'])
+        && matches!(comps.next(), Some(std::path::Component::Normal(_)))
+        && comps.next().is_none()
+}
+
+/// Percorso del file WAV di una voce campionata.
+pub fn voice_sample_wav(data_dir: &Path, id: &str) -> PathBuf {
+    let safe = if is_safe_id(id) { id } else { "_invalid_" };
+    voice_samples_dir(data_dir).join(safe).join("reference.wav")
+}
+
+pub fn pocket_dir(data_dir: &Path) -> PathBuf {
+    voices_dir(data_dir).join(POCKET_MODEL_ID)
+}
+
+pub fn pocket_files(data_dir: &Path, custom_dir: Option<&str>) -> Option<sherpa::PocketFiles> {
+    if let Some(custom) = custom_dir
+        && let Some(files) = sherpa::PocketFiles::find(Path::new(custom))
+    {
+        return Some(files);
+    }
+    sherpa::PocketFiles::find(&pocket_dir(data_dir))
+}
+
 pub fn piper_files(data_dir: &Path, id: &str) -> Option<sherpa::PiperFiles> {
+    if !is_safe_id(id) {
+        return None;
+    }
     sherpa::PiperFiles::find(&voices_dir(data_dir).join(id))
+}
+
+/// Trova una cartella `espeak-ng-data` da una qualunque voce Piper installata
+/// (serve ai modelli Piper/Kokoro/Matcha caricati dall'utente senza `espeak-ng-data`).
+pub fn any_espeak_data(data_dir: &Path) -> Option<PathBuf> {
+    let direct = voices_dir(data_dir).join("espeak-ng-data");
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    PIPER_VOICES
+        .iter()
+        .find_map(|v| piper_files(data_dir, v.id))
+        .map(|f| f.data_dir)
+}
+
+/// Risolve la cartella su disco di un modello vocale caricato dall'utente.
+pub fn custom_voice_dir(data_dir: &Path, model: &UserVoiceModel) -> PathBuf {
+    if model.owned {
+        let safe = if is_safe_id(&model.path) {
+            model.path.as_str()
+        } else {
+            "_invalid_"
+        };
+        custom_voices_dir(data_dir).join(safe)
+    } else {
+        PathBuf::from(&model.path)
+    }
 }
 
 /// Ciò che succede alla voce, per l'interfaccia.
@@ -350,6 +508,9 @@ pub struct VoiceStatus {
     pub settings: VoiceSettings,
     pub system_voices: Vec<SystemVoice>,
     pub piper_voices: Vec<PiperVoiceInfo>,
+    pub custom_voices: Vec<UserVoiceModel>,
+    pub voice_samples: Vec<VoiceSampleInfo>,
+    pub cloning_model: CloningModelInfo,
     pub sherpa_version: &'static str,
     /// sherpa-onnx si può scaricare su questo sistema.
     pub sherpa_available: bool,
@@ -359,8 +520,10 @@ pub struct VoiceStatus {
     pub outputs: Vec<AudioDevice>,
     pub downloads: Vec<VoiceDownload>,
     pub dictation_model: DictationModelInfo,
-    /// Il microfono è acceso.
+    /// Il microfono è acceso per la dettatura.
     pub recording: bool,
+    /// Il microfono è acceso per campionare una voce.
+    pub sampling: bool,
     /// La risposta che si sta leggendo.
     pub speaking: Option<String>,
 }
@@ -369,10 +532,13 @@ pub struct VoiceStatus {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum SynthVoice {
     Windows(String),
-    Piper {
+    Sherpa {
         lib_dir: PathBuf,
-        files: sherpa::PiperFiles,
+        files: Box<sherpa::TtsModelFiles>,
         noise: (f32, f32),
+        speaker_id: i32,
+        /// Audio di riferimento per Pocket TTS zero-shot voice cloning.
+        reference_wav: Option<PathBuf>,
     },
 }
 
@@ -406,6 +572,7 @@ pub(crate) struct Session {
 /// Lo stato della voce dentro il nucleo.
 pub(crate) struct VoiceState {
     pub recorder: Mutex<Option<Recorder>>,
+    pub sample_recorder: Mutex<Option<Recorder>>,
     /// Si sta preparando Whisper mentre si parla: la trascrizione lo aspetta.
     pub warming: AtomicBool,
     pub events: tokio::sync::broadcast::Sender<VoiceEvent>,
@@ -427,6 +594,7 @@ impl Default for VoiceState {
     fn default() -> Self {
         Self {
             recorder: Mutex::new(None),
+            sample_recorder: Mutex::new(None),
             warming: AtomicBool::new(false),
             events: tokio::sync::broadcast::channel(64).0,
             worker: Mutex::new(None),
@@ -625,27 +793,45 @@ pub(crate) fn say(
                 .expect("appena creato")
                 .speak(id, text, rate)
         }
-        SynthVoice::Piper {
+        SynthVoice::Sherpa {
             lib_dir,
             files,
             noise,
+            speaker_id,
+            reference_wav,
         } => {
             if library.is_none() {
                 *library = Some(Arc::new(sherpa::Library::load(lib_dir)?));
             }
-            if piper.as_ref().is_none_or(|p| p.files != *files) {
+            if piper.as_ref().is_none_or(|p| p.files != **files) {
                 *piper = None;
                 let threads = std::thread::available_parallelism()
                     .map(|n| (n.get() / 2).clamp(1, 4))
                     .unwrap_or(2) as i32;
-                *piper = Some(sherpa::Voice::load(
+                *piper = Some(sherpa::Voice::load_model(
                     library.clone().expect("appena caricata"),
-                    files.clone(),
+                    (**files).clone(),
                     threads,
                     *noise,
                 )?);
             }
-            piper.as_ref().expect("appena caricata").speak(text, rate)
+            let reference = if let Some(wav_path) = reference_wav {
+                let bytes = std::fs::read(wav_path).map_err(|_| {
+                    crate::error::Error::msg(
+                        "Il campione audio della voce non è più presente sul disco.",
+                    )
+                })?;
+                Some(windows_tts::parse_wav(&bytes)?)
+            } else {
+                None
+            };
+            let ref_slice = reference
+                .as_ref()
+                .map(|(samples, sr)| (samples.as_slice(), *sr));
+            piper
+                .as_ref()
+                .expect("appena caricata")
+                .speak_with(text, rate, *speaker_id, ref_slice)
         }
     }
 }

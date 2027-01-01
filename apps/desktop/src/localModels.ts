@@ -2,7 +2,7 @@
 // pagina Modelli: solo quelli da chat, con il loro nome leggibile.
 
 import { useEffect, useState } from "react";
-import { api, modelFileName, type ModelInfo } from "./api";
+import { api, modelFileName, samePath, type ModelInfo } from "./api";
 
 /**
  * Architetture GGUF dei modelli fatti solo per gli embedding (BERT e simili):
@@ -33,6 +33,5 @@ export function useChatModels(): ModelInfo[] {
 
 /** Il nome di un modello locale come altrove nell'app («Qwen2.5 7B Instruct»), o quello del file. */
 export function localModelName(path: string, library: ModelInfo[]): string {
-  const key = path.toLowerCase();
-  return library.find((m) => m.path.toLowerCase() === key)?.name ?? modelFileName(path);
+  return library.find((m) => samePath(m.path, path))?.name ?? modelFileName(path);
 }

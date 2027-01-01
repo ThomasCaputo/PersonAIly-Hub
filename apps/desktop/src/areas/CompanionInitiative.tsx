@@ -7,6 +7,7 @@ import {
   type InitiativeSettings,
   type Reminder,
 } from "../companion/api";
+import { InfoTip } from "../components/InfoTip";
 import { msg, t, tc } from "../i18n";
 
 const FREQUENCIES: { value: Frequency; label: string }[] = [
@@ -73,15 +74,16 @@ export function InitiativeSection({
     new Date(seconds * 1000).toLocaleString([], { dateStyle: "short", timeStyle: "short" });
 
   return (
-    <section className="section">
-      <h2>{t("Iniziativa")}</h2>
-      <p className="dim note">
-        {t(
-          "Il companion può parlare da solo: un saluto quando torni, i promemoria che gli chiedi, due parole ogni tanto. Non carica mai un modello da solo (se il suo modello locale non è caricato, aspetta), tace nelle ore di silenzio e con un programma a schermo intero; con un modello cloud ogni intervento conta nel limite di spesa. Sotto ogni intervento spontaneo trovi «Meno spesso» e «Non ora».",
-        )}
-      </p>
-      <div className="field">
-        <label htmlFor="initiative-frequency">{t("Quanto spesso parla da solo")}</label>
+    <>
+      <div className="field-inline">
+        <label htmlFor="initiative-frequency">
+          {t("Quanto spesso parla da solo")}
+          <InfoTip
+            text={t(
+              "Il companion può parlare da solo: un saluto quando torni, i promemoria che gli chiedi, due parole ogni tanto. Non carica mai un modello da solo (se il suo modello locale non è caricato, aspetta), tace nelle ore di silenzio e con un programma a schermo intero; con un modello cloud ogni intervento conta nel limite di spesa. Sotto ogni intervento spontaneo trovi «Meno spesso» e «Non ora».",
+            )}
+          />
+        </label>
         <select
           id="initiative-frequency"
           value={initiative.frequency}
@@ -93,13 +95,14 @@ export function InitiativeSection({
             </option>
           ))}
         </select>
-        {muted && (
-          <p className="dim note">
-            {t("Zitto fino alle {time} («Non ora»).", { time: clock(settings.mutedUntil ?? 0) })}
-          </p>
-        )}
       </div>
-      <div className="field">
+      {muted && (
+        <p className="dim note">
+          {t("Zitto fino alle {time} («Non ora»).", { time: clock(settings.mutedUntil ?? 0) })}
+        </p>
+      )}
+
+      <div className="field-inline">
         <label htmlFor="initiative-limit">{t("Al massimo al giorno")}</label>
         <input
           id="initiative-limit"
@@ -113,13 +116,14 @@ export function InitiativeSection({
           }}
         />
       </div>
-      <label className="check">
+
+      <label className="switch-row">
+        <span className="switch-label">{t("Ore di silenzio")}</span>
         <input
           type="checkbox"
           checked={initiative.quietHours}
           onChange={(e) => change({ quietHours: e.target.checked })}
         />
-        <span>{t("Ore di silenzio")}</span>
       </label>
       {initiative.quietHours && (
         <div className="row">
@@ -145,19 +149,23 @@ export function InitiativeSection({
           />
         </div>
       )}
-      <label className="check">
+
+      <label className="switch-row">
+        <span className="switch-label">
+          {t("Non disturbare con un programma a schermo intero")}
+          <InfoTip
+            text={t(
+              "Giochi, video, presentazioni e videochiamate, quando il sistema li segnala: tace, non guarda e non legge ad alta voce.",
+            )}
+          />
+        </span>
         <input
           type="checkbox"
           checked={initiative.fullscreenSilence}
           onChange={(e) => change({ fullscreenSilence: e.target.checked })}
         />
-        <span>
-          {t("Non disturbare con un programma a schermo intero")}
-          <span className="dim block">
-            {t("Giochi, video, presentazioni e videochiamate, quando Windows li segnala: tace, non guarda e non legge ad alta voce.")}
-          </span>
-        </span>
       </label>
+
       <div className="row">
         {quiet ? (
           <>
@@ -169,15 +177,19 @@ export function InitiativeSection({
                 }),
               })}
             </span>
-            <button className="btn" onClick={() => companionApi.setQuiet(null).catch((e) => setError(String(e)))}>
+            <button className="btn compact" onClick={() => companionApi.setQuiet(null).catch((e) => setError(String(e)))}>
               {t("Spegni")}
             </button>
           </>
         ) : (
           <>
-            <span>{t("Non disturbare adesso:")}</span>
+            <span className="dim">{t("Non disturbare adesso:")}</span>
             {[30, 60, 120].map((m) => (
-              <button key={m} className="btn" onClick={() => companionApi.setQuiet(m).catch((e) => setError(String(e)))}>
+              <button
+                key={m}
+                className="btn compact"
+                onClick={() => companionApi.setQuiet(m).catch((e) => setError(String(e)))}
+              >
                 {m === 30 ? t("30 minuti") : m === 60 ? t("1 ora") : t("2 ore")}
               </button>
             ))}
@@ -185,25 +197,31 @@ export function InitiativeSection({
         )}
       </div>
 
-      <h3>{t("Di che cosa parla")}</h3>
-      <label className="check">
+      <div className="inspector-block-title" style={{ marginTop: 6 }}>
+        <span>{t("Di che cosa parla")}</span>
+      </div>
+
+      <label className="switch-row">
+        <span className="switch-label">{t("Ti saluta quando torni al PC dopo una pausa lunga")}</span>
         <input type="checkbox" checked={initiative.greeting} onChange={(e) => change({ greeting: e.target.checked })} />
-        <span>{t("Ti saluta quando torni al PC dopo una pausa lunga")}</span>
       </label>
-      <label className="check">
+      <label className="switch-row">
+        <span className="switch-label">{t("Ti avvisa prima delle pianificazioni e ti dice quando un agente pianificato ha finito")}</span>
         <input type="checkbox" checked={initiative.schedules} onChange={(e) => change({ schedules: e.target.checked })} />
-        <span>{t("Ti avvisa prima delle pianificazioni e ti dice quando un agente pianificato ha finito")}</span>
       </label>
-      <label className="check">
-        <input type="checkbox" checked={initiative.appContext} onChange={(e) => change({ appContext: e.target.checked })} />
-        <span>
+      <label className="switch-row">
+        <span className="switch-label">
           {t("Sa quale programma hai in primo piano")}
-          <span className="dim block">
-            {t("Solo il nome del programma (per esempio Code.exe), non il titolo né lo schermo; mai quelli esclusi dalla vista.")}
-          </span>
+          <InfoTip
+            text={t(
+              "Solo il nome del programma (per esempio Code o firefox), non il titolo né lo schermo; mai quelli esclusi dalla vista.",
+            )}
+          />
         </span>
+        <input type="checkbox" checked={initiative.appContext} onChange={(e) => change({ appContext: e.target.checked })} />
       </label>
-      <div className="field">
+
+      <div className="field-inline">
         <label htmlFor="initiative-breaks">{t("Ti propone una pausa")}</label>
         <select
           id="initiative-breaks"
@@ -217,8 +235,16 @@ export function InitiativeSection({
           ))}
         </select>
       </div>
-      <div className="field">
-        <label htmlFor="initiative-screen">{t("Commenta lo schermo")}</label>
+
+      <div className="field-inline">
+        <label htmlFor="initiative-screen">
+          {t("Commenta lo schermo")}
+          <InfoTip
+            text={t(
+              "Spento di base. Guarda con le regole della vista dello schermo (pausa, programmi esclusi, solo modelli locali salvo permesso) e, se non ha niente da dire, non compare nulla.",
+            )}
+          />
+        </label>
         <select
           id="initiative-screen"
           value={initiative.screenMinutes}
@@ -231,41 +257,42 @@ export function InitiativeSection({
             </option>
           ))}
         </select>
-        <p className="dim note">
-          {t(
-            "Spento di base. Guarda con le regole della vista dello schermo (pausa, programmi esclusi, solo modelli locali salvo permesso) e, se non ha niente da dire, non compare nulla.",
-          )}
-        </p>
       </div>
-      <label className="check">
+
+      <label className="switch-row">
+        <span className="switch-label">
+          {t("Si accorge quando sullo schermo cambia qualcosa e lo commenta, se è interessante")}
+          <InfoTip
+            text={t(
+              "Ogni minuto dà un colpo d'occhio: una miniatura in grigi che resta nel PC e serve solo a capire se lo schermo è cambiato. Se è cambiato parecchio guarda davvero (con le stesse regole) e commenta solo se c'è qualcosa di interessante; tra un commento e l'altro passano almeno 12 minuti. Usa il modello che guarda lo schermo, quindi la scheda video lavora un po' di più.",
+            )}
+          />
+        </span>
         <input
           type="checkbox"
           checked={initiative.screenNotice}
           disabled={!settings.screen.enabled}
           onChange={(e) => change({ screenNotice: e.target.checked })}
         />
-        <span>
-          {t("Si accorge quando sullo schermo cambia qualcosa e lo commenta, se è interessante")}
-          <span className="dim block">
-            {t(
-              "Ogni minuto dà un colpo d'occhio: una miniatura in grigi che resta nel PC e serve solo a capire se lo schermo è cambiato. Se è cambiato parecchio guarda davvero (con le stesse regole) e commenta solo se c'è qualcosa di interessante; tra un commento e l'altro passano almeno 12 minuti. Usa il modello che guarda lo schermo, quindi la scheda video lavora un po' di più.",
-            )}
-          </span>
-        </span>
       </label>
 
-      <h3>{t("Promemoria")}</h3>
-      <label className="check">
-        <input type="checkbox" checked={initiative.reminders} onChange={(e) => change({ reminders: e.target.checked })} />
-        <span>
+      <div className="inspector-block-title" style={{ marginTop: 6 }}>
+        <span>{t("Promemoria")}</span>
+      </div>
+
+      <label className="switch-row">
+        <span className="switch-label">
           {t("Prende promemoria («ricordami tra 20 minuti di…»)")}
-          <span className="dim block">
-            {t("All'ora giusta te lo dice lui; con il companion nascosto o in «non disturbare», arriva una notifica di Windows.")}
-          </span>
+          <InfoTip
+            text={t(
+              "All'ora giusta te lo dice lui; con il companion nascosto o in «non disturbare», arriva una notifica di sistema.",
+            )}
+          />
         </span>
+        <input type="checkbox" checked={initiative.reminders} onChange={(e) => change({ reminders: e.target.checked })} />
       </label>
       {reminders.length === 0 ? (
-        <p className="dim">{t("Nessun promemoria in attesa.")}</p>
+        <p className="dim note" style={{ margin: 0 }}>{t("Nessun promemoria in attesa.")}</p>
       ) : (
         <ul className="memory-list">
           {reminders.map((r) => (
@@ -293,6 +320,6 @@ export function InitiativeSection({
           {tc(error)}
         </p>
       )}
-    </section>
+    </>
   );
 }

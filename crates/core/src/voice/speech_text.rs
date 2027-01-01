@@ -333,11 +333,12 @@ fn bare_url(chars: &[char], start: usize) -> Option<(String, usize)> {
         .find(|&j| chars[j].is_whitespace() || matches!(chars[j], ')' | '>' | '"'))
         .unwrap_or(chars.len());
     let url: String = chars[start + skip..end].iter().collect();
-    let host = url.split(['/', '?', '#']).next().unwrap_or_default();
-    let host = host.strip_prefix("www.").unwrap_or(host);
+    let raw_host = url.split(['/', '?', '#']).next().unwrap_or_default();
+    let host_only = url.len() == raw_host.len();
+    let host = raw_host.strip_prefix("www.").unwrap_or(raw_host);
     // Il punto finale di una frase non fa parte dell'indirizzo.
     let (host, end) = match host.strip_suffix(['.', ',', ';', ':']) {
-        Some(h) if url.len() == host.len() => (h, end - 1),
+        Some(h) if host_only => (h, end - 1),
         _ => (host, end),
     };
     (!host.is_empty()).then(|| (host.to_string(), end))

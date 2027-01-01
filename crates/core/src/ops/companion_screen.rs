@@ -519,17 +519,18 @@ impl Core {
     }
 
     /// Un'occhiata di sua iniziativa (fase 4): tutto lo schermo, con le stesse
-    /// regole di sempre. La cattura entra nella conversazione come messaggio.
-    pub(crate) async fn glance_at_screen(&self, conversation_id: i64) -> Result<()> {
+    /// regole di sempre. La cattura entra nella conversazione come messaggio e
+    /// ne restituisce l'identificatore.
+    pub(crate) async fn glance_at_screen(&self, conversation_id: i64) -> Result<i64> {
         match self
             .take_screenshot(conversation_id, Arc::new(Notify::new()), None)
             .await?
         {
             Seen::Image { label, png_base64 } => {
-                self.save_screen_message(conversation_id, &label, png_base64)?;
+                self.save_screen_message(conversation_id, &label, png_base64)
             }
             Seen::Described(description) => {
-                self.store().add_message_with(
+                let message = self.store().add_message_with(
                     conversation_id,
                     "user",
                     &description,
@@ -537,9 +538,9 @@ impl Core {
                     None,
                     &[],
                 )?;
+                Ok(message.id)
             }
         }
-        Ok(())
     }
 
     /// "Guarda": l'utente chiede al companion di guardare lo schermo (tutto,

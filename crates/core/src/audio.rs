@@ -161,7 +161,7 @@ pub fn read_chunks(
         };
         let rate = decoded.spec().rate();
         let channels = decoded.spec().channels().count().max(1);
-        if decoded.frames() == 0 {
+        if decoded.frames() == 0 || rate == 0 {
             continue;
         }
         interleaved.resize(decoded.samples_interleaved(), 0.0);
@@ -207,6 +207,128 @@ pub fn read_chunks(
     Ok(())
 }
 
+/// Decodifica un file audio in mono a `target_rate` Hz, troncato a `max_secs`
+/// secondi (usato per i campioni vocali della clonazione).
+pub fn decode_mono(path: &Path, target_rate: u32, max_secs: u32) -> Result<Vec<f32>> {
+    let file = std::fs::File::open(path)?;
+    let source = MediaSourceStream::new(Box::new(file), Default::default());
+    let mut hint = Hint::new();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        hint.with_extension(ext);
+    }
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|e| unreadable(path, &e))?;
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| Error::msg(format!("{}: nessuna traccia audio.", file_name(path))))?;
+    let track_id = track.id;
+    let params = track
+        .codec_params
+        .as_ref()
+        .and_then(|p| p.audio())
+        .ok_or_else(|| Error::msg(format!("{}: nessuna traccia audio.", file_name(path))))?
+        .clone();
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&params, &AudioDecoderOptions::default())
+        .map_err(|e| unreadable(path, &e))?;
+
+    let max_samples = (max_secs as usize).saturating_mul(target_rate as usize);
+    let mut out: Vec<f32> = Vec::new();
+    let mut resampler: Option<(u32, Resampler)> = None;
+    let mut interleaved: Vec<f32> = Vec::new();
+    let mut mono: Vec<f32> = Vec::new();
+
+    while out.len() < max_samples {
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            Err(AudioError::ResetRequired) => break,
+            Err(AudioError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => break,
+            Err(e) => return Err(unreadable(path, &e)),
+        };
+        if packet.track_id != track_id {
+            continue;
+        }
+        let decoded = match decoder.decode(&packet) {
+            Ok(decoded) => decoded,
+            Err(AudioError::DecodeError(_)) | Err(AudioError::IoError(_)) => continue,
+            Err(e) => return Err(unreadable(path, &e)),
+        };
+        let rate = decoded.spec().rate();
+        let channels = decoded.spec().channels().count().max(1);
+        if decoded.frames() == 0 || rate == 0 {
+            continue;
+        }
+        interleaved.resize(decoded.samples_interleaved(), 0.0);
+        decoded.copy_to_slice_interleaved(&mut interleaved);
+        mono.clear();
+        if channels == 1 {
+            mono.extend_from_slice(&interleaved);
+        } else {
+            let scale = 1.0 / channels as f32;
+            mono.extend(
+                interleaved
+                    .chunks_exact(channels)
+                    .map(|frame| frame.iter().sum::<f32>() * scale),
+            );
+        }
+        if resampler.as_ref().is_none_or(|(r, _)| *r != rate) {
+            if let Some((_, old)) = resampler.as_mut() {
+                old.finish(&mut out);
+            }
+            resampler = Some((rate, Resampler::new(rate, target_rate)));
+        }
+        resampler
+            .as_mut()
+            .expect("appena creato")
+            .1
+            .push(&mono, &mut out);
+    }
+    if let Some((_, active)) = resampler.as_mut() {
+        active.finish(&mut out);
+    }
+    out.truncate(max_samples);
+    Ok(out)
+}
+
+/// Codifica campioni mono `f32` in un file WAV PCM a 16 bit alla frequenza `sample_rate`.
+pub fn encode_wav_mono(samples: &[f32], sample_rate: u32) -> Vec<u8> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut out = Vec::with_capacity(44 + data_len as usize);
+    out.extend_from_slice(b"RIFF");
+    out.extend_from_slice(&(36 + data_len).to_le_bytes());
+    out.extend_from_slice(b"WAVEfmt ");
+    out.extend_from_slice(&16u32.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    out.extend_from_slice(&1u16.to_le_bytes()); // mono
+    out.extend_from_slice(&sample_rate.to_le_bytes());
+    out.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    out.extend_from_slice(&2u16.to_le_bytes());
+    out.extend_from_slice(&16u16.to_le_bytes());
+    out.extend_from_slice(b"data");
+    out.extend_from_slice(&data_len.to_le_bytes());
+    for &s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32767.0).round() as i16;
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// `true` se il segnale è silenzio digitale o quasi.
+pub fn is_silent_samples(samples: &[f32]) -> bool {
+    if samples.is_empty() {
+        return true;
+    }
+    let energy: f64 = samples.iter().map(|&s| f64::from(s * s)).sum();
+    (energy / samples.len() as f64).sqrt() < 1e-4
+}
+
 fn file_name(path: &Path) -> String {
     path.file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -246,10 +368,11 @@ struct Chunker {
 
 impl Chunker {
     fn new(chunk_secs: u32) -> Self {
+        let chunk_secs = chunk_secs.max(1);
         let window = CUT_WINDOW_SECS.min(chunk_secs / 4);
         Self {
-            target: (chunk_secs * SAMPLE_RATE) as usize,
-            window: (window * SAMPLE_RATE) as usize,
+            target: (chunk_secs.saturating_mul(SAMPLE_RATE)) as usize,
+            window: (window.saturating_mul(SAMPLE_RATE)) as usize,
             pending: Vec::new(),
             emitted: 0,
         }
@@ -344,6 +467,8 @@ pub(crate) struct Resampler {
 
 impl Resampler {
     pub(crate) fn new(from: u32, to: u32) -> Self {
+        let from = from.max(1);
+        let to = to.max(1);
         let step = f64::from(from) / f64::from(to);
         // Frequenza di taglio, in cicli per campione d'ingresso: un po' sotto
         // la metà della frequenza più bassa tra le due.

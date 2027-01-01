@@ -3,7 +3,16 @@
 
 import { randomBytes } from "node:crypto";
 import * as vscode from "vscode";
-import type { Conversation, ErrorEvent, Message, SendBody, SendOutcome, TextEvent, ToolRequestEvent } from "../../../packages/api-client";
+import type {
+  Conversation,
+  ErrorEvent,
+  Message,
+  ModelSwitchEvent,
+  SendBody,
+  SendOutcome,
+  TextEvent,
+  ToolRequestEvent,
+} from "../../../packages/api-client";
 import { CoreClient, CoreError } from "./core";
 import { contextBlock, extractCode } from "./edits";
 import { currentEditor, editorContext, type EditorContext } from "./editor";
@@ -36,6 +45,8 @@ function titleFrom(text: string): string {
 export class ChatView implements vscode.WebviewViewProvider {
   private view?: vscode.WebviewView;
   private abort?: AbortController;
+  /** Richieste di conferma attive nel turno corrente: sopravvivono ai `refresh()` di `saved`. */
+  private readonly pendingRequests = new Map<string, ToolRequestEvent>();
   /** Il contesto inviato con l'ultimo messaggio: lì vanno le proposte della chat. */
   private lastContext?: EditorContext;
 
@@ -102,12 +113,14 @@ export class ChatView implements vscode.WebviewViewProvider {
           await this.send(message.text, message.includeContext);
           break;
         case "stop":
+          this.pendingRequests.clear();
           this.abort?.abort();
           if (this.conversationId !== undefined) {
             await this.client.request("POST", `/api/conversations/${this.conversationId}/stop`);
           }
           break;
         case "approve":
+          this.pendingRequests.delete(message.id);
           await this.client.request("POST", "/api/tool-requests", { id: message.id, approval: message.approval });
           break;
         case "apply":
@@ -144,6 +157,8 @@ export class ChatView implements vscode.WebviewViewProvider {
       type: "state",
       model: model?.label ?? null,
       title,
+      busy: Boolean(this.abort),
+      pendingRequests: [...this.pendingRequests.values()],
       messages: messages.map((m) => ({
         role: m.role,
         content: m.content,
@@ -155,6 +170,7 @@ export class ChatView implements vscode.WebviewViewProvider {
   }
 
   async newConversation(): Promise<void> {
+    this.pendingRequests.clear();
     this.abort?.abort();
     await this.setConversation(undefined);
     this.lastContext = undefined;
@@ -162,6 +178,7 @@ export class ChatView implements vscode.WebviewViewProvider {
   }
 
   async openConversation(id: number): Promise<void> {
+    this.pendingRequests.clear();
     this.abort?.abort();
     await this.setConversation(id);
     await this.refresh();
@@ -197,7 +214,9 @@ export class ChatView implements vscode.WebviewViewProvider {
     }
     this.post({ type: "pending", text: full });
 
-    this.abort = new AbortController();
+    const controller = new AbortController();
+    this.abort = controller;
+    this.pendingRequests.clear();
     try {
       await this.client.stream(
         `/api/conversations/${id}/messages`,
@@ -213,7 +232,17 @@ export class ChatView implements vscode.WebviewViewProvider {
               break;
             case "toolRequest": {
               const request = JSON.parse(data) as ToolRequestEvent;
-              this.post({ type: "toolRequest", request: { ...request, summary: tc(request.summary) } });
+              const formatted = { ...request, summary: tc(request.summary) };
+              this.pendingRequests.set(formatted.id, formatted);
+              this.post({ type: "toolRequest", request: formatted });
+              break;
+            }
+            case "modelSwitch": {
+              const sw = JSON.parse(data) as ModelSwitchEvent;
+              this.post({
+                type: "notice",
+                text: `${sw.from} → ${sw.to} (${tc(sw.reason)})`,
+              });
               break;
             }
             case "done": {
@@ -226,12 +255,16 @@ export class ChatView implements vscode.WebviewViewProvider {
               break;
           }
         },
-        this.abort.signal,
+        controller.signal,
       );
     } catch (e) {
       if ((e as Error).name !== "AbortError") throw e;
     } finally {
-      this.abort = undefined;
+      const stillCurrent = this.abort === controller;
+      if (stillCurrent) {
+        this.abort = undefined;
+        this.pendingRequests.clear();
+      }
       // Il nucleo intitola la conversazione con la prima riga del messaggio,
       // che qui sarebbe l'intestazione del contesto: si usa la domanda.
       if (isNew && full !== text) {
@@ -239,8 +272,12 @@ export class ChatView implements vscode.WebviewViewProvider {
           .request("PATCH", `/api/conversations/${id}`, { title: titleFrom(text) })
           .catch(() => undefined);
       }
-      await this.refresh();
-      this.post({ type: "done" });
+      if (stillCurrent || this.conversationId === id) {
+        await this.refresh();
+      }
+      if (stillCurrent) {
+        this.post({ type: "done" });
+      }
     }
   }
 

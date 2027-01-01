@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { LoadedModel, Preset, SamplingParams } from "../api";
 import { NamedPresets } from "./NamedPresets";
+import { InfoTip } from "./InfoTip";
 import { msg, num, t } from "../i18n";
 import { placementLabel } from "../placement";
 
@@ -78,8 +79,12 @@ export function ParamsPanel({
 
   return (
     <div className="params-panel">
-      <h2>{t("Parametri")}</h2>
-      <p className="dim note">{t("Valgono dal prossimo messaggio.")}</p>
+      <div className="inspector-block-title">
+        <span>
+          {t("Parametri")}
+          <InfoTip text={t("Valgono dal prossimo messaggio.")} />
+        </span>
+      </div>
 
       <NamedPresets
         preset={preset}
@@ -92,17 +97,22 @@ export function ParamsPanel({
       />
 
       <div className="field">
-        <label htmlFor={companion ? undefined : "system-prompt"}>{t("Prompt di sistema")}</label>
+        <label htmlFor={companion ? undefined : "system-prompt"}>
+          {t("Prompt di sistema")}
+          {companion && (
+            <InfoTip
+              text={t(
+                "Questa è la conversazione del companion: risponde sempre il suo personaggio. Il carattere si cambia nella pagina Companion.",
+              )}
+            />
+          )}
+        </label>
         {companion ? (
-          <p className="dim note">
-            {t(
-              "Questa è la conversazione del companion: risponde sempre il suo personaggio. Il carattere si cambia nella pagina Companion.",
-            )}
-          </p>
+          <p className="dim note">{t("Gestito dal profilo del Companion.")}</p>
         ) : (
           <textarea
             id="system-prompt"
-            rows={4}
+            rows={3}
             value={systemPrompt}
             placeholder={t("Istruzioni per questa conversazione")}
             onChange={(e) => onSystemPromptChange(e.target.value)}
@@ -114,11 +124,13 @@ export function ParamsPanel({
         <input type="checkbox" checked={ownSampling} onChange={(e) => onOwnSamplingChange(e.target.checked)} />
         <span>
           {t("Parametri solo per questa chat")}
-          <span className="dim block">
-            {ownSampling
-              ? t("Temperatura e gli altri valori qui sotto valgono solo per questa conversazione. Spegnila per tornare a quelli del modello.")
-              : t("Ora sono i parametri del modello: valgono per tutte le chat che lo usano senza parametri propri.")}
-          </span>
+          <InfoTip
+            text={
+              ownSampling
+                ? t("Temperatura e gli altri valori qui sotto valgono solo per questa conversazione. Spegnila per tornare a quelli del modello.")
+                : t("Ora sono i parametri del modello: valgono per tutte le chat che lo usano senza parametri propri.")
+            }
+          />
         </span>
       </label>
 

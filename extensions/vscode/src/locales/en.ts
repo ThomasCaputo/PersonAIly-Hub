@@ -3,8 +3,8 @@
 
 export const EN: Record<string, string> = {
   // ── Collegamento al nucleo ──
-  "Il nucleo di PersonAIly Hub non è attivo e app-server.exe non si trova. Apri l'app desktop, oppure indica nell'impostazione “personailyHub.serverPath” il percorso di app-server.exe per avviarlo senza app.":
-    "The PersonAIly Hub core is not running and app-server.exe cannot be found. Open the desktop app, or set “personailyHub.serverPath” to the path of app-server.exe to start it without the app.",
+  "Il nucleo di PersonAIly Hub non è attivo e {binary} non si trova. Apri l'app desktop, oppure indica nell'impostazione “personailyHub.serverPath” il percorso di {binary} per avviarlo senza app.":
+    "The PersonAIly Hub core is not running and {binary} cannot be found. Open the desktop app, or set “personailyHub.serverPath” to the path of {binary} to start it without the app.",
   "Avvio del nucleo senza interfaccia: {path}": "Starting the headless core: {path}",
   "Avvio non riuscito: {error}": "Start failed: {error}",
   "Impossibile avviare {path}: {error}": "Cannot start {path}: {error}",

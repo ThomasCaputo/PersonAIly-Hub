@@ -252,7 +252,7 @@ fn read_header_until(
 /// Allineamento della sezione dei dati (`general.alignment`, di base 32).
 fn alignment(values: &HashMap<String, Value>) -> u64 {
     match values.get("general.alignment") {
-        Some(Value::Int(a)) if *a > 0 => *a,
+        Some(Value::Int(a)) if *a > 0 && a.is_power_of_two() && *a <= (1 << 20) => *a,
         _ => 32,
     }
 }
@@ -406,7 +406,7 @@ fn read_value<R: Read + Seek>(r: &mut R, kind: u32) -> Result<Value> {
                 }
                 ints.map_or(Value::Other, Value::Ints)
             } else {
-                skip_array(r, elem_kind, count)?;
+                skip_array(r, elem_kind, count, 0)?;
                 Value::Len(count)
             }
         }
@@ -471,7 +471,7 @@ fn read_tensors<R: Read + Seek>(
         tensors.push((name, offset));
     }
     let header_end = r.stream_position()?;
-    let data_start = header_end.div_ceil(alignment) * alignment;
+    let data_start = header_end.div_ceil(alignment).saturating_mul(alignment);
     let file_end = r.seek(std::io::SeekFrom::End(0))?;
     let data_len = file_end.saturating_sub(data_start);
 
@@ -507,7 +507,10 @@ fn scalar_size(kind: u32) -> Result<u64> {
 
 /// Salta un array senza caricarlo: quelli del vocabolario hanno centinaia di
 /// migliaia di elementi e non ci servono.
-fn skip_array<R: Read + Seek>(r: &mut R, elem_kind: u32, count: u64) -> Result<()> {
+fn skip_array<R: Read + Seek>(r: &mut R, elem_kind: u32, count: u64, depth: u8) -> Result<()> {
+    if depth > 4 {
+        return Err(Error::msg("file GGUF corrotto (array troppo annidati)"));
+    }
     match elem_kind {
         8 => {
             for _ in 0..count {
@@ -519,7 +522,7 @@ fn skip_array<R: Read + Seek>(r: &mut R, elem_kind: u32, count: u64) -> Result<(
             for _ in 0..count {
                 let inner_kind = read_u32(r)?;
                 let inner_count = read_u64(r)?;
-                skip_array(r, inner_kind, inner_count)?;
+                skip_array(r, inner_kind, inner_count, depth + 1)?;
             }
         }
         other => {

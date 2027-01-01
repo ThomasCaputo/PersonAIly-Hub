@@ -121,6 +121,18 @@ fn shell(command: &str) -> Command {
     {
         let mut cmd = Command::new("sh");
         cmd.args(["-c", command]);
+        #[cfg(unix)]
+        // SAFETY: `setpgid(0, 0)` è async-signal-safe e mette il comando e
+        // tutti i suoi figli nel proprio gruppo di processi, così alla fine
+        // o al timeout si terminano tutti insieme (come il job su Windows).
+        unsafe {
+            cmd.pre_exec(|| {
+                libc::setpgid(0, 0);
+                #[cfg(target_os = "linux")]
+                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+                Ok(())
+            });
+        }
         cmd
     }
 }
@@ -270,7 +282,28 @@ fn job_for(child: &tokio::process::Child) -> Option<win32job::Job> {
     Some(job)
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
+struct ProcessGroupGuard(i32);
+
+#[cfg(unix)]
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if self.0 > 0 {
+            // SAFETY: invia SIGKILL al gruppo di processi creato con `setpgid(0, 0)`.
+            unsafe {
+                libc::kill(-self.0, libc::SIGKILL);
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+fn job_for(child: &tokio::process::Child) -> Option<ProcessGroupGuard> {
+    let pid = child.id()? as i32;
+    Some(ProcessGroupGuard(pid))
+}
+
+#[cfg(not(any(windows, unix)))]
 fn job_for(_child: &tokio::process::Child) -> Option<()> {
     None
 }

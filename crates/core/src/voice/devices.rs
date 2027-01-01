@@ -21,7 +21,10 @@ const LEVEL_EVERY: Duration = Duration::from_millis(50);
 /// L'errore di un microfono negato da Windows: l'interfaccia porta alle
 /// impostazioni di privacy. Il testo resta scritto per intero (lo cerca la
 /// prova delle traduzioni).
+#[cfg(windows)]
 pub const NOTICE_MIC_DENIED: &str = "Windows non lascia usare il microfono a questa app. Apri Impostazioni → Privacy e sicurezza → Microfono e consenti l'accesso alle app desktop.";
+#[cfg(not(windows))]
+pub const NOTICE_MIC_DENIED: &str = "Il sistema non lascia usare il microfono a questa app. Controlla i permessi del microfono nelle impostazioni audio di sistema.";
 
 /// Un dispositivo audio, come lo mostra l'interfaccia.
 #[derive(Debug, Clone, Serialize)]
@@ -93,7 +96,13 @@ fn audio_error(error: cpal::Error, input: bool) -> Error {
 /// Una registrazione in corso, nel suo thread.
 pub struct Recorder {
     stop: Arc<AtomicBool>,
-    thread: std::thread::JoinHandle<Vec<f32>>,
+    thread: Option<std::thread::JoinHandle<Vec<f32>>>,
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Recorder {
@@ -106,16 +115,48 @@ impl Recorder {
         on_level: impl Fn(f32) + Send + 'static,
         on_limit: impl FnOnce() + Send + 'static,
     ) -> Result<Self> {
+        Self::start_with_rate(
+            device_id,
+            SAMPLE_RATE,
+            MAX_RECORDING_SECS,
+            on_level,
+            on_limit,
+        )
+    }
+
+    /// Come [`Recorder::start`], ma con frequenza di campionamento e durata
+    /// massima personalizzate (per esempio 24 kHz per campionare una voce).
+    pub fn start_with_rate(
+        device_id: Option<String>,
+        target_rate: u32,
+        max_secs: u32,
+        on_level: impl Fn(f32) + Send + 'static,
+        on_limit: impl FnOnce() + Send + 'static,
+    ) -> Result<Self> {
         let stop = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = std::sync::mpsc::channel::<Result<()>>();
         let thread_stop = stop.clone();
         let thread = std::thread::Builder::new()
             .name("microfono".into())
-            .spawn(move || record(device_id, thread_stop, ready_tx, on_level, on_limit))
+            .spawn(move || {
+                record(
+                    device_id,
+                    target_rate,
+                    max_secs,
+                    thread_stop,
+                    ready_tx,
+                    on_level,
+                    on_limit,
+                )
+            })
             .map_err(|e| Error::msg(e.to_string()))?;
         match ready_rx.recv_timeout(Duration::from_secs(10)) {
-            Ok(Ok(())) => Ok(Self { stop, thread }),
+            Ok(Ok(())) => Ok(Self {
+                stop,
+                thread: Some(thread),
+            }),
             Ok(Err(e)) => {
+                stop.store(true, Ordering::SeqCst);
                 let _ = thread.join();
                 Err(e)
             }
@@ -127,14 +168,19 @@ impl Recorder {
     }
 
     /// Chiude il microfono e restituisce ciò che ha registrato.
-    pub fn finish(self) -> Vec<f32> {
+    pub fn finish(mut self) -> Vec<f32> {
         self.stop.store(true, Ordering::SeqCst);
-        self.thread.join().unwrap_or_default()
+        self.thread
+            .take()
+            .and_then(|t| t.join().ok())
+            .unwrap_or_default()
     }
 }
 
 fn record(
     device_id: Option<String>,
+    target_rate: u32,
+    max_secs: u32,
     stop: Arc<AtomicBool>,
     ready: std::sync::mpsc::Sender<Result<()>>,
     on_level: impl Fn(f32) + Send + 'static,
@@ -147,7 +193,11 @@ fn record(
             .map_err(|e| audio_error(e, true))?;
         let config = supported.config();
         let channels = usize::from(config.channels.max(1));
-        let capture = Arc::new(Mutex::new(Capture::new(config.sample_rate)));
+        let capture = Arc::new(Mutex::new(Capture::new(
+            config.sample_rate,
+            target_rate,
+            max_secs,
+        )));
         let sink = capture.clone();
         let err = |e: cpal::Error| crate::log::warn(format!("microfono: {e}"));
         let stream = match supported.sample_format() {
@@ -222,9 +272,10 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// I campioni registrati, già in mono e a 16 kHz.
+/// I campioni registrati, già in mono alla frequenza richiesta.
 struct Capture {
     resampler: Resampler,
+    max_samples: usize,
     mono: Vec<f32>,
     samples: Vec<f32>,
     /// Il picco dall'ultima lettura del livello.
@@ -232,9 +283,10 @@ struct Capture {
 }
 
 impl Capture {
-    fn new(rate: u32) -> Self {
+    fn new(rate: u32, target_rate: u32, max_secs: u32) -> Self {
         Self {
-            resampler: Resampler::new(rate, SAMPLE_RATE),
+            resampler: Resampler::new(rate, target_rate),
+            max_samples: (max_secs as usize).saturating_mul(target_rate as usize),
             mono: Vec::new(),
             samples: Vec::new(),
             peak: 0.0,
@@ -242,7 +294,7 @@ impl Capture {
     }
 
     fn full(&self) -> bool {
-        self.samples.len() >= (MAX_RECORDING_SECS * SAMPLE_RATE) as usize
+        self.samples.len() >= self.max_samples
     }
 
     fn push<T: Copy>(&mut self, data: &[T], channels: usize, to_f32: impl Fn(T) -> f32) {
@@ -268,7 +320,7 @@ impl Capture {
     fn finish(&mut self) -> Vec<f32> {
         let mut samples = std::mem::take(&mut self.samples);
         self.resampler.finish(&mut samples);
-        samples.truncate((MAX_RECORDING_SECS * SAMPLE_RATE) as usize);
+        samples.truncate(self.max_samples);
         samples
     }
 }
@@ -390,7 +442,7 @@ mod tests {
 
     #[test]
     fn registrazione_mescolata_e_ricampionata() {
-        let mut capture = Capture::new(48_000);
+        let mut capture = Capture::new(48_000, SAMPLE_RATE, MAX_RECORDING_SECS);
         // Un secondo di stereo a 48 kHz, i due canali opposti: in mono è silenzio.
         let stereo: Vec<f32> = (0..96_000)
             .map(|i| if i % 2 == 0 { 0.5 } else { -0.5 })

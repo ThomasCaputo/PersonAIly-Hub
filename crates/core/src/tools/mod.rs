@@ -216,6 +216,8 @@ pub struct ToolCall {
 pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
+    /// Voci della galleria create dallo strumento (`create_image`, `edit_image`, ADR 0040).
+    pub media_ids: Vec<i64>,
 }
 
 impl ToolOutput {
@@ -223,6 +225,15 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: false,
+            media_ids: Vec::new(),
+        }
+    }
+
+    pub fn ok_with_media(content: impl Into<String>, media_ids: Vec<i64>) -> Self {
+        Self {
+            content: content.into(),
+            is_error: false,
+            media_ids,
         }
     }
 
@@ -230,6 +241,7 @@ impl ToolOutput {
         Self {
             content: content.into(),
             is_error: true,
+            media_ids: Vec::new(),
         }
     }
 }
@@ -243,6 +255,10 @@ const READ_WEB_PAGE: &str = "read_web_page";
 const RUN_COMMAND: &str = "run_command";
 /// Crea un file audio dal testo (ADR 0039); lo esegue il nucleo, con la sua coda.
 pub const CREATE_AUDIO: &str = "create_audio";
+/// Crea un'immagine (ADR 0040); lo esegue il nucleo, con la coda di Immagini e video.
+pub const CREATE_IMAGE: &str = "create_image";
+/// Modifica un'immagine esistente a parole (ADR 0040); lo esegue il nucleo.
+pub const EDIT_IMAGE: &str = "edit_image";
 
 fn file_tools() -> Vec<ToolDef> {
     let path = json!({
@@ -352,6 +368,81 @@ fn audio_tools() -> Vec<ToolDef> {
     }]
 }
 
+/// Gli strumenti per creare e modificare immagini (ADR 0040), offerti solo
+/// quando un modello di immagini (locale o cloud) è configurato e pronto.
+pub fn image_tool_defs(can_create: bool, can_edit: bool) -> Vec<ToolDef> {
+    let mut defs = Vec::new();
+    if can_create {
+        defs.push(ToolDef {
+            name: CREATE_IMAGE.into(),
+            description: "Crea un'immagine nuova a partire da una descrizione usando il modello \
+                          scelto nella pagina Immagini e video. L'immagine compare direttamente \
+                          in chat e viene salvata nella galleria."
+                .into(),
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Descrizione dettagliata dell'immagine da creare (soggetto, stile, luce, colori)."
+                    },
+                    "format": {
+                        "type": "string",
+                        "description": "Facoltativo: formato o misura dell'immagine: \"square\" (quadrato), \"portrait\" (verticale), \"landscape\" (orizzontale), oppure una misura in pixel come \"1024x768\"."
+                    },
+                    "init_image": {
+                        "type": "string",
+                        "description": "Facoltativo: immagine di partenza da cui prendere spunto (id di galleria come \"media:12\", nome di un'immagine allegata in questa chat, oppure percorso in una cartella concessa)."
+                    },
+                    "strength": {
+                        "type": "number",
+                        "description": "Facoltativo (solo con init_image): quanto cambiare l'immagine di partenza, da 0.1 a 1.0 (predefinito 0.65)."
+                    },
+                    "negative_prompt": {
+                        "type": "string",
+                        "description": "Facoltativo: che cosa evitare nell'immagine (usato dai modelli locali che lo supportano)."
+                    }
+                },
+                "required": ["prompt"]
+            }),
+            risk: Risk::Edit,
+        });
+    }
+    if can_edit {
+        defs.push(ToolDef {
+            name: EDIT_IMAGE.into(),
+            description: "Modifica un'immagine esistente seguendo istruzioni a parole (per \
+                          esempio cambiare stile, luce, sfondo o elementi). L'immagine \
+                          modificata compare direttamente in chat e viene salvata nella galleria."
+                .into(),
+            schema: json!({
+                "type": "object",
+                "properties": {
+                    "prompt": {
+                        "type": "string",
+                        "description": "Che cosa cambiare nell'immagine (per esempio: \"rendila notturna\", \"togli la persona sullo sfondo\")."
+                    },
+                    "image": {
+                        "type": "string",
+                        "description": "L'immagine da modificare: id di galleria (per esempio \"media:12\" o \"12\"), nome di un'immagine allegata in questa chat, \"latest\" per l'ultima immagine della chat, oppure percorso in una cartella concessa."
+                    },
+                    "format": {
+                        "type": "string",
+                        "description": "Facoltativo: formato desiderato (\"square\", \"portrait\", \"landscape\" o \"LxA\"), se supportato dal modello."
+                    },
+                    "strength": {
+                        "type": "number",
+                        "description": "Facoltativo: quanto cambiare l'immagine quando si usa un modello generico, da 0.1 a 1.0 (predefinito 0.65)."
+                    }
+                },
+                "required": ["prompt", "image"]
+            }),
+            risk: Risk::Edit,
+        });
+    }
+    defs
+}
+
 fn web_tools() -> Vec<ToolDef> {
     vec![
         ToolDef {
@@ -442,6 +533,7 @@ pub fn risk_of(name: &str) -> Option<Risk> {
     file_tools()
         .into_iter()
         .chain(audio_tools())
+        .chain(image_tool_defs(true, true))
         .chain(web_tools())
         .chain(terminal_tools())
         .find(|t| t.name == name)
@@ -486,6 +578,15 @@ pub fn system_preamble(tools: &[ToolDef], folders: &[PathBuf]) -> String {
              indichi cwd. Lavora dentro le cartelle concesse e non toccare il resto del computer.",
         );
     }
+    if tools
+        .iter()
+        .any(|t| t.name == CREATE_IMAGE || t.name == EDIT_IMAGE)
+    {
+        text.push_str(
+            "\nQuando usi create_image o edit_image, l'immagine viene già mostrata in chat e \
+             salvata nella galleria: non inventare indirizzi o link a immagini nella risposta.",
+        );
+    }
     text
 }
 
@@ -494,6 +595,18 @@ fn arg<'a>(arguments: &'a Value, key: &str) -> Result<&'a str, ToolOutput> {
         .get(key)
         .and_then(Value::as_str)
         .ok_or_else(|| ToolOutput::error(format!("Manca il parametro \"{key}\".")))
+}
+
+/// Accorcia un testo su una riga sola per la richiesta di conferma.
+pub(crate) fn preview_text(text: &str, max_chars: usize) -> String {
+    let single: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = single.chars();
+    let head: String = chars.by_ref().take(max_chars).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
 }
 
 /// Descrizione breve della chiamata, per chiedere conferma all'utente.
@@ -517,6 +630,12 @@ pub fn summary(call: &ToolCall) -> String {
             "Creare il file audio {} ({} caratteri da leggere)",
             get("path"),
             get("text").chars().count()
+        ),
+        CREATE_IMAGE => format!("Creare un'immagine: {}", preview_text(get("prompt"), 120)),
+        EDIT_IMAGE => format!(
+            "Modificare l'immagine {}: {}",
+            get("image"),
+            preview_text(get("prompt"), 120)
         ),
         WEB_SEARCH => format!("Cercare sul web: {}", get("query")),
         READ_WEB_PAGE => format!("Leggere la pagina {}", get("url")),
@@ -654,6 +773,10 @@ pub async fn run(call: &ToolCall, settings: &ToolSettings, ctx: &ToolContext<'_>
         CREATE_AUDIO => Err(ToolOutput::error(
             "La creazione di file audio non è disponibile qui.",
         )),
+        // Li esegue il nucleo (`Core::run_media_tool`), con la coda di Immagini e video.
+        CREATE_IMAGE | EDIT_IMAGE => Err(ToolOutput::error(
+            "La creazione e modifica di immagini non è disponibile qui.",
+        )),
         _ => unreachable!("strumento offerto ma non gestito"),
     };
     match result {
@@ -779,7 +902,29 @@ mod tests {
         assert_eq!(risk_of("write_file"), Some(Risk::Edit));
         assert_eq!(risk_of("edit_file"), Some(Risk::Edit));
         assert_eq!(risk_of("create_audio"), Some(Risk::Edit));
+        assert_eq!(risk_of("create_image"), Some(Risk::Edit));
+        assert_eq!(risk_of("edit_image"), Some(Risk::Edit));
         assert_eq!(risk_of("formatta_il_disco"), None);
+
+        let defs = image_tool_defs(true, true);
+        assert_eq!(defs.len(), 2);
+        assert_eq!(defs[0].name, CREATE_IMAGE);
+        assert_eq!(defs[1].name, EDIT_IMAGE);
+        let call = ToolCall {
+            id: "img1".into(),
+            name: CREATE_IMAGE.into(),
+            arguments: json!({ "prompt": "un pino nella neve" }),
+        };
+        assert_eq!(summary(&call), "Creare un'immagine: un pino nella neve");
+        let edit_call = ToolCall {
+            id: "img2".into(),
+            name: EDIT_IMAGE.into(),
+            arguments: json!({ "image": "media:5", "prompt": "rendila notturna" }),
+        };
+        assert_eq!(
+            summary(&edit_call),
+            "Modificare l'immagine media:5: rendila notturna"
+        );
     }
 
     #[tokio::test]

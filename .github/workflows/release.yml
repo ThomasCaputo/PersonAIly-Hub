@@ -1,8 +1,9 @@
 name: Release
 
-# Pushing a tag like v0.1.0 builds the Windows installer on GitHub's servers
-# and attaches it to a draft release. Nothing is published until the draft is
-# reviewed and published by hand.
+# Pushing a tag like v1.5.0 builds both the Windows installer/portable exe and
+# the multi-distro Linux packages (AppImage, .deb, .rpm, .tar.gz) on GitHub's
+# servers and attaches them together to a single draft release. Nothing is
+# published until the draft is reviewed and published by hand.
 on:
   push:
     tags: ["v*"]
@@ -34,16 +35,18 @@ jobs:
 
       - name: Check that the tag matches the app version
         shell: pwsh
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         run: |
           $version = (Get-Content apps/desktop/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -ne "${{ github.ref_name }}") { throw "tag ${{ github.ref_name }} != app version $version" }
+          if ("v$version" -ne $env:TAG_NAME) { throw "tag $($env:TAG_NAME) != app version $version" }
 
       - name: Install the SignPath module
         if: ${{ env.SIGNPATH_API_TOKEN != '' }}
         shell: pwsh
         run: Install-Module -Name SignPath -Force -Scope CurrentUser
 
-      - name: Build installer and portable exe
+      - name: Build Windows installer, portable exe and VS Code extension
         shell: pwsh
         env:
           # Signs the installer for the in-app updater (see CONTRIBUTING.md).
@@ -51,10 +54,108 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: ./scripts/release.ps1
 
-      # The notes come from the CHANGELOG section of this version, the same text
-      # the in-app updater shows (written by release.ps1, outside release/).
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            release/*
+            target/release-notes.md
+
+  linux:
+    # Ubuntu 22.04 (glibc 2.35) maximizes binary compatibility across Linux
+    # distributions (Ubuntu 22.04+, Debian 12+, Fedora, Arch, openSUSE, Mint...).
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Install Linux build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libasound2-dev \
+            libssl-dev \
+            patchelf \
+            rpm
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - run: rustup show
+
+      - run: npm ci
+
+      - name: Check that the tag matches the app version
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          VERSION="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("apps/desktop/src-tauri/tauri.conf.json","utf8")).version)')"
+          if [ "v${VERSION}" != "${TAG_NAME}" ]; then
+            echo "tag ${TAG_NAME} != app version ${VERSION}" >&2
+            exit 1
+          fi
+
+      - name: Build Linux packages (AppImage, .deb, .rpm, .tar.gz)
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bash ./scripts/release-linux.sh
+
+      - name: Upload Linux release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-linux
+          path: |
+            release/*.AppImage
+            release/*.deb
+            release/*.rpm
+            release/*.tar.gz
+            release/updater-linux.json
+            release/SHA256SUMS-linux.txt
+
+  publish:
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download Windows artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-windows
+          path: dist-win
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-linux
+          path: dist-linux
+
+      - name: Merge installers, checksums and updater manifest
+        run: |
+          mkdir -p dist
+          cp dist-win/release/*.exe dist-win/release/*.vsix dist/
+          cp dist-linux/*.AppImage dist-linux/*.deb dist-linux/*.rpm dist-linux/*.tar.gz dist/
+
+          # Merge Windows and Linux platforms into a single latest.json for in-app updates.
+          node -e '
+          const fs = require("fs");
+          const win = JSON.parse(fs.readFileSync("dist-win/release/latest.json", "utf8"));
+          const linux = JSON.parse(fs.readFileSync("dist-linux/updater-linux.json", "utf8"));
+          win.platforms = { ...win.platforms, ...linux };
+          fs.writeFileSync("dist/latest.json", JSON.stringify(win, null, 2) + "\n", "utf8");
+          '
+
+          # Combine SHA-256 checksums for all Windows and Linux files.
+          cat dist-win/release/SHA256SUMS.txt dist-linux/SHA256SUMS-linux.txt | tr -d '\r' | sort -k2 > dist/SHA256SUMS.txt
+          ls -lh dist/
+
       - name: Create draft release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${{ github.ref_name }}" release/* --draft --title "PersonAIly Hub ${{ github.ref_name }}" --notes-file target/release-notes.md
+          TAG_NAME: ${{ github.ref_name }}
+        run: gh release create "${TAG_NAME}" dist/* --draft --title "PersonAIly Hub ${TAG_NAME}" --notes-file dist-win/target/release-notes.md

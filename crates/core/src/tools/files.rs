@@ -30,7 +30,18 @@ pub fn resolve(path: &str, folders: &[PathBuf]) -> Result<PathBuf> {
 
     // `\src\a.txt` senza unità, come lo scrivono spesso i modelli, è
     // relativo alla cartella di lavoro, non alla radice del disco.
+    // Su Unix i modelli scrivono talvolta separatori `\`: si normalizzano nei
+    // percorsi relativi così `..\..` è riconosciuto e bloccato come risalita.
     let trimmed = path.trim();
+    #[cfg(not(windows))]
+    let normalized_storage;
+    #[cfg(not(windows))]
+    let trimmed: &str = if !trimmed.starts_with('/') && trimmed.contains('\\') {
+        normalized_storage = trimmed.replace('\\', "/");
+        &normalized_storage
+    } else {
+        trimmed
+    };
     let raw = Path::new(trimmed);
     let raw = if raw.has_root() && !raw.is_absolute() {
         Path::new(trimmed.trim_start_matches(['/', '\\']))
@@ -52,6 +63,15 @@ pub fn resolve(path: &str, folders: &[PathBuf]) -> Result<PathBuf> {
         match existing.canonicalize() {
             Ok(real) => break real,
             Err(_) => {
+                // Un collegamento simbolico rotto ("pendente") esiste già sul
+                // disco ma `canonicalize()` fallisce perché la destinazione non
+                // esiste ancora: va rifiutato, altrimenti scrivere lì dentro
+                // creerebbe il file puntato anche fuori dalle cartelle concesse.
+                if existing.symlink_metadata().is_ok() {
+                    return Err(Error::msg(format!(
+                        "{path} punta a un collegamento non valido o fuori dalle cartelle concesse."
+                    )));
+                }
                 rest.push(existing.file_name().ok_or_else(invalid)?);
                 existing = existing.parent().ok_or_else(invalid)?;
             }
@@ -221,12 +241,16 @@ fn write_atomic(file: &Path, bytes: &[u8]) -> Result<()> {
     let name = file
         .file_name()
         .ok_or_else(|| Error::msg("Percorso senza nome di file."))?;
+    let existing_perms = std::fs::metadata(file).ok().map(|m| m.permissions());
     let mut temp_name = std::ffi::OsString::from(".");
     temp_name.push(name);
     temp_name.push(format!(".{}.tmp", std::process::id()));
     let temp = file.with_file_name(temp_name);
     let written = std::fs::File::create(&temp).and_then(|mut f| {
         f.write_all(bytes)?;
+        if let Some(perms) = &existing_perms {
+            let _ = f.set_permissions(perms.clone());
+        }
         f.sync_all()
     });
     if let Err(e) = written {
@@ -238,6 +262,9 @@ fn write_atomic(file: &Path, bytes: &[u8]) -> Result<()> {
         // il file senza permetterlo: si scrive allora direttamente.
         let _ = std::fs::remove_file(&temp);
         std::fs::write(file, bytes)?;
+        if let Some(perms) = existing_perms {
+            let _ = std::fs::set_permissions(file, perms);
+        }
     }
     Ok(())
 }
@@ -329,6 +356,35 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn un_collegamento_simbolico_non_porta_fuori() {
+        use std::os::unix::fs::PermissionsExt;
+        let (base, secret, folders) = sandbox("symlink");
+        let link = folders[0].join("scorciatoia");
+        std::os::unix::fs::symlink(&secret, &link).unwrap();
+        assert!(read_file("scorciatoia/password.txt", &folders).is_err());
+        assert!(write_file("scorciatoia/nuovo.txt", "x", &folders).is_err());
+
+        // Collegamento simbolico pendente verso un file esterno che non esiste ancora.
+        let dangling_target = secret.join("creato_da_fuori.txt");
+        let dangling = folders[0].join("pendente.txt");
+        std::os::unix::fs::symlink(&dangling_target, &dangling).unwrap();
+        assert!(resolve("pendente.txt", &folders).is_err());
+        assert!(write_file("pendente.txt", "x", &folders).is_err());
+        assert!(!dangling_target.exists());
+
+        // Modificare uno script eseguibile conserva il permesso +x.
+        let script = folders[0].join("run.sh");
+        std::fs::write(&script, "#!/bin/sh\necho vecchio\n").unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        edit_file("run.sh", "vecchio", "nuovo", &folders).unwrap();
+        let mode = std::fs::metadata(&script).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o755);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn crea_legge_modifica_ed_elenca() {
         let (base, _, folders) = sandbox("uso");
@@ -358,10 +414,21 @@ mod tests {
                 .starts_with("Sostituito")
         );
 
-        // I percorsi mostrati sono relativi; `\note` senza unità è relativo.
-        assert_eq!(created, r"Creato note\spesa.txt (11 caratteri).");
-        assert!(read_file(r"\note\spesa.txt", &folders).is_ok());
-        assert!(read_file("/note/spesa.txt", &folders).is_ok());
+        // I percorsi mostrati sono relativi; su Windows `\note` senza unità è relativo.
+        let expected_rel = Path::new("note").join("spesa.txt");
+        assert_eq!(
+            created,
+            format!("Creato {} (11 caratteri).", expected_rel.display())
+        );
+        #[cfg(windows)]
+        {
+            assert!(read_file(r"\note\spesa.txt", &folders).is_ok());
+            assert!(read_file("/note/spesa.txt", &folders).is_ok());
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(read_file("/note/spesa.txt", &folders).is_err());
+        }
         assert!(
             list_folder("note", &folders)
                 .unwrap()

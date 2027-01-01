@@ -391,6 +391,24 @@ struct StdioLink {
     stderr: Arc<Mutex<Vec<String>>>,
     #[cfg(windows)]
     _job: Option<win32job::Job>,
+    #[cfg(unix)]
+    _pgid: Option<ProcessGroupGuard>,
+}
+
+#[cfg(unix)]
+struct ProcessGroupGuard(i32);
+
+#[cfg(unix)]
+impl Drop for ProcessGroupGuard {
+    fn drop(&mut self) {
+        if self.0 > 1 {
+            // SAFETY: `self.0` è il PID del processo figlio avviato con `process_group(0)`,
+            // quindi `-self.0` identifica l'intero gruppo di processi del server MCP.
+            unsafe {
+                libc::kill(-self.0, libc::SIGKILL);
+            }
+        }
+    }
 }
 
 /// Il collegamento con un server HTTP.
@@ -428,12 +446,30 @@ impl McpClient {
         let link = match config.transport {
             Transport::Stdio => Link::Stdio(Box::new(spawn(config, cwd)?)),
             Transport::Http => {
-                check_url(config.url.trim())?;
+                let trimmed_url = config.url.trim();
+                check_url(trimmed_url)?;
+                let initial_origin = reqwest::Url::parse(trimmed_url)
+                    .map(|u| u.origin())
+                    .map_err(|_| {
+                        Error::msg("Indica l'indirizzo completo del server MCP (https://…).")
+                    })?;
+                let redirect_policy = reqwest::redirect::Policy::custom(move |attempt| {
+                    if attempt.previous().len() >= 5 {
+                        return attempt.error("troppi reindirizzamenti");
+                    }
+                    // Non inviare mai intestazioni personalizzate o token Bearer
+                    // verso un'origine diversa o su connessione degradata a HTTP.
+                    if attempt.url().origin() != initial_origin {
+                        return attempt.stop();
+                    }
+                    attempt.follow()
+                });
                 Link::Http(HttpLink {
                     http: reqwest::Client::builder()
                         .connect_timeout(Duration::from_secs(20))
+                        .redirect(redirect_policy)
                         .build()?,
-                    url: config.url.trim().to_string(),
+                    url: trimmed_url.to_string(),
                     headers: config
                         .headers
                         .iter()
@@ -1004,6 +1040,8 @@ fn spawn(config: &McpServerConfig, cwd: Option<&Path>) -> Result<StdioLink> {
     }
     #[cfg(windows)]
     cmd.creation_flags(crate::local::runtime::CREATE_NO_WINDOW);
+    #[cfg(unix)]
+    cmd.process_group(0);
 
     let mut child = cmd.spawn().map_err(|e| {
         Error::msg(format!(
@@ -1014,6 +1052,12 @@ fn spawn(config: &McpServerConfig, cwd: Option<&Path>) -> Result<StdioLink> {
     })?;
     #[cfg(windows)]
     let job = job_for(&child);
+    #[cfg(unix)]
+    let pgid = child
+        .id()
+        .and_then(|pid| i32::try_from(pid).ok())
+        .filter(|&pid| pid > 1)
+        .map(ProcessGroupGuard);
 
     let stdin = child.stdin.take().expect("entrata collegata");
     let stdout = BufReader::new(child.stdout.take().expect("uscita collegata"));
@@ -1054,6 +1098,8 @@ fn spawn(config: &McpServerConfig, cwd: Option<&Path>) -> Result<StdioLink> {
         stderr,
         #[cfg(windows)]
         _job: job,
+        #[cfg(unix)]
+        _pgid: pgid,
     })
 }
 
@@ -1253,7 +1299,7 @@ fn tool_output(result: &Value) -> ToolOutput {
 /// con le estensioni di `PATHEXT`, così anche i comandi `.cmd` partono.
 fn resolve_program(command: &str) -> PathBuf {
     let path = Path::new(command);
-    if !cfg!(windows) || path.extension().is_some() || path.components().count() > 1 {
+    if !cfg!(windows) || path.extension().is_some() {
         return path.to_path_buf();
     }
     let extensions: Vec<String> = std::env::var("PATHEXT")
@@ -1262,6 +1308,18 @@ fn resolve_program(command: &str) -> PathBuf {
         .filter(|e| !e.is_empty())
         .map(str::to_lowercase)
         .collect();
+    if path.components().count() > 1 {
+        if path.is_file() {
+            return path.to_path_buf();
+        }
+        for ext in &extensions {
+            let candidate = PathBuf::from(format!("{command}{ext}"));
+            if candidate.is_file() {
+                return candidate;
+            }
+        }
+        return path.to_path_buf();
+    }
     let dirs = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
         .unwrap_or_default();
@@ -1360,11 +1418,17 @@ impl McpSet {
                 }
             }
             for (tool, action) in offered {
-                let mut exposed = exposed_name(&config.name, &tool.name);
-                // Due strumenti con lo stesso nome ripulito: il secondo prende un numero.
+                let base = exposed_name(&config.name, &tool.name);
+                let mut exposed = base.clone();
+                // Due strumenti con lo stesso nome ripulito: il secondo prende un numero,
+                // restando sempre entro il limite `NAME_MAX` di 64 caratteri dei provider.
                 let mut n = 2;
                 while set.entries.iter().any(|e| e.exposed == exposed) {
-                    exposed = format!("{}_{n}", exposed_name(&config.name, &tool.name));
+                    let suffix = format!("_{n}");
+                    let keep = NAME_MAX.saturating_sub(suffix.len());
+                    let mut prefix = base.clone();
+                    prefix.truncate(keep);
+                    exposed = format!("{prefix}{suffix}");
                     n += 1;
                 }
                 let description = if tool.description.is_empty() {

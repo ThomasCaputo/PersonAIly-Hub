@@ -199,39 +199,83 @@ impl LatestRelease {
         self.files.iter().find(|f| f.name == name)
     }
 
-    /// Gli archivi di una variante (solo Windows x64), o `None` se nella
-    /// release ne manca qualcuno.
+    /// Gli archivi di una variante per la piattaforma corrente (Windows x64 o
+    /// Linux x64), o `None` se nella release ne manca qualcuno.
     pub fn files(&self, variant: Variant) -> Option<Vec<ReleaseFile>> {
         let build = &self.build;
-        match variant {
-            Variant::Vulkan => Some(vec![
-                self.file(&format!("llama-{build}-bin-win-vulkan-x64.zip"))?
-                    .clone(),
-            ]),
-            Variant::Cpu => Some(vec![
-                self.file(&format!("llama-{build}-bin-win-cpu-x64.zip"))?
-                    .clone(),
-            ]),
-            Variant::Cuda => {
-                // Le versioni di CUDA della release, dalla più recente.
-                let prefix = format!("llama-{build}-bin-win-cuda-");
-                let mut versions: Vec<(u32, u32, &str)> = self
-                    .files
-                    .iter()
-                    .filter_map(|f| {
-                        let version = f.name.strip_prefix(&prefix)?.strip_suffix("-x64.zip")?;
-                        let (major, minor) = version.split_once('.')?;
-                        Some((major.parse().ok()?, minor.parse().ok()?, version))
+        #[cfg(target_os = "linux")]
+        {
+            match variant {
+                Variant::Vulkan => Some(vec![
+                    self.file(&format!("llama-{build}-bin-ubuntu-vulkan-x64.tar.gz"))?
+                        .clone(),
+                ]),
+                Variant::Cpu => Some(vec![
+                    self.file(&format!("llama-{build}-bin-ubuntu-x64.tar.gz"))?
+                        .clone(),
+                ]),
+                Variant::Cuda => {
+                    let prefix = format!("llama-{build}-bin-ubuntu-cuda-");
+                    let mut versions: Vec<(u32, u32, &str)> = self
+                        .files
+                        .iter()
+                        .filter_map(|f| {
+                            let version =
+                                f.name.strip_prefix(&prefix)?.strip_suffix("-x64.tar.gz")?;
+                            let (major, minor) = version.split_once('.')?;
+                            Some((major.parse().ok()?, minor.parse().ok()?, version))
+                        })
+                        .filter(|(major, _, _)| *major == CUDA_MAJOR)
+                        .collect();
+                    versions.sort_by_key(|&(major, minor, _)| std::cmp::Reverse((major, minor)));
+                    versions.into_iter().find_map(|(_, _, version)| {
+                        let program = self.file(&format!("{prefix}{version}-x64.tar.gz"))?;
+                        let runtime = self
+                            .file(&format!(
+                                "cudart-llama-{build}-bin-ubuntu-cuda-{version}-x64.tar.gz"
+                            ))
+                            .or_else(|| {
+                                self.file(&format!(
+                                    "cudart-llama-bin-ubuntu-cuda-{version}-x64.tar.gz"
+                                ))
+                            })?;
+                        Some(vec![program.clone(), runtime.clone()])
                     })
-                    .filter(|(major, _, _)| *major == CUDA_MAJOR)
-                    .collect();
-                versions.sort_by_key(|&(major, minor, _)| std::cmp::Reverse((major, minor)));
-                versions.into_iter().find_map(|(_, _, version)| {
-                    let program = self.file(&format!("{prefix}{version}-x64.zip"))?;
-                    let runtime =
-                        self.file(&format!("cudart-llama-bin-win-cuda-{version}-x64.zip"))?;
-                    Some(vec![program.clone(), runtime.clone()])
-                })
+                }
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            match variant {
+                Variant::Vulkan => Some(vec![
+                    self.file(&format!("llama-{build}-bin-win-vulkan-x64.zip"))?
+                        .clone(),
+                ]),
+                Variant::Cpu => Some(vec![
+                    self.file(&format!("llama-{build}-bin-win-cpu-x64.zip"))?
+                        .clone(),
+                ]),
+                Variant::Cuda => {
+                    // Le versioni di CUDA della release, dalla più recente.
+                    let prefix = format!("llama-{build}-bin-win-cuda-");
+                    let mut versions: Vec<(u32, u32, &str)> = self
+                        .files
+                        .iter()
+                        .filter_map(|f| {
+                            let version = f.name.strip_prefix(&prefix)?.strip_suffix("-x64.zip")?;
+                            let (major, minor) = version.split_once('.')?;
+                            Some((major.parse().ok()?, minor.parse().ok()?, version))
+                        })
+                        .filter(|(major, _, _)| *major == CUDA_MAJOR)
+                        .collect();
+                    versions.sort_by_key(|&(major, minor, _)| std::cmp::Reverse((major, minor)));
+                    versions.into_iter().find_map(|(_, _, version)| {
+                        let program = self.file(&format!("{prefix}{version}-x64.zip"))?;
+                        let runtime =
+                            self.file(&format!("cudart-llama-bin-win-cuda-{version}-x64.zip"))?;
+                        Some(vec![program.clone(), runtime.clone()])
+                    })
+                }
             }
         }
     }
@@ -336,6 +380,13 @@ mod tests {
                 { "name": "llama-b12345-bin-win-vulkan-x64.zip", "size": 15, "digest": digest('a') },
                 // Senza impronta: non si scarica.
                 { "name": "llama-b12345-bin-win-cpu-x64.zip", "size": 16 },
+                { "name": "llama-b12345-bin-ubuntu-cuda-12.4-x64.tar.gz", "size": 10, "digest": digest('1') },
+                { "name": "cudart-llama-b12345-bin-ubuntu-cuda-12.4-x64.tar.gz", "size": 11, "digest": digest('2') },
+                { "name": "llama-b12345-bin-ubuntu-cuda-13.1-x64.tar.gz", "size": 12, "digest": digest('3') },
+                { "name": "cudart-llama-b12345-bin-ubuntu-cuda-13.1-x64.tar.gz", "size": 13, "digest": digest('4') },
+                { "name": "llama-b12345-bin-ubuntu-cuda-13.5-x64.tar.gz", "size": 14, "digest": digest('5') },
+                { "name": "llama-b12345-bin-ubuntu-vulkan-x64.tar.gz", "size": 15, "digest": digest('a') },
+                { "name": "llama-b12345-bin-ubuntu-x64.tar.gz", "size": 16 },
                 { "name": "../fuori.zip", "size": 17, "digest": digest('b') },
             ]
         })
@@ -364,6 +415,15 @@ mod tests {
         let cuda = release.files(Variant::Cuda).unwrap();
         let names: Vec<&str> = cuda.iter().map(|f| f.name.as_str()).collect();
         // La 13.x più recente che ha anche le librerie; mai la 12.x.
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            names,
+            [
+                "llama-b12345-bin-ubuntu-cuda-13.1-x64.tar.gz",
+                "cudart-llama-b12345-bin-ubuntu-cuda-13.1-x64.tar.gz"
+            ]
+        );
+        #[cfg(not(target_os = "linux"))]
         assert_eq!(
             names,
             [

@@ -103,7 +103,7 @@ export const EN: Record<string, string> = {
   "Senza una cartella l'agente non può usare file e terminale.": "Without a folder the agent cannot use files and the terminal.",
   "Strumenti e permessi": "Tools and permissions",
   "File": "Files",
-  "Comandi PowerShell nella cartella di lavoro": "PowerShell commands in the working folder",
+  "Comandi nel terminale nella cartella di lavoro": "Terminal commands in the working folder",
   "Terminale": "Terminal",
   "Le parole cercate vengono inviate a DuckDuckGo": "Search terms are sent to DuckDuckGo",
   "Ricerca web": "Web search",
@@ -198,7 +198,6 @@ export const EN: Record<string, string> = {
 
   // ── Modelli ──
   "Scegli una cartella di modelli": "Choose a models folder",
-  "Cartelle": "Folders",
   "Aggiorna": "Refresh",
   "Aggiungi una cartella che contiene file .gguf per iniziare.": "Add a folder containing .gguf files to get started.",
   "Rimuovi": "Remove",
@@ -252,13 +251,11 @@ export const EN: Record<string, string> = {
   "Scegli una cartella da concedere ai modelli": "Choose a folder to grant to the models",
   "Lingua": "Language",
   "Lingua dell'interfaccia": "Interface language",
-  "Cartelle concesse ai modelli": "Folders granted to models",
   "I modelli possono leggere, creare e modificare file solo qui dentro, sottocartelle comprese. Ogni modifica chiede la tua conferma, salvo che tu scelga altrimenti.":
     "Models can read, create and edit files only in here, subfolders included. Every change asks for your approval unless you choose otherwise.",
   "Nessuna cartella concessa: i modelli non vedono i tuoi file.": "No folders granted: models cannot see your files.",
   "Revoca": "Revoke",
   "Strumenti delle nuove conversazioni": "Tools for new conversations",
-  "Ogni conversazione può poi cambiarli dalla barra sopra i messaggi.": "Each conversation can then change them from the bar above the messages.",
   "Sicurezza": "Security",
   "Protezioni accese di base. Chiedono qualche conferma in più: spegnile solo se sai a cosa rinunci.":
     "Protections that are on by default. They ask for a few extra approvals: turn them off only if you know what you give up.",
@@ -274,8 +271,8 @@ export const EN: Record<string, string> = {
   "L'estensione per VS Code e i programmi compatibili con OpenAI usano i modelli dell'app tramite questo indirizzo, raggiungibile solo da questo computer. Come chiave API si usa il token. Nome del modello: {local} per quello locale caricato, {cloud} per quelli cloud.":
     "The VS Code extension and OpenAI-compatible programs use the app's models through this address, reachable only from this computer. The token is used as the API key. Model name: {local} for the loaded local model, {cloud} for cloud ones.",
   "provider/modello": "provider/model",
-  "Chi conosce il token può usare tutto ciò che l'app sa fare, agenti e terminale compresi: non condividerlo. Il token è salvato anche nel file core.lock della cartella dati, leggibile solo dal tuo utente di Windows.":
-    "Anyone who knows the token can use everything the app can do, agents and terminal included: do not share it. The token is also stored in the core.lock file in the data folder, readable only by your Windows user.",
+  "Chi conosce il token può usare tutto ciò che l'app sa fare, agenti e terminale compresi: non condividerlo. Il token è salvato anche nel file core.lock della cartella dati, leggibile solo dal tuo utente.":
+    "Anyone who knows the token can use everything the app can do, agents and terminal included: do not share it. The token is also stored in the core.lock file in the data folder, readable only by your user.",
   "Avvio in corso…": "Starting…",
   "L'API locale non è attiva: {error}": "The local API is not running: {error}",
   "Indirizzo": "Address",
@@ -434,8 +431,8 @@ export const EN: Record<string, string> = {
   "npx, uvx, oppure il percorso di un programma": "npx, uvx, or the path of a program",
   "Argomenti, uno per riga": "Arguments, one per line",
   "Variabili d'ambiente, una per riga (NOME=valore)": "Environment variables, one per line (NAME=value)",
-  "I valori vengono salvati nel Gestore credenziali di Windows, come le chiavi API: nell'archivio dell'app restano solo i nomi.":
-    "Values are stored in Windows Credential Manager, like API keys: only the names stay in the app's database.",
+  "I valori vengono salvati nel portachiavi del sistema, come le chiavi API: nell'archivio dell'app restano solo i nomi.":
+    "Values are stored in the system keyring, like API keys: only the names stay in the app's database.",
   "Prova": "Test",
   "Il server risponde e offre 1 strumento:": "The server responds and offers 1 tool:",
   "Il server risponde e offre {n} strumenti:": "The server responds and offers {n} tools:",
@@ -500,8 +497,8 @@ export const EN: Record<string, string> = {
   "Chiave API": "API key",
   "Già salvata — lascia vuoto per non cambiarla": "Already saved — leave empty to keep it",
   "Incolla qui la chiave": "Paste the key here",
-  "Viene salvata nel Gestore credenziali di Windows, non nei file dell'app, e inviata solo all'indirizzo qui sopra.":
-    "It is stored in Windows Credential Manager, not in the app's files, and sent only to the address above.",
+  "Viene salvata nel portachiavi del sistema, non nei file dell'app, e inviata solo all'indirizzo qui sopra.":
+    "It is stored in the system keyring, not in the app's files, and sent only to the address above.",
   "Salvataggio…": "Saving…",
 
   // ── Avviso VRAM ──
@@ -513,8 +510,8 @@ export const EN: Record<string, string> = {
     "Reduce the context or use a more compact KV cache, then reload the model.",
   "Chiudi i programmi che occupano la VRAM (giochi, browser con molte schede, altri modelli).":
     "Close programs that use VRAM (games, browsers with many tabs, other models).",
-  "Per impedirlo del tutto: Pannello di controllo NVIDIA → Gestisci le impostazioni 3D → voce {policy} → {value}. Da quel momento un modello troppo grande darà errore invece di rallentare.":
-    "To prevent it entirely: NVIDIA Control Panel → Manage 3D settings → {policy} → {value}. From then on a model that is too large will fail instead of slowing down.",
+  "Su Windows, per impedirlo del tutto: Pannello di controllo NVIDIA → Gestisci le impostazioni 3D → voce {policy} → {value}. Da quel momento un modello troppo grande darà errore invece di rallentare.":
+    "On Windows, to prevent it entirely: NVIDIA Control Panel → Manage 3D settings → {policy} → {value}. From then on a model that is too large will fail instead of slowing down.",
 
   // ── Strumenti e conferme ──
   "Ogni modifica ai file chiede la tua conferma": "Every file change asks for your approval",
@@ -533,7 +530,6 @@ export const EN: Record<string, string> = {
   "Nulla si perde senza saperlo: quando la conversazione non entra più, l'app si ferma e lo dice. Per codice e documenti, dove ogni dettaglio conta.":
     "Nothing is lost without you knowing: when the conversation no longer fits, the app stops and tells you. For code and documents, where every detail matters.",
   "Nessuna conferma, sempre e solo dentro le cartelle concesse": "No approvals, always and only inside the granted folders",
-  "Concedi prima una cartella nelle Impostazioni": "First grant a folder in Settings",
   "Concedi una cartella": "Grant a folder",
   "Sostituisce:\n{old}\n\nCon:\n{new}": "Replaces:\n{old}\n\nWith:\n{new}",
   "Richiesta di permesso": "Permission request",
@@ -552,7 +548,6 @@ export const EN: Record<string, string> = {
   "Tema": "Theme",
   "I modelli rispondono nella lingua in cui scrivi; quando non si capisce (per esempio un messaggio fatto solo di codice), in quella scelta qui.":
     "Models reply in the language you write in; when that is unclear (for example a message made only of code), in the one chosen here.",
-  "Chiusura della finestra": "Closing the window",
   "Resta attiva nell'area di notifica": "Keep running in the notification area",
   "Chiudendo la finestra l'interfaccia si chiude e libera la sua memoria, ma il modello caricato, gli agenti al lavoro e l'estensione VS Code continuano. Riapri l'app con un clic sull'icona vicino all'orologio; per chiudere tutto scegli Esci dal suo menu.":
     "Closing the window closes the interface and frees its memory, but the loaded model, working agents and the VS Code extension keep going. Reopen the app by clicking the icon near the clock; to close everything choose Quit from its menu.",
@@ -724,8 +719,8 @@ export const EN: Record<string, string> = {
   "Riavvio in corso…": "Restarting…",
   "Informazioni copiate: incollale nella segnalazione.": "Information copied: paste it into your report.",
   "Backup dei dati": "Data backup",
-  "Il backup contiene conversazioni, agenti, impostazioni, preset, skill e plugin. Non contiene le chiavi API e le variabili dei server MCP, che restano nel Gestore credenziali di Windows, né i modelli e llama.cpp: su un altro computer vanno inseriti e scaricati di nuovo.":
-    "The backup contains conversations, agents, settings, presets, skills and plugins. It does not contain API keys and MCP server variables, which stay in Windows Credential Manager, nor models and llama.cpp: on another computer they must be entered and downloaded again.",
+  "Il backup contiene conversazioni, agenti, impostazioni, preset, skill e plugin. Non contiene le chiavi API e le variabili dei server MCP, che restano nel portachiavi del sistema, né i modelli e llama.cpp: su un altro computer vanno inseriti e scaricati di nuovo.":
+    "The backup contains conversations, agents, settings, presets, skills and plugins. It does not contain API keys and MCP server variables, which stay in the system keyring, nor models and llama.cpp: on another computer they must be entered and downloaded again.",
   "Crea un backup…": "Create a backup…",
   "Ripristina da un backup…": "Restore from a backup…",
   "Segnalare un problema": "Reporting a problem",
@@ -745,6 +740,14 @@ export const EN: Record<string, string> = {
   "Installa e riavvia": "Install and restart",
   "Questa è la versione portatile: scarica la nuova e sostituisci il file.":
     "This is the portable version: download the new one and replace the file.",
+  "Questa installazione usa un pacchetto di sistema (.deb o .rpm): scarica la nuova versione dalla pagina delle release.":
+    "This installation uses a system package (.deb or .rpm): download the new version from the releases page.",
+  "Questa installazione usa un pacchetto di sistema (.deb o .rpm): scarica la nuova versione dalla pagina delle release":
+    "This installation uses a system package (.deb or .rpm): download the new version from the releases page",
+  "Anteprima video non riproducibile in finestra (codec di sistema mancante): la modifica funziona comunque.":
+    "Video preview cannot be played inline (missing system codec): editing still works.",
+  "Impossibile riprodurre il video nell'app (codec non disponibile nel sistema): aprilo dalla cartella.":
+    "Cannot play the video inside the app (codec not available on the system): open it from its folder.",
   "Apri la pagina delle release": "Open the releases page",
   "Aggiornamenti": "Updates",
   "Versione installata: {version}": "Installed version: {version}",
@@ -784,6 +787,7 @@ export const EN: Record<string, string> = {
   "Installato: {name}.": "Installed: {name}.",
   "Hai una GPU NVIDIA: installo la versione CUDA ({size}).": "You have an NVIDIA GPU: the CUDA build will be installed ({size}).",
   "Installo la versione Vulkan, adatta alle GPU AMD e Intel ({size}).": "The Vulkan build will be installed, suited to AMD and Intel GPUs ({size}).",
+  "Installo la versione per processore ({size}).": "The CPU build will be installed ({size}).",
   "Estrazione…": "Extracting…",
   "Download di llama.cpp": "Downloading llama.cpp",
   "Installa llama.cpp": "Install llama.cpp",
@@ -905,7 +909,7 @@ export const EN: Record<string, string> = {
   "Sospesa: non parte finché non la riattivi.": "Paused: it will not run until you resume it.",
   "Ultima: {when}, {outcome}": "Last: {when}, {outcome}",
   "Apri la sessione": "Open the session",
-  "Avvia con Windows": "Start with Windows",
+  "Avvia con il sistema": "Start with the system",
   "All'accesso l'app parte da sola nell'area di notifica, senza finestra: le pianificazioni girano anche se non la apri. Se il PC è spento o in sospensione all'ora stabilita, il compito si recupera al riavvio (o si salta, a tua scelta).":
     "When you sign in, the app starts on its own in the notification area, without a window: schedules run even if you never open it. If the PC is off or asleep at the set time, the task runs when it is back on (or is skipped, as you choose).",
   "Chiudendo la finestra l'app si chiude del tutto e le pianificazioni si fermano: accendi «Resta attiva nell'area di notifica» nelle Impostazioni.":
@@ -972,8 +976,12 @@ export const EN: Record<string, string> = {
   "Salva .txt": "Save .txt",
   "Salva .srt": "Save .srt",
   "Copia il testo": "Copy the text",
-  "Scegli un modello di whisper.cpp": "Choose a whisper.cpp model",
-  "Modelli whisper.cpp": "whisper.cpp models",
+  "Scegli un modello di trascrizione": "Choose a transcription model",
+  "Modelli di trascrizione (.bin, .gguf)": "Transcription models (.bin, .gguf)",
+  "Motore del modello": "Model engine",
+  "Automatico (dal nome del file)": "Automatic (from file name)",
+  "Whisper (.bin ggml)": "Whisper (.bin ggml)",
+  "Parakeet (.bin o .gguf)": "Parakeet (.bin or .gguf)",
   "Aggiungi un file…": "Add a file…",
   "circa {size} di VRAM": "about {size} of VRAM",
   "circa {size} di RAM": "about {size} of RAM",
@@ -994,7 +1002,10 @@ export const EN: Record<string, string> = {
   "Sulla GPU il modello sta accanto ai modelli di chat caricati: se non c'è posto la trascrizione lo dice e propone il processore.": "On the GPU the model sits next to the loaded chat models: if there is no room, the transcription says so and offers the processor.",
   "Per trascrivere serve {engine}, che non è ancora installato.": "Transcribing needs {engine}, which is not installed yet.",
   "Versione {build} {variant} — download di {size} da github.com/ggml-org/whisper.cpp": "Version {build} {variant} — {size} download from github.com/ggml-org/whisper.cpp",
-  "Per le GPU AMD e Intel whisper.cpp non pubblica una versione per Windows: si trascrive sul processore.": "whisper.cpp publishes no Windows version for AMD and Intel GPUs: transcription runs on the processor.",
+  "Su questo sistema whisper.cpp pubblica solo la versione per processore.":
+    "On this system whisper.cpp only publishes a processor build.",
+  "Per le GPU AMD e Intel whisper.cpp non pubblica una versione dedicata: si trascrive sul processore.":
+    "whisper.cpp does not publish a dedicated build for AMD and Intel GPUs: transcription runs on the processor.",
   "Installazione di whisper.cpp in corso…": "Installing whisper.cpp…",
   "Download di whisper.cpp: {percent}% ({done} di {total})": "Downloading whisper.cpp: {percent}% ({done} of {total})",
   "trascrizione in coda": "transcription queued",
@@ -1064,12 +1075,10 @@ export const EN: Record<string, string> = {
   "Riconosci dal testo": "Detect from the text",
   "Italiano": "Italian",
   "Inglese": "English",
-  "Quella scelta in Impostazioni → Voce per la lingua del testo": "The one chosen in Settings → Voice for the language of the text",
   "Licenza della voce: {license}.": "Voice license: {license}.",
   "Non permette l'uso commerciale del file creato.": "It does not allow commercial use of the file created.",
-  "Le voci di Windows si usano secondo la licenza di Windows: controllala prima di distribuire il file.":
-    "Windows voices are used under the Windows license: check it before distributing the file.",
-  "Voci più naturali (Piper) si scaricano in Impostazioni → Voce.": "More natural voices (Piper) can be downloaded in Settings → Voice.",
+  "Le voci di sistema si usano secondo la licenza del sistema operativo: controllala prima di distribuire il file.":
+    "System voices are used under your operating system's license: check it before distributing the file.",
   "Velocità": "Speed",
   "Formato": "Format",
   "MP3 (128 kbps): file piccoli, da ascoltare ovunque": "MP3 (128 kbps): small files, playable anywhere",
@@ -1097,15 +1106,15 @@ export const EN: Record<string, string> = {
   "Non c'è una voce per questa lingua: scaricane una qui sotto.": "There is no voice for this language: download one below.",
   "Voce per l'italiano": "Voice for Italian",
   "Voce per l'inglese": "Voice for English",
-  "Automatica (la prima voce di Windows in questa lingua)": "Automatic (the first Windows voice in this language)",
-  "Voci di Windows": "Windows voices",
+  "Automatica (la prima voce disponibile in questa lingua)": "Automatic (the first available voice in this language)",
+  "Voci di sistema": "System voices",
   "Voci Piper scaricate": "Downloaded Piper voices",
-  "Altre voci di Windows": "Other Windows voices",
+  "Altre voci di sistema": "Other system voices",
   "Tieni premuto il microfono in chat (o la scorciatoia) e parla: il PC trascrive quello che dici e il testo arriva nella casella. L'audio non si conserva.":
     "Hold the microphone in the chat (or the shortcut) and speak: the PC transcribes what you say and the text lands in the message box. The audio is not kept.",
   "Velocità della lettura": "Reading speed",
   "Microfono": "Microphone",
-  "Quello predefinito di Windows": "The Windows default",
+  "Quello predefinito del sistema": "System default",
   "Altoparlante": "Speaker",
   "Scorciatoia da tenere premuta per parlare": "Shortcut to hold down to talk",
   "Premi il tasto o la combinazione…": "Press the key or the combination…",
@@ -1113,8 +1122,8 @@ export const EN: Record<string, string> = {
   "Invia subito dopo aver parlato": "Send right after speaking",
   "Leggi da sola le risposte ai messaggi detti a voce": "Read replies to spoken messages aloud automatically",
   "Voci Piper": "Piper voices",
-  "Più naturali delle voci di Windows. Girano sul processore con sherpa-onnx {version} ({size}), che si scarica insieme alla prima voce. Ogni voce ha la sua licenza.":
-    "More natural than the Windows voices. They run on the processor with sherpa-onnx {version} ({size}), which is downloaded with the first voice. Each voice has its own license.",
+  "Voci neurali locali: girano sul processore con sherpa-onnx {version} ({size}), che si scarica insieme alla prima voce. Ogni voce ha la sua licenza.":
+    "Local neural voices: they run on the processor with sherpa-onnx {version} ({size}), which is downloaded with the first voice. Each voice has its own license.",
   "sherpa-onnx è installato.": "sherpa-onnx is installed.",
   "Scarico sherpa-onnx: {done} di {total}": "Downloading sherpa-onnx: {done} of {total}",
   "italiano": "Italian",
@@ -1177,7 +1186,6 @@ export const EN: Record<string, string> = {
     "A character that lives on the desktop: it walks along the edge of the screen, you can drag it anywhere and it stays there. Drag it near the bottom edge to make it walk again; right-click for its menu, double-click to open the app.",
   "Sul desktop": "On the desktop",
   "Mostra il companion sul desktop (anche all'avvio dell'app)": "Show the companion on the desktop (also when the app starts)",
-  "Passeggia da solo lungo il bordo basso dello schermo": "Walk around along the bottom edge of the screen",
   Grandezza: "Size",
   "Si addormenta": "Falls asleep",
   Personaggi: "Characters",
@@ -1213,9 +1221,6 @@ export const EN: Record<string, string> = {
   "altra (vedi sotto)": "other (see below)",
   "Il modello non scrive condizioni d'uso.": "The model states no terms of use.",
   "Modello 3D VRM": "3D VRM model",
-  "Importa un modello VRM": "Import a VRM model",
-  "Un modello VRM (per esempio fatto gratis con VRoid Studio) diventa un personaggio 3D: respira, sbatte le palpebre, segue il mouse con lo sguardo, muove la bocca con la voce e cambia espressione con le emozioni. Le condizioni d'uso scritte nel modello si mostrano qui: rispettarle tocca a te.":
-    "A VRM model (for example one made for free with VRoid Studio) becomes a 3D character: it breathes, blinks, follows the mouse with its eyes, moves its mouth with the voice and changes expression with emotions. The terms of use written in the model are shown here: following them is up to you.",
   "3D VRM": "3D VRM",
   "Condizioni d'uso scritte nel modello (VRM {version})": "Terms of use written in the model (VRM {version})",
   "Modello 3D": "3D model",
@@ -1289,9 +1294,6 @@ export const EN: Record<string, string> = {
   "Clicca il personaggio per scrivergli, oppure tieni premuta la scorciatoia e parla. Ha una conversazione sola, che continua nel tempo e si vede anche nella Chat («Companion · nome»): lì scegli i suoi strumenti, con le conferme di sempre. Quando la conversazione diventa troppo lunga, la riassume.":
     "Click the character to write to it, or hold the shortcut and speak. It has a single conversation that goes on over time and also shows in the Chat (“Companion · name”): choose its tools there, with the usual confirmations. When the conversation gets too long, it summarizes it.",
   "Legge le risposte ad alta voce": "Reads replies aloud",
-  "Con la voce del personaggio, se ne ha una; altrimenti con quella scelta in Impostazioni → Voce.":
-    "With the character's voice, if it has one; otherwise with the one chosen in Settings → Voice.",
-  "Scorciatoia da tenere premuta per parlargli": "Shortcut to hold to talk to it",
   "Una sua, che funziona in tutto il sistema": "Its own, working across the whole system",
   "La stessa della chat, quando PersonAIly Hub non è in primo piano": "The same as the chat, when PersonAIly Hub is not in the foreground",
   "La sua scorciatoia": "Its shortcut",
@@ -1302,8 +1304,6 @@ export const EN: Record<string, string> = {
     "With a cloud model the screenshot leaves the PC and is read by the chosen service, with everything on the screen at that moment. Allow it?",
   "Vista dello schermo":
     "Screen view",
-  "Può guardare lo schermo quando glielo chiedi":
-    "It can look at the screen when you ask",
   "Non guarda finché non lo riprendi.":
     "It won't look until you resume it.",
   "Non guarda fino alle {time}.":
@@ -1369,10 +1369,6 @@ export const EN: Record<string, string> = {
   "Includere anche la memoria del personaggio ({n} ricordi)? Chi riceve il file leggerà ciò che il personaggio ricorda di te. Scegli «No» per esportarlo senza.":
     "Include the character's memory too ({n} memories)? Whoever receives the file will read what the character remembers about you. Choose “No” to export it without.",
   "Memoria di «{name}»": "{name}'s memory",
-  "Ciò che il personaggio in uso ricorda del rapporto con te. Ogni personaggio ha la sua; in più legge la memoria generale (Impostazioni → Memoria). Esportando un personaggio la memoria resta qui, salvo che tu scelga di includerla.":
-    "What the current character remembers about its relationship with you. Each character has its own; it also reads the general memory (Settings → Memory). When you export a character its memory stays here, unless you choose to include it.",
-  "Ciò che tutti i modelli ricordano da una conversazione all'altra: fatti su di te, preferenze, progetti. La leggono e la scrivono da soli quando scoprono qualcosa di utile, o quando glielo chiedi («ricordati che…», «che cosa ricordi di me?», «dimentica…»); ogni ricordo salvato o tolto si vede nella conversazione. La puoi scrivere e correggere anche tu, qui. Resta sul PC. Il companion ha in più una memoria per ogni personaggio, nella pagina Companion.":
-    "What all the models remember from one conversation to the next: facts about you, preferences, projects. They read and write it on their own when they notice something useful, or when you ask them (“remember that…”, “what do you remember about me?”, “forget…”); every memory saved or removed shows in the conversation. You can write and correct it here too. It stays on your PC. The companion also has a memory for each character, on the Companion page.",
   "scritto da te": "written by you",
   "salvato da un modello": "saved by a model",
   "dal riassunto di una conversazione": "from a conversation summary",
@@ -1389,8 +1385,6 @@ export const EN: Record<string, string> = {
   "Testo del ricordo": "Memory text",
   "Dimentica": "Forget",
   "Mostra tutti ({n})": "Show all ({n})",
-  "Ricorda fatti e preferenze tra una conversazione e l'altra: Impostazioni → Memoria":
-    "Remembers facts and preferences from one conversation to the next: Settings → Memory",
 
   // ── Companion: iniziativa, promemoria e scheda (ADR 0033, fase 4) ──
   "1 ora": "1 hour",
@@ -1398,7 +1392,7 @@ export const EN: Record<string, string> = {
   "30 minuti": "30 minutes",
   "Aggiungi un esempio": "Add an example",
   "Al massimo al giorno": "At most per day",
-  "All'ora giusta te lo dice lui; con il companion nascosto o in «non disturbare», arriva una notifica di Windows.": "At the right time it tells you itself; with the companion hidden or in “do not disturb”, a Windows notification arrives.",
+  "All'ora giusta te lo dice lui; con il companion nascosto o in «non disturbare», arriva una notifica di sistema.": "At the right time it tells you itself; with the companion hidden or in “do not disturb”, a system notification arrives.",
   "Ama": "Loves",
   "Argomenti che evita": "Topics it avoids",
   "Aspetto la risposta…": "Waiting for the answer…",
@@ -1424,7 +1418,7 @@ export const EN: Record<string, string> = {
   "Emoji": "Emoji",
   "Esempi di battute": "Example lines",
   "Età apparente": "Apparent age",
-  "Giochi, video, presentazioni e videochiamate, quando Windows li segnala: tace, non guarda e non legge ad alta voce.": "Games, videos, presentations and video calls, when Windows reports them: it stays quiet, doesn't look and doesn't read aloud.",
+  "Giochi, video, presentazioni e videochiamate, quando il sistema li segnala: tace, non guarda e non legge ad alta voce.": "Games, videos, presentations and video calls, when the system reports them: it stays quiet, doesn't look and doesn't read aloud.",
   "Il companion può parlare da solo: un saluto quando torni, i promemoria che gli chiedi, due parole ogni tanto. Non carica mai un modello da solo (se il suo modello locale non è caricato, aspetta), tace nelle ore di silenzio e con un programma a schermo intero; con un modello cloud ogni intervento conta nel limite di spesa. Sotto ogni intervento spontaneo trovi «Meno spesso» e «Non ora».": "The companion can speak on its own: a greeting when you come back, the reminders you ask for, a few words now and then. It never loads a model by itself (if its local model isn't loaded, it waits), it stays quiet during quiet hours and with a full-screen program; with a cloud model every message counts towards the spending limit. Under every spontaneous message you'll find “Less often” and “Not now”.",
   "Il rapporto con te": "Its relationship with you",
   "Iniziativa": "Initiative",
@@ -1475,7 +1469,7 @@ export const EN: Record<string, string> = {
   "Scheda del personaggio": "Character sheet",
   "Scorciatoia della modalità fantasma": "Ghost mode shortcut",
   "Scrivo…": "Writing…",
-  "Solo il nome del programma (per esempio Code.exe), non il titolo né lo schermo; mai quelli esclusi dalla vista.": "Only the program's name (for example Code.exe), not the title or the screen; never the ones excluded from the screen view.",
+  "Solo il nome del programma (per esempio Code o firefox), non il titolo né lo schermo; mai quelli esclusi dalla vista.": "Only the program's name (for example Code or firefox), not the title or the screen; never the ones excluded from the screen view.",
   "Spegni": "Turn off",
   "Spento di base. Guarda con le regole della vista dello schermo (pausa, programmi esclusi, solo modelli locali salvo permesso) e, se non ha niente da dire, non compare nulla.": "Off by default. It looks following the screen view rules (pause, excluded programs, local models only unless allowed) and, if it has nothing to say, nothing appears.",
   "Spesso": "Often",
@@ -1538,11 +1532,7 @@ export const EN: Record<string, string> = {
   "{s} s": "{s} s",
   "{m} min {s} s": "{m} min {s} s",
   "Video": "Video",
-  "I video arrivano con una prossima versione.": "Video is coming in a future version.",
-  "Crea immagini su questo PC con stable-diffusion.cpp: le descrizioni e i risultati non lasciano il computer.": "Create images on this PC with stable-diffusion.cpp: descriptions and results never leave the computer.",
   "Crea": "Create",
-  "Per creare immagini installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello.": "To create images, install stable-diffusion.cpp (at the bottom of the page) and download a model.",
-  "Scarica un modello di immagini (qui sotto, in Modelli).": "Download an image model (below, in Models).",
   "Scegli l'immagine di partenza": "Choose the starting image",
   "Che cosa vuoi vedere: soggetto, luogo, luce, stile…": "What you want to see: subject, place, light, style…",
   "Cosa evitare": "What to avoid",
@@ -1574,12 +1564,11 @@ export const EN: Record<string, string> = {
   "modelli di chat scaricati per il lavoro": "chat models unloaded for the job",
   "Libera la GPU (i modelli di chat tornano dopo)": "Free the GPU (chat models come back afterwards)",
   "Sposta parti sulla RAM (più lento)": "Move parts to RAM (slower)",
-  "Con la RAM servono circa {need} e ne sono liberi {free}: Windows userà il file di paging, molto più lento.": "With RAM about {need} is needed and {free} is free: Windows will use the paging file, which is much slower.",
+  "Con la RAM servono circa {need} e ne sono liberi {free}: il sistema userà la memoria su disco (swap/paging), molto più lenta.": "With RAM about {need} is needed and {free} is free: the system will use disk memory (swap/paging), which is much slower.",
   "Anche con la RAM servono circa {need} di VRAM e ne sono liberi {free}: probabilmente non basta, meglio un'immagine più piccola.": "Even with RAM about {need} of VRAM is needed and {free} is free: probably not enough, a smaller image is better.",
   "Anteprima": "Preview",
   "Eliminare questa immagine? Il file viene cancellato dal disco.": "Delete this image? The file is removed from the disk.",
   "Galleria": "Gallery",
-  "Le immagini create compaiono qui.": "Created images appear here.",
   "File non trovato": "File not found",
   "seme {seed}": "seed {seed}",
   "guidance {cfg}": "guidance {cfg}",
@@ -1633,7 +1622,6 @@ export const EN: Record<string, string> = {
   "Su una zona": "On an area",
   "Allarga": "Extend",
   "Ingrandisci": "Upscale",
-  "Per modificare immagini installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello.": "To edit images, install stable-diffusion.cpp (at the bottom of the page) and download a model.",
   "Scegli l'immagine da modificare": "Choose the image to edit",
   "per creare": "for creating",
   "per modificare a parole": "for editing with words",
@@ -1673,18 +1661,329 @@ export const EN: Record<string, string> = {
   "Si usa la zona del lavoro di prima; dipingine una nuova per cambiarla.": "The area of the earlier job is used; paint a new one to change it.",
   "Stable Diffusion 1.x (un file)": "Stable Diffusion 1.x (single file)",
   "SDXL o derivato (un file)": "SDXL or derivative (single file)",
-  "Variante di un modello del catalogo": "Variant of a catalog model",
+  "Variante di un modello del catalogo (immagini o video)": "Variant of a catalog model (images or video)",
   "Scegli il file del modello": "Choose the model file",
   "Scegli il file del LoRA": "Choose the LoRA file",
   "Togliere il LoRA {name}? La sua copia nella cartella dei modelli viene cancellata; il file che avevi scelto resta.": "Remove the LoRA {name}? Its copy in the models folder is deleted; the file you chose stays.",
   "Aggiungi un modello…": "Add a model…",
-  "Un file .safetensors o .gguf scaricato da te (per esempio da Civitai o Hugging Face).": "A .safetensors or .gguf file you downloaded (for example from Civitai or Hugging Face).",
+  "Un file .safetensors o .gguf scaricato da te per immagini o video (per esempio da Civitai o Hugging Face).":
+    "A .safetensors or .gguf file you downloaded for images or video (for example from Civitai or Hugging Face).",
   "Che modello è": "What model it is",
   "Di quale modello è una variante": "Which model it is a variant of",
   "da scaricare": "to download",
-  "Il file sostituisce il modello di diffusione; encoder e VAE vengono da quello scelto, che va scaricato.": "The file replaces the diffusion model; encoders and VAE come from the chosen one, which must be downloaded.",
+  "Il file sostituisce il modello principale; gli altri file (encoder, VAE…) vengono dal modello base oppure puoi sceglierli qui sotto.":
+    "The file replaces the main model; the other files (encoder, VAE…) come from the base model, or you can pick them below.",
+  "Scegli il file per {slot}": "Choose the file for {slot}",
+  "File secondari personalizzati (facoltativi)": "Custom secondary files (optional)",
+  "pronto": "ready",
+  "dal catalogo": "from catalog",
+  "Scegli file…": "Choose file…",
   "Aggiunta…": "Adding…",
   "Il file entra nella cartella dei modelli con un collegamento, senza occupare altro spazio; se sta su un altro disco si copia. La licenza è quella di chi l'ha pubblicato.": "The file enters the models folder through a link, taking no extra space; if it is on another drive it is copied. The license is the one of whoever published it.",
   "Un LoRA aggiunge uno stile o un soggetto a un modello: aggiungine uno e sceglilo in Crea o in Modifica.": "A LoRA adds a style or a subject to a model: add one and pick it in Create or Edit.",
   "Aggiungi un LoRA…": "Add a LoRA…",
+
+  // ── Immagini: servizi cloud (ADR 0040, fase 3) ──
+  "Dove lavorare": "Where to work",
+  "Questo PC": "This PC",
+  "Servizio cloud": "Cloud service",
+  "Automatica": "Automatic",
+  "Bassa": "Low",
+  "Media": "Medium",
+  "Alta": "High",
+  "Qualità": "Quality",
+  "Risoluzione": "Resolution",
+  "Quadrato (1:1) · 1024 × 1024": "Square (1:1) · 1024 × 1024",
+  "Orizzontale (3:2) · 1536 × 1024": "Landscape (3:2) · 1536 × 1024",
+  "Verticale (2:3) · 1024 × 1536": "Portrait (2:3) · 1024 × 1536",
+  "Nessun servizio cloud per immagini configurato. Aggiungi OpenAI o Google AI Studio con la tua chiave API in Modelli → Provider cloud.":
+    "No cloud image service configured. Add OpenAI or Google AI Studio with your API key in Models → Cloud providers.",
+  "L'immagine scelta e la descrizione lasciano questo PC e vengono inviate a {provider} ({service}). Il costo dipende dal tuo piano sul servizio.":
+    "The chosen image and description leave this PC and are sent to {provider} ({service}). The cost depends on your plan on the service.",
+  "La descrizione lascia questo PC e viene inviata a {provider} ({service}). Il costo dipende dal tuo piano sul servizio.":
+    "The description leaves this PC and is sent to {provider} ({service}). The cost depends on your plan on the service.",
+  "Inserisci la chiave API di {name} in Modelli → Provider cloud.": "Enter the API key for {name} in Models → Cloud providers.",
+  "chiave mancante": "missing key",
+  "Modello cloud": "Cloud model",
+  "Invio dell'immagine al servizio cloud": "Sending the image to the cloud service",
+  "Creazione nel cloud": "Creating in the cloud",
+  "Crea e modifica immagini su questo PC con stable-diffusion.cpp, oppure con un servizio cloud che scegli tu.":
+    "Create and edit images on this PC with stable-diffusion.cpp, or with a cloud service of your choice.",
+  "Per creare immagini in locale installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello, oppure passa a Servizio cloud.":
+    "To create images locally, install stable-diffusion.cpp (at the bottom of the page) and download a model, or switch to Cloud service.",
+  "Scarica un modello di immagini (qui sotto, in Modelli), oppure passa a Servizio cloud.":
+    "Download an image model (below, in Models), or switch to Cloud service.",
+  "Per modificare immagini in locale installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello, oppure passa a Servizio cloud.":
+    "To edit images locally, install stable-diffusion.cpp (at the bottom of the page) and download a model, or switch to Cloud service.",
+  "L'ingrandimento ×2 o ×4 è disponibile solo in locale (con Real-ESRGAN).":
+    "×2 or ×4 upscaling is only available locally (with Real-ESRGAN).",
+  "Google Gemini modifica solo a parole: per rifare una zona o allargare la tela usa un modello locale o OpenAI.":
+    "Google Gemini only edits with words: to redo an area or extend the canvas, use a local model or OpenAI.",
+
+  // ── Video: Crea in locale e nel cloud (ADR 0040, fase 4) ──
+  "Crea video dal testo, da un'immagine o tra primo e ultimo fotogramma; adatto anche a GPU da 12–16 GB.":
+    "Creates videos from text, an image, or between a first and last frame; also fits 12–16 GB GPUs.",
+  "Alta qualità dal testo (modello doppio alto/basso rumore), pensato per 24 GB o più di VRAM.":
+    "High quality from text (dual high/low-noise model), built for 24 GB or more of VRAM.",
+  "Codifica MP4": "Encoding MP4",
+  "Creazione video nel cloud": "Creating video in the cloud",
+  "Download del video": "Downloading video",
+  "video": "video",
+  "Crea e modifica video su questo PC con Wan e Real-ESRGAN (salvati in MP4), oppure con OpenAI Sora o Google Veo.":
+    "Create and edit videos on this PC with Wan and Real-ESRGAN (saved as MP4), or with OpenAI Sora or Google Veo.",
+  "Eliminare questo video? Il file viene cancellato dal disco.":
+    "Delete this video? The file is removed from the disk.",
+  "Le immagini e i video creati compaiono qui.": "Created images and videos appear here.",
+  "Video salvato come sequenza di PNG: apri la cartella per vedere tutti i fotogrammi.":
+    "Video saved as a PNG sequence: open the folder to view all frames.",
+  "con ultimo fotogramma": "with last frame",
+  "Usa per video": "Use for video",
+  "Per creare video": "For creating video",
+  "per creare video": "for creating video",
+  "Orizzontale (16:9)": "Landscape (16:9)",
+  "Verticale (9:16)": "Portrait (9:16)",
+  "Orizzontale (16:9) · 1280 × 720": "Landscape (16:9) · 1280 × 720",
+  "Verticale (9:16) · 720 × 1280": "Portrait (9:16) · 720 × 1280",
+  "Panoramico · 1792 × 1024": "Widescreen · 1792 × 1024",
+  "Verticale ampio · 1024 × 1792": "Tall portrait · 1024 × 1792",
+  "Creare un video nel cloud con {provider} ({model})? Durata: {secs} s, risoluzione: {res}. I video nel cloud possono avere un costo elevato in base al tuo piano sul servizio.":
+    "Create a video in the cloud with {provider} ({model})? Duration: {secs} s, resolution: {res}. Cloud videos can have a significant cost depending on your plan on the service.",
+  "Crea video": "Create video",
+  "Nessun servizio cloud per video configurato. Aggiungi OpenAI o Google AI Studio con la tua chiave API in Modelli → Provider cloud.":
+    "No cloud video service configured. Add OpenAI or Google AI Studio with your API key in Models → Cloud providers.",
+  "Le immagini scelte e la descrizione lasciano questo PC e vengono inviate a {provider} ({service}). Prima dell'avvio ti verrà chiesta una conferma.":
+    "The chosen images and description leave this PC and are sent to {provider} ({service}). You will be asked to confirm before starting.",
+  "La descrizione lascia questo PC e viene inviata a {provider} ({service}). Prima dell'avvio ti verrà chiesta una conferma.":
+    "The description leaves this PC and is sent to {provider} ({service}). You will be asked to confirm before starting.",
+  "Che cosa succede nella scena: soggetto, movimento, inquadratura, luce…":
+    "What happens in the scene: subject, motion, framing, lighting…",
+  "Per esempio: scritte, sfocato, scatti": "For example: text, blurry, stutter",
+  "Durata": "Duration",
+  "Primo fotogramma": "First frame",
+  "Scegli il primo fotogramma": "Choose the first frame",
+  "Ultimo fotogramma": "Last frame",
+  "Scegli l'ultimo fotogramma": "Choose the last frame",
+  "Per creare video in locale installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello Wan, oppure passa a Servizio cloud.":
+    "To create videos locally, install stable-diffusion.cpp (at the bottom of the page) and download a Wan model, or switch to Cloud service.",
+  "Scarica un modello video (qui sotto, in Modelli → Per creare video), oppure passa a Servizio cloud.":
+    "Download a video model (below, in Models → For creating video), or switch to Cloud service.",
+  "Più grande di quanto {model} è abituato a fare (circa {mp} megapixel): possono uscire artefatti.":
+    "Larger than what {model} is used to (about {mp} megapixels): artifacts may appear.",
+  "Durata (secondi)": "Duration (seconds)",
+  "{frames} fotogrammi a {fps} fps (consigliati fino a {max} fotogrammi per {model}).":
+    "{frames} frames at {fps} fps (recommended up to {max} frames for {model}).",
+  "Durata superiore a quella consigliata per {model}: la qualità può calare e la memoria richiesta cresce.":
+    "Duration exceeds the recommendation for {model}: quality may drop and memory usage increases.",
+  "Il tempo si stima dopo il primo video con questo modello.":
+    "The time is estimated after the first video with this model.",
+
+  // ── Video: Modifica in locale e nel cloud (ADR 0040, fase 5) ──
+  "Modifica stile e contenuto di un video o lo continua; leggero, adatto anche a GPU da 8–12 GB.":
+    "Edits the style and content of a video or extends it; lightweight, also fits 8–12 GB GPUs.",
+  "Alta qualità per modificare stile e contenuto di un video; pensato per 24 GB o più di VRAM.":
+    "High quality for editing video style and content; built for 24 GB or more of VRAM.",
+  "Lettura dei fotogrammi del video": "Reading video frames",
+  "video ingrandito": "upscaled video",
+  "video modificato": "edited video",
+  "video continuato": "extended video",
+  "pezzo {n} di {total}": "chunk {n} of {total}",
+  "fotogramma {step} di {steps}": "frame {step} of {steps}",
+  "Per modificare video": "For editing video",
+  "per modificare video": "for editing video",
+  "Cambia stile": "Change style",
+  "Scegli il video da modificare": "Choose the video to edit",
+  "Modifica video": "Edit video",
+  "Per modificare video in locale installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello, oppure passa a Servizio cloud.":
+    "To edit videos locally, install stable-diffusion.cpp (at the bottom of the page) and download a model, or switch to Cloud service.",
+  "originale": "original",
+  "Modificare un video nel cloud con {provider} ({model})? Durata: {secs} s, risoluzione: {res}. I video nel cloud possono avere un costo elevato in base al tuo piano sul servizio.":
+    "Edit a video in the cloud with {provider} ({model})? Duration: {secs} s, resolution: {res}. Cloud videos can have a significant cost depending on your plan on the service.",
+  "Scarica Real-ESRGAN (qui sotto, in Modelli → Per ingrandire).":
+    "Download Real-ESRGAN (below, in Models → For upscaling).",
+  "Scarica un modello Wan 2.1 VACE (qui sotto, in Modelli → Per modificare video), oppure passa a Servizio cloud.":
+    "Download a Wan 2.1 VACE model (below, in Models → For editing video), or switch to Cloud service.",
+  "Scarica Wan 2.2 TI2V 5B (Modelli → Per creare video) o Wan 2.1 VACE (Per modificare video), oppure passa a Servizio cloud.":
+    "Download Wan 2.2 TI2V 5B (Models → For creating video) or Wan 2.1 VACE (For editing video), or switch to Cloud service.",
+  "Video da modificare": "Video to edit",
+  "{n} fotogrammi": "{n} frames",
+  "Oppure scegli un video della galleria e premi Modifica.":
+    "Or pick a video in the gallery and press Edit.",
+  "La descrizione lascia questo PC e viene inviata a {provider} ({service}) per il remix del video originale. Prima dell'avvio ti verrà chiesta una conferma.":
+    "The description leaves this PC and is sent to {provider} ({service}) to remix the original video. You will be asked to confirm before starting.",
+  "I fotogrammi estratti dal video e la descrizione lasciano questo PC e vengono inviati a {provider} ({service}). Prima dell'avvio ti verrà chiesta una conferma.":
+    "Frames extracted from the video and the description leave this PC and are sent to {provider} ({service}). You will be asked to confirm before starting.",
+  "L'ingrandimento dei video è disponibile solo in locale (con Real-ESRGAN).":
+    "Video upscaling is only available locally (with Real-ESRGAN).",
+  "Durata da aggiungere": "Duration to add",
+  "(il modello ingrandisce ×4, poi l'app riduce ogni fotogramma a metà)":
+    "(the model upscales ×4, then the app halves each frame)",
+  "Come cambiare stile o contenuto": "How to change style or content",
+  "Come continua la scena": "How the scene continues",
+  "Per esempio: in stile acquerello, atmosfera notturna con luci al neon, neve che cade…":
+    "For example: watercolor style, night atmosphere with neon lights, falling snow…",
+  "Per esempio: la telecamera avanza lentamente mentre il sole tramonta…":
+    "For example: the camera slowly moves forward as the sun sets…",
+  "Fedeltà al video originale": "Fidelity to the original video",
+  "Più in alto mantiene fedelmente movimento e inquadratura; più in basso lascia più libertà al modello.":
+    "Higher keeps the original motion and framing closely; lower gives the model more freedom.",
+  "Il video verrà lavorato automaticamente a pezzi sovrapposti e unito alla fine, in base alla memoria di questo PC.":
+    "The video will be automatically processed in overlapping chunks and joined at the end, based on this PC's memory.",
+  "Secondi da aggiungere": "Seconds to add",
+  "Il video parte dall'ultimo fotogramma; durate lunghe vengono create in più segmenti concatenati.":
+    "The video continues from the last frame; longer durations are generated in multiple chained segments.",
+  "Continua video": "Extend video",
+  "Ingrandisci video": "Upscale video",
+
+  // ── Strumenti immagini e API locale (ADR 0040, fase 6) ──
+  "Creazione file audio": "Audio file creation",
+  "Creazione immagine": "Image creation",
+  "Modifica immagine": "Image editing",
+  "Immagine creata": "Created image",
+  "Immagine non più presente in galleria.": "Image is no longer in the gallery.",
+  "Strumenti in chat, agenti e companion (create_image / edit_image)":
+    "Tools in chat, agents, and companion (create_image / edit_image)",
+  "Questo PC (modelli scelti nella pagina)": "This PC (models selected on this page)",
+  "{name} (servizio cloud)": "{name} (cloud service)",
+  "Modello cloud per gli strumenti": "Cloud model for tools",
+  "Con un servizio cloud, descrizione e immagini lasciano il PC: ogni chiamata chiede sempre conferma prima di partire.":
+    "With a cloud service, descriptions and images leave this PC: every call always asks for confirmation before running.",
+  "Usa i modelli locali scelti in questa pagina, senza internet. Le immagini create compaiono in chat e finiscono nella galleria.":
+    "Uses the local models selected on this page, without internet. Created images appear in chat and are saved in the gallery.",
+  "Per creare o modificare immagini dall'API locale usa {gen} e {edit} (solo modelli locali, con {auto} o l'id del modello; non finiscono in galleria).":
+    "To create or edit images from the local API, use {gen} and {edit} (local models only, with {auto} or the model id; they are not added to the gallery).",
+
+  // ── Voci personalizzate, campionate e modelli vocali ──
+  "Scegli il file audio per la voce del personaggio": "Choose the audio file for the character's voice",
+  "Scegli un modello Piper (.onnx)": "Choose a Piper model (.onnx)",
+  "Voce del personaggio": "Character voice",
+  "Scegli una voce dell'app (sistema, Piper, modello caricato o voce campionata), oppure carica o campiona una voce inclusa direttamente in questo personaggio.":
+    "Choose an app voice (system, Piper, custom model, or sampled voice), or upload or sample a voice bundled directly in this character.",
+  "Quella scelta in Impostazioni → Voce (automatica)": "The one chosen in Settings → Voice (automatic)",
+  "Voce campionata nel personaggio ({file})": "Sampled voice in character ({file})",
+  "Modello Piper nel personaggio ({file})": "Piper model in character ({file})",
+  "Modelli vocali caricati": "Uploaded voice models",
+  "Voci campionate": "Sampled voices",
+  "Velocità della voce": "Voice speed",
+  "Carica file audio…": "Upload audio file…",
+  "Campiona dal microfono": "Sample from microphone",
+  "Carica modello (.onnx)…": "Upload model (.onnx)…",
+  "Ferma e salva campione": "Stop and save sample",
+  "Registrazione in corso (3–15 secondi consigliati)…": "Recording (3–15 seconds recommended)…",
+  "Scegli la cartella del modello di dettatura": "Choose the dictation model folder",
+  "Scegli la cartella del modello Pocket TTS": "Choose the Pocket TTS model folder",
+  "Scegli il file audio della voce": "Choose the voice audio file",
+  "Scegli il modello vocale (.onnx)": "Choose the voice model (.onnx)",
+  "Scegli la cartella del modello vocale": "Choose the voice model folder",
+  "Carica cartella locale…": "Load local folder…",
+  "Modello dettatura personalizzato:": "Custom dictation model:",
+  "Usa quello del catalogo": "Use catalog model",
+  "Voci campionate (clonazione vocale)": "Sampled voices (voice cloning)",
+  "Usa una tua voce o un campione audio di pochi secondi (caricato da file o registrato dal microfono) per chat, sintesi vocale e companion. Funziona sul processore con Pocket TTS (italiano, inglese e altre 4 lingue).":
+    "Use your own voice or a few-second audio sample (uploaded from a file or recorded with the microphone) for chat, text-to-speech, and the companion. Runs on the processor with Pocket TTS (Italian, English, and 4 more languages).",
+  "Modello Pocket TTS personalizzato:": "Custom Pocket TTS model:",
+  "multilingua": "multilingual",
+  "Ascolta campione": "Play sample",
+  "Nome della voce campionata": "Sampled voice name",
+  "Nome della voce (es. Mia voce)": "Voice name (e.g. My voice)",
+  "Lingua della voce": "Voice language",
+  "Multilingua (IT / EN)": "Multilingual (IT / EN)",
+  "Modelli vocali caricati da te": "Your uploaded voice models",
+  "Aggiungi un tuo modello vocale: un file Piper (.onnx con il suo .onnx.json accanto, convertito automaticamente) oppure una cartella di modello TTS per sherpa-onnx (Piper/VITS, Kokoro o Matcha).":
+    "Add your own voice model: a Piper file (.onnx with its .onnx.json next to it, converted automatically) or a sherpa-onnx TTS model folder (Piper/VITS, Kokoro, or Matcha).",
+  "Carica cartella modello…": "Load model folder…",
+  "Automatica (dal modello)": "Automatic (from model)",
+  "Multilingua": "Multilingual",
+  "Voce / Speaker ID": "Voice / Speaker ID",
+
+  // ── Riorganizzazione UI a gruppi, colonne parallele e InfoTip ──
+  "Conversa": "Converse",
+  "Assistenti": "Assistants",
+  "Studio creativo": "Creative studio",
+  "Audio & Voce": "Audio & Voice",
+  "Sistema": "System",
+  "Modelli e motori": "Models & Engines",
+  "Conoscenza e estensioni": "Knowledge & Extensions",
+  "Espandi barra laterale": "Expand sidebar",
+  "Comprimi barra laterale": "Collapse sidebar",
+  "Configurazione agente": "Agent configuration",
+  "Seleziona «Modifica» su un agente oppure creane uno nuovo.": "Select “Edit” on an agent or create a new one.",
+  "Trascrivi registrazioni con whisper.cpp o trasforma testi in audio MP3/WAV in locale. Motori, modelli Whisper/Parakeet, voci Piper e microfono si configurano in Modelli & Motori → Audio.":
+    "Transcribe recordings with whisper.cpp or turn text into local MP3/WAV audio. Engines, Whisper/Parakeet models, Piper voices, and microphone are configured in Models & Engines → Audio.",
+  "Modelli e voci": "Models & voices",
+  "Nascondi pannello": "Hide panel",
+  "Strumenti e parametri": "Tools & parameters",
+  "Chiudi pannello": "Close panel",
+  "Strumenti e riserva": "Tools & fallback",
+  "Scegli quali strumenti, cartelle concesse, server MCP e modelli di riserva cloud può usare questa conversazione.":
+    "Choose which tools, granted folders, MCP servers, and cloud fallback models this conversation can use.",
+  "Cartelle ({n})": "Folders ({n})",
+  "Controllo": "Control",
+  "Passeggia sul bordo basso": "Walk along the bottom edge",
+  "VRM": "VRM",
+  "Cartella": "Folder",
+  ".zip": ".zip",
+  "Ciò che il personaggio in uso ricorda del rapporto con te. Ogni personaggio ha la sua; in più legge la memoria generale (Conoscenza & Estensioni → Memoria). Esportando un personaggio la memoria resta qui, salvo che tu scelga di includerla.":
+    "What the current character remembers about its relationship with you. Each character has its own; it also reads the general memory (Knowledge & Extensions → Memory). When you export a character its memory stays here, unless you choose to include it.",
+  "Con la voce del personaggio, se ne ha una; altrimenti con quella scelta in Modelli & Motori → Audio.":
+    "With the character's voice, if it has one; otherwise with the one chosen in Models & Engines → Audio.",
+  "Può guardare lo schermo su richiesta": "Can look at the screen on request",
+  "Tutto ciò che i modelli possono leggere o usare: memoria persistente, documenti indicizzati (RAG), cartelle concesse, server MCP, skill e plugin.":
+    "Everything models can read or use: persistent memory, indexed documents (RAG), granted folders, MCP servers, skills, and plugins.",
+  "Conoscenza": "Knowledge",
+  "Estensioni": "Extensions",
+  "Ciò che i modelli ricordano da una conversazione all'altra: fatti su di te, preferenze e progetti. Resta sempre sul PC. Puoi vedere sia la memoria generale sia quella di ogni personaggio Companion.":
+    "What models remember across conversations: facts about you, preferences, and projects. Always stays on your PC. You can view both general memory and each Companion character's memory.",
+  "Ambito della memoria": "Memory scope",
+  "Generale": "General",
+  "Companion · {name}": "Companion · {name}",
+  "Indicizzazione locale dei documenti nelle cartelle concesse per la ricerca semantica.":
+    "Local indexing of documents in granted folders for semantic search.",
+  "Cartelle concesse": "Granted folders",
+  "Modelli immagini, video e LoRA": "Image, video & LoRA models",
+  "Motore e impostazioni media": "Media engine & settings",
+  "Modelli e motore": "Models & engine",
+  "Centro unico per gestire motori locali (llama.cpp, whisper.cpp, stable-diffusion.cpp), download, voci Piper, provider cloud, modelli di riserva e spesa.":
+    "Central hub to manage local engines (llama.cpp, whisper.cpp, stable-diffusion.cpp), downloads, Piper voices, cloud providers, fallback models, and spend.",
+  "LLM": "LLM",
+  "Audio e voci": "Audio & voices",
+  "Locali e HF": "Local & HF",
+  "Cloud, riserva e spesa": "Cloud, fallback & spend",
+  "Scarica da Hugging Face": "Download from Hugging Face",
+  "Configurazione e download": "Configuration & downloads",
+  "Hugging Face": "Hugging Face",
+  "Seleziona un modello a sinistra per configurarlo e caricarlo, oppure passa a Hugging Face per scaricarne uno nuovo.":
+    "Select a model on the left to configure and load it, or switch to Hugging Face to download a new one.",
+  "Cerca su Hugging Face": "Search Hugging Face",
+  "Trascrizione (whisper.cpp)": "Transcription (whisper.cpp)",
+  "Voce, sintesi e microfono": "Voice, speech & microphone",
+  "Preferenze generali dell'applicazione. Modelli, voci e motori sono in Modelli & Motori; memoria, documenti, cartelle, MCP, skill e plugin in Conoscenza e estensioni.":
+    "General application preferences. Models, voices, and engines are in Models & Engines; memory, documents, folders, MCP, skills, and plugins are in Knowledge & Extensions.",
+  "Aspetto e lingua": "Appearance & language",
+  "Ogni conversazione può poi cambiarli dal pannello destro della chat.":
+    "Each conversation can then change them from the chat's right panel.",
+  "Gestisci voci": "Manage voices",
+  "Quella scelta in Modelli & Motori → Audio per la lingua del testo":
+    "The one chosen in Models & Engines → Audio for the language of the text",
+  "Voci più naturali (Piper), modelli caricati o voci campionate si gestiscono in Modelli & Motori → Audio.":
+    "More natural voices (Piper), custom models, or sampled voices are managed in Models & Engines → Audio.",
+  "Opzioni di trascrizione": "Transcription options",
+  "Configura motore": "Configure engine",
+  "Apri Modelli & Motori": "Open Models & Engines",
+  "Informazioni": "Information",
+  "Gestito dal profilo del Companion.": "Managed by the Companion profile.",
+  "Concedi prima una cartella in Conoscenza & Estensioni": "First grant a folder in Knowledge & Extensions",
+  "Cerca nei documenti resi consultabili in Conoscenza & Estensioni":
+    "Search in documents made searchable in Knowledge & Extensions",
+  "Istruzioni preparate per certi compiti, in Conoscenza & Estensioni → Estensioni":
+    "Instructions prepared for specific tasks, in Knowledge & Extensions → Extensions",
+  "Ricorda fatti e preferenze tra una conversazione e l'altra: Conoscenza & Estensioni → Memoria":
+    "Remembers facts and preferences across conversations: Knowledge & Extensions → Memory",
+  "Avvia con il sistema (in area di notifica)": "Start with the system (in notification area)",
+  "All'avvio del PC l'app parte chiusa nell'area di notifica e mostra subito il companion sul desktop se è attivo.":
+    "When the PC starts, the app launches closed in the notification area and immediately shows the companion on the desktop if enabled.",
+  "Se scegli un modello locale dalla libreria si attiva da solo quando chiami il companion.":
+    "If you pick a local model from your library, it loads automatically when you call the companion.",
+  "Istruzioni e carattere": "Instructions & personality",
+  "Parametri del modello": "Model parameters",
+  "Scorciatoia per parlare": "Shortcut to speak",
 };

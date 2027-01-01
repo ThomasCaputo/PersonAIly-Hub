@@ -47,7 +47,7 @@ pub fn path(data_dir: &Path) -> PathBuf {
 /// Se il registro non si può aprire l'app funziona lo stesso, senza registro.
 pub fn init(data_dir: &Path, who: &str) {
     let path = path(data_dir);
-    let opened = std::fs::create_dir_all(dir(data_dir))
+    let opened = crate::instance::ensure_private_dir(&dir(data_dir))
         .and_then(|()| open_append(&path))
         .map(|(file, written)| Writer {
             path,
@@ -64,7 +64,15 @@ pub fn init(data_dir: &Path, who: &str) {
 }
 
 fn open_append(path: &Path) -> std::io::Result<(File, u64)> {
-    let file = OpenOptions::new().create(true).append(true).open(path)?;
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    crate::instance::set_private_file(path);
     let written = file.metadata()?.len();
     Ok((file, written))
 }
@@ -165,15 +173,51 @@ pub fn redact(text: &str) -> String {
 }
 
 fn replace_ignore_case(text: &str, needle: &str, with: &str) -> String {
+    if needle.is_empty() {
+        return text.to_string();
+    }
+    if needle.is_ascii() {
+        let hay = text.as_bytes();
+        let pat = needle.as_bytes();
+        let mut out = String::with_capacity(text.len());
+        let mut rest = 0;
+        let mut i = 0;
+        while i + pat.len() <= hay.len() {
+            if hay[i..i + pat.len()].eq_ignore_ascii_case(pat)
+                && text.is_char_boundary(i)
+                && text.is_char_boundary(i + pat.len())
+            {
+                out.push_str(&text[rest..i]);
+                out.push_str(with);
+                i += pat.len();
+                rest = i;
+            } else {
+                i += 1;
+            }
+        }
+        out.push_str(&text[rest..]);
+        return out;
+    }
     let lower_text = text.to_lowercase();
     let lower_needle = needle.to_lowercase();
-    // Il confronto senza maiuscole vale solo se le lunghezze non cambiano.
     if lower_text.len() != text.len() || lower_needle.len() != needle.len() {
+        return text.replace(needle, with);
+    }
+    // Anche a parità di lunghezza totale, caratteri Unicode diversi possono
+    // spostare i confini interni dei byte (es. `İ` +1 byte e `Å` -1 byte).
+    let matches: Vec<usize> = lower_text
+        .match_indices(&lower_needle)
+        .map(|(start, _)| start)
+        .collect();
+    if matches
+        .iter()
+        .any(|&s| !text.is_char_boundary(s) || !text.is_char_boundary(s + needle.len()))
+    {
         return text.replace(needle, with);
     }
     let mut out = String::with_capacity(text.len());
     let mut rest = 0;
-    for (start, _) in lower_text.match_indices(&lower_needle) {
+    for start in matches {
         if start < rest {
             continue;
         }
@@ -244,6 +288,16 @@ mod tests {
                 "%U%"
             ),
             r"%U%\x e %U%\y"
+        );
+        // Caratteri Unicode che cambiano lunghezza in minuscolo (`İ` 2->3 byte, `Å` 3->2 byte)
+        // non devono mai causare un panic su confini UTF-8.
+        assert_eq!(
+            replace_ignore_case("İ x mario Å", "MARIO", "%U%"),
+            "İ x %U% Å"
+        );
+        assert_eq!(
+            replace_ignore_case("İ x màrio Å", "màrio", "%U%"),
+            "İ x %U% Å"
         );
     }
 }

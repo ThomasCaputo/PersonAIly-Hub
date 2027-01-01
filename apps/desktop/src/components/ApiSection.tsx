@@ -66,8 +66,18 @@ export function ApiSection() {
         )}
       </p>
       <p className="dim note">
+        {tn(
+          "Per creare o modificare immagini dall'API locale usa {gen} e {edit} (solo modelli locali, con {auto} o l'id del modello; non finiscono in galleria).",
+          {
+            gen: <span className="mono">POST /v1/images/generations</span>,
+            edit: <span className="mono">POST /v1/images/edits</span>,
+            auto: <span className="mono">auto</span>,
+          },
+        )}
+      </p>
+      <p className="dim note">
         {t(
-          "Chi conosce il token può usare tutto ciò che l'app sa fare, agenti e terminale compresi: non condividerlo. Il token è salvato anche nel file core.lock della cartella dati, leggibile solo dal tuo utente di Windows.",
+          "Chi conosce il token può usare tutto ciò che l'app sa fare, agenti e terminale compresi: non condividerlo. Il token è salvato anche nel file core.lock della cartella dati, leggibile solo dal tuo utente.",
         )}
       </p>
       {!info && <p className="dim">{t("Avvio in corso…")}</p>}

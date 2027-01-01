@@ -80,13 +80,11 @@ Funzioni scritte e coperte dai test automatici, ma mai provate in condizioni ver
 
 ## Dopo la 1.0.0
 
-- Linux e macOS (GE-2): terminale senza job di Windows, contatori della VRAM, WebKit.
+- macOS (GE-2) (Linux x86_64 già supportato).
 - Gemini con la sua API (CL-3). Oggi funziona già come servizio compatibile OpenAI
   (provato con Google AI Studio).
-- Più modelli locali caricati insieme (questione aperta n. 3 dell'[architettura](architettura.md)).
-- OAuth per i server MCP remoti e prompt MCP.
-- [ ] **Immagini e video** ([ADR 0040](adr/0040-immagini-e-video.md)), in 6 fasi; stop dopo
-      la fase 1 per la prova dal vivo.
+- [x] **Immagini e video** ([ADR 0040](adr/0040-immagini-e-video.md)), realizzato in 6 fasi
+      (restano da fare le prove dal vivo).
   - [x] Fase 1: motore stable-diffusion.cpp, catalogo, Immagini → Crea in locale, galleria
         (fatta il 03-12-2026, aspetta la prova dal vivo; restano per dopo le code parallele
         su più GPU e i modelli aggiunti dall'utente, che arrivano con la fase 2).
@@ -94,10 +92,19 @@ Funzioni scritte e coperte dai test automatici, ma mai provate in condizioni ver
         ×2/×4), LoRA e modelli aggiunti dall'utente (fatta il 03-12-2026; nucleo provato dal
         vivo con Z-Image e Real-ESRGAN, i modelli di modifica sono da scaricare e provare;
         restano le code parallele su più GPU).
-  - [ ] Fase 3: servizi cloud per le immagini (OpenAI, Google).
-  - [ ] Fase 4: Video → Crea in locale con MP4 di Media Foundation; video cloud.
-  - [ ] Fase 5: Video → Modifica.
-  - [ ] Fase 6: strumenti `create_image`/`edit_image` e API locale.
+  - [x] Fase 3: servizi cloud per le immagini (OpenAI, Google) (fatta il 13-12-2026;
+        provata con server finti nei test automatici, manca la prova dal vivo con chiavi vere).
+  - [x] Fase 4: Video → Crea in locale con Wan 2.2 e MP4 di Media Foundation / OpenH264;
+        video cloud (OpenAI Sora, Google Veo) (fatta il 13-12-2026; codifica MP4/H.264 e API
+        cloud provate nei test automatici, mancano le prove dal vivo con Wan e chiavi vere).
+  - [x] Fase 5: Video → Modifica (ingrandisci con Real-ESRGAN, cambia stile con Wan 2.1 VACE
+        a pezzi sovrapposti o cloud, continua dall'ultimo fotogramma; decodifica MP4/MOV con
+        Media Foundation / OpenH264 senza ffmpeg) (fatta il 13-12-2026; round-trip MP4/H.264,
+        taglio a pezzi e controlli locali/cloud provati nei test automatici, mancano le prove
+        dal vivo con Wan VACE e chiavi vere).
+  - [x] Fase 6: strumenti `create_image`/`edit_image` e API locale `/v1/images/*`
+        (fatta il 13-12-2026; provata nei test automatici, mancano le prove dal vivo in
+        chat/companion e con `sd-server`).
 
 ### Firma degli eseguibili
 

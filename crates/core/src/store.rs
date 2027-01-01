@@ -327,6 +327,9 @@ pub struct ToolData {
     /// Per una risposta: l'utente l'ha interrotta a metà.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub interrupted: bool,
+    /// Voci della galleria create da questo strumento (ADR 0040).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub media_ids: Vec<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, ts_rs::TS)]
@@ -373,6 +376,9 @@ pub struct Message {
     /// Le versioni di questo messaggio nei vari rami (lui compreso), dalla più
     /// vecchia. Vuoto se ce n'è una sola. Solo nei messaggi da mostrare.
     pub siblings: Vec<i64>,
+    /// Voci della galleria create da questo strumento (`create_image`, `edit_image`, ADR 0040).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub media_ids: Vec<i64>,
 }
 
 /// Un messaggio di qualunque ramo, per l'esportazione completa in JSON.
@@ -443,17 +449,19 @@ impl Store {
     /// costare all'utente le sue conversazioni.
     pub fn open(path: &Path) -> Result<Self> {
         let conn = Connection::open(path)?;
+        crate::instance::set_private_file(path);
         let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         if current > 0
             && current < LATEST_SCHEMA
             && let Some(dir) = path.parent().map(|p| p.join("backups"))
         {
-            std::fs::create_dir_all(&dir)?;
+            crate::instance::ensure_private_dir(&dir)?;
             let copy = dir.join(format!(
                 "data-schema{current}-{}.sqlite",
                 crate::log::file_stamp()
             ));
             conn.execute("VACUUM INTO ?1", [copy.to_string_lossy()])?;
+            crate::instance::set_private_file(&copy);
             crate::log::info(format!(
                 "archivio dallo schema {current} al {LATEST_SCHEMA}: copia in {}",
                 copy.display()
@@ -470,6 +478,7 @@ impl Store {
         }
         self.conn
             .execute("VACUUM INTO ?1", [dest.to_string_lossy()])?;
+        crate::instance::set_private_file(dest);
         Ok(())
     }
 
@@ -488,6 +497,13 @@ impl Store {
             conn.pragma_update(None, "synchronous", "NORMAL")?;
         }
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.create_scalar_function(
+            "unicode_lower",
+            1,
+            rusqlite::functions::FunctionFlags::SQLITE_UTF8
+                | rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+            |ctx| Ok(ctx.get::<String>(0)?.to_lowercase()),
+        )?;
 
         let current: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         for (index, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
@@ -586,6 +602,8 @@ impl Store {
         let query = query.trim();
         // `%` e `_` sono caratteri jolly di LIKE: se l'utente li cerca vanno presi alla lettera.
         let escaped = query
+        let escaped = query
+            .to_lowercase()
             .replace('\\', r"\\")
             .replace('%', r"\%")
             .replace('_', r"\_");
@@ -597,7 +615,7 @@ impl Store {
                       WHERE messages_fts MATCH ?2 AND m.conversation_id = c.id)"
         } else {
             r"(?2 IS NOT NULL AND EXISTS (SELECT 1 FROM messages m
-                      WHERE m.conversation_id = c.id AND m.content LIKE ?1 ESCAPE '\'))"
+                      WHERE m.conversation_id = c.id AND unicode_lower(m.content) LIKE ?1 ESCAPE '\'))"
         };
         let phrase = format!("\"{}\"", query.replace('"', "\"\""));
         // Le conversazioni delle sessioni degli agenti si vedono nella pagina
@@ -606,7 +624,7 @@ impl Store {
             r"SELECT id, title, created_at, updated_at FROM conversations c
               WHERE c.temporary = 0
                 AND NOT EXISTS (SELECT 1 FROM agent_sessions s WHERE s.conversation_id = c.id)
-                AND (?3 = '' OR c.title LIKE ?1 ESCAPE '\' OR {in_messages})
+                AND (?3 = '' OR unicode_lower(c.title) LIKE ?1 ESCAPE '\' OR {in_messages})
               ORDER BY updated_at DESC, id DESC"
         ))?;
         let rows = stmt.query_map(params![pattern, phrase, query], row_to_conversation)?;
@@ -768,8 +786,10 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Mostra un altro ramo: quello che passa per `message_id`. Da lì in giù
-    /// si segue ogni volta la versione più recente.
+    /// Mostra un altro ramo: quello che passa per `message_id`. Si risale
+    /// fino alla radice e da `message_id` in giù si segue ogni volta la
+    /// versione più recente, così anche scegliendo un nodo profondo di un
+    /// ramo inattivo l'intera catena dalla radice alla foglia torna coerente.
     pub fn switch_branch(&self, conversation_id: i64, message_id: i64) -> Result<()> {
         let tree = self.tree(conversation_id)?;
         let target = tree
@@ -779,21 +799,37 @@ impl Store {
         if target.active {
             return Ok(());
         }
-        let mut path = vec![target.id];
+        let mut path = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut cursor = Some(target.id);
+        while let Some(id) = cursor {
+            if !seen.insert(id) {
+                break;
+            }
+            path.push(id);
+            cursor = tree.iter().find(|n| n.id == id).and_then(|n| n.parent_id);
+        }
+        path.reverse();
         let mut last = target.id;
-        while let Some(child) = tree.iter().rev().find(|n| n.parent_id == Some(last)) {
+        while let Some(child) = tree
+            .iter()
+            .rev()
+            .find(|n| n.parent_id == Some(last) && !seen.contains(&n.id))
+        {
+            seen.insert(child.id);
             path.push(child.id);
             last = child.id;
         }
         let tx = self.conn.unchecked_transaction()?;
-        // Il ramo attivo da qui in giù: tutti i messaggi attivi dopo il genitore.
         tx.execute(
-            "UPDATE messages SET active = 0
-             WHERE conversation_id = ?1 AND active = 1 AND id > ?2",
-            params![conversation_id, target.parent_id.unwrap_or(0)],
+            "UPDATE messages SET active = 0 WHERE conversation_id = ?1 AND active = 1",
+            [conversation_id],
         )?;
         for id in path {
-            tx.execute("UPDATE messages SET active = 1 WHERE id = ?1", [id])?;
+            tx.execute(
+                "UPDATE messages SET active = 1 WHERE conversation_id = ?1 AND id = ?2",
+                params![conversation_id, id],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -1501,6 +1537,27 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// File e testo di alcuni pezzi indicizzati per `id`, così un pezzo
+    /// rimosso concorrentemente non sfasa gli abbinamenti con i punteggi.
+    pub fn rag_chunks_by_id(
+        &self,
+        ids: &[i64],
+    ) -> Result<std::collections::HashMap<i64, (String, String)>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT f.path, c.text FROM rag_chunks c JOIN rag_files f ON f.id = c.file_id WHERE c.id = ?1",
+        )?;
+        let mut out = std::collections::HashMap::with_capacity(ids.len());
+        for &id in ids {
+            if let Some(row) = stmt
+                .query_row([id], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()?
+            {
+                out.insert(id, row);
+            }
+        }
+        Ok(out)
+    }
+
     /// File e testo di alcuni pezzi, nell'ordine di `ids`; quelli non più
     /// nell'indice si saltano.
     pub fn rag_chunk_texts(&self, ids: &[i64]) -> Result<Vec<(String, String)>> {
@@ -1633,6 +1690,7 @@ fn build_message(
         tool_name: tool.name,
         is_error: tool.is_error,
         interrupted: tool.interrupted,
+        media_ids: tool.media_ids,
         attachments,
         attachment_data,
 

@@ -70,6 +70,49 @@ pub struct InstallInfo {
     pub version: String,
 }
 
+/// Crea una cartella riservata all'utente corrente (`0700` su Unix).
+pub(crate) fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.recursive(true).mode(0o700);
+        builder.create(dir)?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
+/// Imposta i permessi `0600` su un file esistente su Unix (leggibile/scrivibile
+/// solo dal proprietario).
+pub(crate) fn set_private_file(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// Crea (o sovrascrive) un file con permessi `0600` fin dall'apertura su Unix.
+pub(crate) fn create_private_file(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let file = opts.open(path)?;
+    set_private_file(path);
+    Ok(file)
+}
+
 /// Annota dove si trova `app-server`. Si scrive solo se cambia: l'app lo
 /// chiama a ogni avvio.
 pub fn write_install_info(data_dir: &Path, server: &Path) -> Result<()> {
@@ -82,8 +125,10 @@ pub fn write_install_info(data_dir: &Path, server: &Path) -> Result<()> {
         .ok()
         .and_then(|text| serde_json::from_str::<InstallInfo>(&text).ok());
     if current.as_ref() != Some(&info) {
-        std::fs::create_dir_all(data_dir)?;
-        std::fs::write(path, serde_json::to_string_pretty(&info)?)?;
+        ensure_private_dir(data_dir)?;
+        use std::io::Write;
+        let mut file = create_private_file(&path)?;
+        file.write_all(serde_json::to_string_pretty(&info)?.as_bytes())?;
     }
     Ok(())
 }
@@ -95,12 +140,17 @@ pub fn read_lock(data_dir: &Path) -> Option<LockInfo> {
 }
 
 /// Scrive il file di blocco. Prima un file temporaneo, poi lo si rinomina:
-/// chi legge non trova mai un file scritto a metà.
+/// chi legge non trova mai un file scritto a metà. Su Unix il file nasce con
+/// permessi `0600`, così nessun altro utente locale può leggere il token.
 pub fn write_lock(data_dir: &Path, info: &LockInfo) -> Result<()> {
+    use std::io::Write;
+    ensure_private_dir(data_dir)?;
     let path = lock_path(data_dir);
     let temp = path.with_extension("lock.tmp");
-    std::fs::write(&temp, serde_json::to_string_pretty(info)?)?;
+    let mut file = create_private_file(&temp)?;
+    file.write_all(serde_json::to_string_pretty(info)?.as_bytes())?;
     std::fs::rename(&temp, &path)?;
+    set_private_file(&path);
     Ok(())
 }
 
@@ -109,14 +159,19 @@ pub fn write_lock(data_dir: &Path, info: &LockInfo) -> Result<()> {
 /// file evita che due processi avviati insieme credano entrambi di essere soli.
 pub fn claim_lock(data_dir: &Path, info: &LockInfo) -> Result<Option<LockInfo>> {
     use std::io::Write;
+    ensure_private_dir(data_dir)?;
     let path = lock_path(data_dir);
     for _ in 0..20 {
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
         {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        match opts.open(&path) {
             Ok(mut file) => {
+                set_private_file(&path);
                 file.write_all(serde_json::to_string_pretty(info)?.as_bytes())?;
                 return Ok(None);
             }
@@ -298,6 +353,12 @@ mod tests {
         };
         assert_eq!(claim_lock(&dir, &info).unwrap(), None);
         assert_eq!(read_lock(&dir), Some(info.clone()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(lock_path(&dir)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "core.lock deve essere 0600 su Unix");
+        }
         // Un file lasciato da un processo che non esiste più si sostituisce.
         let stale = LockInfo {
             pid: u32::MAX - 7,
@@ -306,6 +367,12 @@ mod tests {
         write_lock(&dir, &stale).unwrap();
         assert_eq!(claim_lock(&dir, &info).unwrap(), None);
         assert_eq!(read_lock(&dir), Some(info.clone()));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(lock_path(&dir)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "core.lock deve essere 0600 su Unix");
+        }
         // Il proprio file di blocco non conta come "un altro nucleo".
         assert_eq!(running_instance(&dir), None);
 

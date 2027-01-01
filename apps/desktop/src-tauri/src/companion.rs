@@ -172,6 +172,12 @@ fn initial_position(
     ))
 }
 
+fn is_wayland() -> bool {
+    cfg!(target_os = "linux")
+        && (std::env::var_os("WAYLAND_DISPLAY").is_some()
+            || std::env::var("XDG_SESSION_TYPE").is_ok_and(|t| t.eq_ignore_ascii_case("wayland")))
+}
+
 /// Apre la finestra del companion, se non c'è già.
 pub fn open(app: &AppHandle) {
     if app.get_webview_window(COMPANION_WINDOW).is_some() {
@@ -210,17 +216,25 @@ pub fn open(app: &AppHandle) {
         // Il personaggio non deve vedere sé stesso nelle catture dello schermo.
         .content_protected(true)
         .visible(false)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .on_menu_event(move |window, event| menu_action(window.app_handle(), event.id.as_ref()));
         match builder.build() {
             Ok(window) => {
                 if let Some(position) = position {
                     let _ = window.set_position(position);
                 }
-                let _ = window.set_ignore_cursor_events(true);
                 if let Some(state) = app.try_state::<Arc<CompanionWindow>>() {
                     state.ghost.store(false, Ordering::SeqCst);
                 }
+                // Su Linux/GTK `set_ignore_cursor_events(true)` e `set_always_on_top(true)`
+                // vanno applicati dopo `show()`, quando la GdkWindow è stata creata e mappata.
+                // Su Wayland `cursor_position()` globale non è disponibile: non si attiva
+                // il click-through iniziale (altrimenti il personaggio resterebbe non cliccabile).
                 let _ = window.show();
+                let _ = window.set_always_on_top(true);
+                if !is_wayland() {
+                    let _ = window.set_ignore_cursor_events(true);
+                }
                 spawn_poller(&app, window);
                 crate::refresh_tray(&app);
                 sync_shortcut(&app);
@@ -483,7 +497,7 @@ pub fn spawn_initiative(app: AppHandle, core: Arc<Core>) {
         loop {
             std::thread::sleep(INITIATIVE_EVERY);
             let open = is_open(&app);
-            let outcome = core.companion_tick(companion_idle_seconds(), open);
+            let outcome = core.companion_tick(idle_seconds(), open);
             for reminder in &outcome.notify {
                 notify_reminder(&app, reminder);
             }
@@ -642,11 +656,13 @@ pub fn companion_snip(app: AppHandle, core: CoreState<'_>) -> CmdResult<()> {
         // Non deve finire nella cattura che serve a scegliere.
         .content_protected(true)
         .visible(false)
+        .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
         .build()
         .map_err(text)?;
     let _ = window.set_position(*monitor.position());
     let _ = window.set_size(*monitor.size());
     let _ = window.show();
+    let _ = window.set_always_on_top(true);
     let _ = window.set_focus();
     Ok(())
 }
@@ -734,6 +750,60 @@ pub fn companion_speak(core: CoreState<'_>, markdown: String, done: bool) -> Cmd
     core.companion_speak(&markdown, done).map_err(text)
 }
 
+#[tauri::command(async)]
+pub fn set_companion_voice(
+    core: CoreState<'_>,
+    id: String,
+    voice: Option<app_core::companion::PackVoice>,
+) -> CmdResult<()> {
+    core.set_companion_voice(&id, voice)
+        .map(|_| ())
+        .map_err(text)
+}
+
+#[tauri::command]
+pub async fn set_companion_voice_sample_file(
+    core: CoreState<'_>,
+    id: String,
+    path: String,
+    rate: Option<f32>,
+) -> CmdResult<()> {
+    core.set_companion_voice_sample_file(&id, &path, rate)
+        .await
+        .map(|_| ())
+        .map_err(text)
+}
+
+#[tauri::command]
+pub async fn stop_voice_sample_for_companion(
+    core: CoreState<'_>,
+    id: String,
+    rate: Option<f32>,
+) -> CmdResult<()> {
+    core.stop_voice_sample_for_companion(&id, rate)
+        .await
+        .map(|_| ())
+        .map_err(text)
+}
+
+#[tauri::command]
+pub async fn set_companion_voice_piper(
+    core: CoreState<'_>,
+    id: String,
+    path: String,
+    rate: Option<f32>,
+) -> CmdResult<()> {
+    core.set_companion_voice_piper(&id, &path, rate)
+        .await
+        .map(|_| ())
+        .map_err(text)
+}
+
+#[tauri::command(async)]
+pub fn preview_companion_voice(core: CoreState<'_>, id: String, sample: String) -> CmdResult<()> {
+    core.preview_companion_voice(&id, &sample).map_err(text)
+}
+
 /// Ferma la risposta e la lettura.
 #[tauri::command(async)]
 pub fn companion_stop(core: CoreState<'_>) {
@@ -774,8 +844,9 @@ pub fn is_open(app: &AppHandle) -> bool {
 /// posizione. Finisce quando la finestra si chiude.
 fn spawn_poller(app: &AppHandle, window: WebviewWindow) {
     let app = app.clone();
+    let wayland = is_wayland();
     std::thread::spawn(move || {
-        let mut ignoring = true;
+        let mut ignoring = !wayland;
         loop {
             std::thread::sleep(POLL);
             if app.get_webview_window(COMPANION_WINDOW).is_none() {
@@ -784,9 +855,14 @@ fn spawn_poller(app: &AppHandle, window: WebviewWindow) {
             let Some(state) = app.try_state::<Arc<CompanionWindow>>() else {
                 break;
             };
-            let over = cursor_over_character(&window, &state);
-            if over == ignoring {
-                ignoring = !over;
+            let ghost = state.ghost.load(Ordering::SeqCst);
+            let want_ignore = if wayland {
+                ghost
+            } else {
+                ghost || !cursor_over_character(&window, &state)
+            };
+            if want_ignore != ignoring && window.is_visible().unwrap_or(false) {
+                ignoring = want_ignore;
                 let _ = window.set_ignore_cursor_events(ignoring);
             }
             let due = state
@@ -1111,8 +1187,12 @@ pub fn companion_ground(window: WebviewWindow) -> CmdResult<Ground> {
 }
 
 /// Da quanti secondi l'utente non tocca mouse e tastiera.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn companion_idle_seconds() -> u64 {
+    idle_seconds()
+}
+
+fn idle_seconds() -> u64 {
     #[cfg(windows)]
     {
         use windows_sys::Win32::System::SystemInformation::GetTickCount;
@@ -1129,7 +1209,114 @@ pub fn companion_idle_seconds() -> u64 {
         let now = unsafe { GetTickCount() };
         u64::from(now.wrapping_sub(info.dwTime)) / 1000
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // Chiede al desktop (GNOME, KDE, XFCE, Wayland/systemd-logind) via D-Bus
+        // con timeout breve (2 s), con ripiego su `xprintidle` (X11).
+        fn parse_uint(out: &str) -> Option<u64> {
+            out.split(|c: char| !c.is_ascii_digit())
+                .rfind(|s| !s.is_empty())?
+                .parse()
+                .ok()
+        }
+        fn run_stdout(bin: &str, args: &[&str]) -> Option<String> {
+            let output = std::process::Command::new(bin)
+                .args(args)
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        fn run(bin: &str, args: &[&str]) -> Option<u64> {
+            run_stdout(bin, args).and_then(|s| parse_uint(&s))
+        }
+        if let Some(ms) = run(
+            "gdbus",
+            &[
+                "call",
+                "--session",
+                "--timeout",
+                "2",
+                "--dest",
+                "org.gnome.Mutter.IdleMonitor",
+                "--object-path",
+                "/org/gnome/Mutter/IdleMonitor/Core",
+                "--method",
+                "org.gnome.Mutter.IdleMonitor.GetIdletime",
+            ],
+        ) {
+            return ms / 1000;
+        }
+        if let Some(secs) = run(
+            "gdbus",
+            &[
+                "call",
+                "--session",
+                "--timeout",
+                "2",
+                "--dest",
+                "org.freedesktop.ScreenSaver",
+                "--object-path",
+                "/org/freedesktop/ScreenSaver",
+                "--method",
+                "org.freedesktop.ScreenSaver.GetSessionIdleTime",
+            ],
+        ) {
+            return secs;
+        }
+        if let Some(ms) = run("xprintidle", &[]) {
+            return ms / 1000;
+        }
+        // Fallback Wayland (KDE Plasma, Sway, Hyprland) tramite `systemd-logind`.
+        if let Some(hint) = run_stdout(
+            "gdbus",
+            &[
+                "call",
+                "--system",
+                "--timeout",
+                "2",
+                "--dest",
+                "org.freedesktop.login1",
+                "--object-path",
+                "/org/freedesktop/login1/session/auto",
+                "--method",
+                "org.freedesktop.DBus.Properties.Get",
+                "org.freedesktop.login1.Session",
+                "IdleHint",
+            ],
+        ) && hint.contains("true")
+            && let Some(since_us) = run(
+                "gdbus",
+                &[
+                    "call",
+                    "--system",
+                    "--timeout",
+                    "2",
+                    "--dest",
+                    "org.freedesktop.login1",
+                    "--object-path",
+                    "/org/freedesktop/login1/session/auto",
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "org.freedesktop.login1.Session",
+                    "IdleSinceHint",
+                ],
+            )
+            && since_us > 0
+        {
+            let now_us = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_micros() as u64)
+                .unwrap_or(0);
+            return now_us.saturating_sub(since_us) / 1_000_000;
+        }
+        0
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         0
     }

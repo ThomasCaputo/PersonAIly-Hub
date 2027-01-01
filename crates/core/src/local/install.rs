@@ -75,32 +75,63 @@ impl Variant {
         Self::ALL.into_iter().find(|v| v.id() == id)
     }
 
-    /// Archivi che compongono questa variante (solo Windows x64, per ora).
+    /// Archivi che compongono questa variante (Windows x64 e Linux x64).
     pub fn files(self) -> &'static [EngineFile] {
-        match self {
-            Self::Cuda => &[
-                EngineFile {
-                    name: "llama-b12110-bin-win-cuda-13.4-x64.zip",
-                    size: 169_175_655,
-                    sha256: "dc910a969190b5d42e189afd73117f6bbdd8dd8ed6586342c5e0b82cab62c673",
-                },
-                // Librerie CUDA di NVIDIA, necessarie per usare la GPU.
-                EngineFile {
-                    name: "cudart-llama-bin-win-cuda-13.4-x64.zip",
-                    size: 423_535_356,
-                    sha256: "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668",
-                },
-            ],
-            Self::Vulkan => &[EngineFile {
-                name: "llama-b12110-bin-win-vulkan-x64.zip",
-                size: 37_661_146,
-                sha256: "9732a5e48887ca54d0bfe4af4324dc85fd56cd8cda19b52df3542fa6ebe6874f",
-            }],
-            Self::Cpu => &[EngineFile {
-                name: "llama-b12110-bin-win-cpu-x64.zip",
-                size: 24_708_445,
-                sha256: "98901e327c252875accaf2d1bf364e10e868843b0b63468baad1aa945cdc5da2",
-            }],
+        #[cfg(target_os = "linux")]
+        {
+            match self {
+                Self::Cuda => &[
+                    EngineFile {
+                        name: "llama-b12110-bin-ubuntu-cuda-13.4-x64.tar.gz",
+                        size: 168_275_993,
+                        sha256: "2afd2ca540da119570b1dac36b5a2c862bb03a3b789c46661dfa55e600f5b19b",
+                    },
+                    // Librerie CUDA di NVIDIA, necessarie per usare la GPU.
+                    EngineFile {
+                        name: "cudart-llama-b12110-bin-ubuntu-cuda-13.4-x64.tar.gz",
+                        size: 440_232_657,
+                        sha256: "9b1110161943882ec85c8e9ae641075ee8c962a50f8f1e36534ee65ea1e56ed9",
+                    },
+                ],
+                Self::Vulkan => &[EngineFile {
+                    name: "llama-b12110-bin-ubuntu-vulkan-x64.tar.gz",
+                    size: 35_858_360,
+                    sha256: "a5d741940956ec62e8783aee7e5a4c7c761af867d6f027c3277a51e1a3ac59b0",
+                }],
+                Self::Cpu => &[EngineFile {
+                    name: "llama-b12110-bin-ubuntu-x64.tar.gz",
+                    size: 23_051_958,
+                    sha256: "368227edcc229be5f9bed16a2223d79b5e41d0ac2e19bcf5825e82291c060e55",
+                }],
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            match self {
+                Self::Cuda => &[
+                    EngineFile {
+                        name: "llama-b12110-bin-win-cuda-13.4-x64.zip",
+                        size: 169_175_655,
+                        sha256: "dc910a969190b5d42e189afd73117f6bbdd8dd8ed6586342c5e0b82cab62c673",
+                    },
+                    // Librerie CUDA di NVIDIA, necessarie per usare la GPU.
+                    EngineFile {
+                        name: "cudart-llama-bin-win-cuda-13.4-x64.zip",
+                        size: 423_535_356,
+                        sha256: "738f8c251ac22b70c3ae6f83a10cf222725df0395246a2cf58f32bdb85fbe668",
+                    },
+                ],
+                Self::Vulkan => &[EngineFile {
+                    name: "llama-b12110-bin-win-vulkan-x64.zip",
+                    size: 37_661_146,
+                    sha256: "9732a5e48887ca54d0bfe4af4324dc85fd56cd8cda19b52df3542fa6ebe6874f",
+                }],
+                Self::Cpu => &[EngineFile {
+                    name: "llama-b12110-bin-win-cpu-x64.zip",
+                    size: 24_708_445,
+                    sha256: "98901e327c252875accaf2d1bf364e10e868843b0b63468baad1aa945cdc5da2",
+                }],
+            }
         }
     }
 
@@ -199,8 +230,13 @@ pub(crate) async fn install_archives<F: Archive>(
     tokio::task::spawn_blocking(move || -> Result<()> {
         std::fs::create_dir_all(&staging)?;
         for archive in &archives {
-            if archive.to_string_lossy().ends_with(".tar.bz2") {
+            let name = archive.to_string_lossy();
+            if name.ends_with(".tar.bz2") {
                 extract_tar_bz2(archive, &staging)?;
+                continue;
+            }
+            if name.ends_with(".tar.gz") || name.ends_with(".tgz") {
+                extract_tar_gz(archive, &staging)?;
                 continue;
             }
             let mut zip = zip::ZipArchive::new(File::open(archive)?)
@@ -221,30 +257,98 @@ pub(crate) async fn install_archives<F: Archive>(
     Ok(final_dir)
 }
 
-/// Estrae un `.tar.bz2` (sherpa-onnx e le voci Piper, ADR 0032). Solo file
-/// e cartelle: collegamenti e altri tipi di voce si rifiutano, e
-/// `unpack_in` rifiuta i percorsi che uscirebbero dalla destinazione.
+/// Estrae un `.tar.bz2` (sherpa-onnx e le voci Piper, ADR 0032). Su Linux
+/// l'archivio `sherpa-onnx-*-shared-lib.tar.bz2` contiene collegamenti
+/// simbolici SONAME (`libonnxruntime.so -> libonnxruntime.so.1…`): si
+/// ammettono solo collegamenti relativi che restano dentro la destinazione.
 fn extract_tar_bz2(archive: &Path, destination: &Path) -> Result<()> {
+    let decoder = bzip2::read::BzDecoder::new(std::io::BufReader::new(File::open(archive)?));
+    extract_tar(decoder, destination, true)
+}
+
+/// Estrae un `.tar.gz` (build Linux di llama.cpp e whisper.cpp). Oltre a file
+/// e cartelle, ammette solo collegamenti relativi interni all'archivio.
+fn extract_tar_gz(archive: &Path, destination: &Path) -> Result<()> {
+    let decoder = flate2::read::GzDecoder::new(std::io::BufReader::new(File::open(archive)?));
+    extract_tar(decoder, destination, true)
+}
+
+/// Estrae un archivio tar controllando ogni voce.
+fn extract_tar(
+    reader: impl std::io::Read,
+    destination: &Path,
+    allow_internal_links: bool,
+) -> Result<()> {
     let invalid = |e: std::io::Error| Error::msg(format!("estrazione non riuscita: {e}"));
     // `unpack_in` controlla i percorsi rispetto alla cartella, che deve esistere.
     std::fs::create_dir_all(destination)?;
-    let decoder = bzip2::read::BzDecoder::new(std::io::BufReader::new(File::open(archive)?));
-    let mut tar = tar::Archive::new(decoder);
+    let mut tar = tar::Archive::new(reader);
     for entry in tar.entries().map_err(invalid)? {
         let mut entry = entry.map_err(invalid)?;
         let kind = entry.header().entry_type();
-        if !(kind.is_file() || kind.is_dir()) {
-            return Err(Error::msg(
-                "estrazione non riuscita: l'archivio contiene collegamenti o file speciali",
-            ));
+        if kind.is_file() || kind.is_dir() {
+            if !entry.unpack_in(destination).map_err(invalid)? {
+                return Err(Error::msg(
+                    "estrazione non riuscita: l'archivio contiene percorsi non validi",
+                ));
+            }
+            continue;
         }
-        if !entry.unpack_in(destination).map_err(invalid)? {
-            return Err(Error::msg(
-                "estrazione non riuscita: l'archivio contiene percorsi non validi",
-            ));
+        if allow_internal_links
+            && (kind.is_symlink() || kind.is_hard_link())
+            && let Ok(entry_path) = entry.path()
+            && let Some(target) = entry.link_name().map_err(invalid)?
+            && is_safe_archive_link(&entry_path, &target, kind.is_hard_link())
+        {
+            if !entry.unpack_in(destination).map_err(invalid)? {
+                return Err(Error::msg(
+                    "estrazione non riuscita: l'archivio contiene percorsi non validi",
+                ));
+            }
+            continue;
         }
+        return Err(Error::msg(
+            "estrazione non riuscita: l'archivio contiene collegamenti o file speciali",
+        ));
     }
     Ok(())
+}
+
+/// `true` se un collegamento simbolico o fisico in un archivio `.tar` resta
+/// strettamente confinato dentro la cartella di estrazione (nessun percorso
+/// assoluto, e nessuna risalita `..` oltre la radice dell'archivio).
+fn is_safe_archive_link(entry_path: &Path, target: &Path, is_hard_link: bool) -> bool {
+    use std::path::Component;
+    let mut depth: isize = 0;
+    if !is_hard_link {
+        if let Some(parent) = entry_path.parent() {
+            for c in parent.components() {
+                match c {
+                    Component::Normal(_) => depth += 1,
+                    Component::CurDir => {}
+                    _ => return false,
+                }
+            }
+        }
+    }
+    let mut has_name = false;
+    for c in target.components() {
+        match c {
+            Component::Normal(_) => {
+                depth += 1;
+                has_name = true;
+            }
+            Component::CurDir => {}
+            Component::ParentDir => {
+                depth -= 1;
+                if depth < 0 {
+                    return false;
+                }
+            }
+            Component::RootDir | Component::Prefix(_) => return false,
+        }
+    }
+    has_name && depth >= 0
 }
 
 /// Scarica un file controllandone dimensione e impronta.
@@ -340,7 +444,11 @@ mod tests {
         for variant in [Variant::Cuda, Variant::Vulkan, Variant::Cpu] {
             assert!(!variant.files().is_empty());
             for file in variant.files() {
-                assert!(file.name.ends_with(".zip"));
+                assert!(
+                    file.name.ends_with(".zip") || file.name.ends_with(".tar.gz"),
+                    "{}",
+                    file.name
+                );
                 assert_eq!(file.sha256.len(), 64);
                 assert!(file.size > 0);
             }
@@ -351,6 +459,46 @@ mod tests {
         }
         // Il programma vero e proprio porta nel nome la build fissata.
         assert!(Variant::Cuda.files()[0].name.contains(LLAMA_CPP_BUILD));
+    }
+
+    #[test]
+    fn tar_gz_ammette_solo_collegamenti_nella_stessa_cartella() {
+        let dir = std::env::temp_dir().join(format!("tar-gz-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let make = |name: &str, link_target: &str| {
+            let path = dir.join(name);
+            let encoder = flate2::write::GzEncoder::new(
+                File::create(&path).unwrap(),
+                flate2::Compression::fast(),
+            );
+            let mut builder = tar::Builder::new(encoder);
+            let mut header = tar::Header::new_gnu();
+            header.set_size(4);
+            header.set_mode(0o755);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "bin/libllama.so.0", &b"test"[..])
+                .unwrap();
+            let mut link = tar::Header::new_gnu();
+            link.set_entry_type(tar::EntryType::Symlink);
+            link.set_size(0);
+            link.set_cksum();
+            builder
+                .append_link(&mut link, "bin/libllama.so", link_target)
+                .unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+            path
+        };
+        let good = make("buono.tar.gz", "libllama.so.0");
+        extract_tar_gz(&good, &dir.join("ok")).unwrap();
+        assert_eq!(
+            std::fs::read(dir.join("ok/bin/libllama.so")).unwrap(),
+            b"test"
+        );
+        let bad = make("cattivo.tar.gz", "../../fuori");
+        assert!(extract_tar_gz(&bad, &dir.join("no")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

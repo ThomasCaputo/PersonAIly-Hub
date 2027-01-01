@@ -252,6 +252,10 @@ async fn check_public(url: &Url) -> Result<Vec<SocketAddr>> {
     Ok(addresses)
 }
 
+pub(crate) fn is_public_ip(ip: &IpAddr) -> bool {
+    is_public(ip)
+}
+
 fn is_public(ip: &IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {

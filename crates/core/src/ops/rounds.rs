@@ -207,6 +207,10 @@ impl Core {
             && call.name == companion_initiative::REMIND_ME
             && self.is_companion_conversation(run.conversation_id)
             && self.companion_settings().initiative.reminders;
+        // Creazione e modifica di immagini (ADR 0040): rischio "modifica" come
+        // write_file/create_audio, e sempre conferma se il modello scelto è cloud.
+        let media = external.is_none()
+            && (call.name == tools::CREATE_IMAGE || call.name == tools::EDIT_IMAGE);
         let risk = if documents || skill || screen || remind || memory_scopes.is_some() {
             Risk::Read
         } else if delegation.is_some() {
@@ -221,6 +225,16 @@ impl Core {
                 };
             }
             Risk::Execute
+        } else if media {
+            if let Some(refused) =
+                self.precheck_media_tool(run.conversation_id, call, settings, folders)
+            {
+                return CallResult {
+                    output: Some(refused),
+                    approval: "refused",
+                };
+            }
+            Risk::Edit
         } else {
             // Una chiamata che fallirebbe comunque non merita di disturbare l'utente.
             if let Some(refused) = tools::precheck(call, settings, folders) {
@@ -249,6 +263,8 @@ impl Core {
         // strumenti MCP, che agiscono altrove (ADR 0022).
         let mcp_in_chat = external.is_some() && run.session_id.is_none();
         let only_this = external.is_some() || guarded || delegation.is_some();
+        let always_ask = (screen && call.name == companion_screen::RESUME_SCREEN)
+            || (media && self.media_tool_is_cloud(call.name == tools::EDIT_IMAGE));
         let approval = match self
             .authorize(
                 run,
@@ -259,7 +275,7 @@ impl Core {
                     mcp_in_chat,
                     allowed_always,
                     only_this,
-                    always_ask: screen && call.name == companion_screen::RESUME_SCREEN,
+                    always_ask,
                 },
                 settings,
                 on_event,
@@ -283,6 +299,18 @@ impl Core {
                 output: Some(self.run_remind_tool(call)),
                 approval,
             };
+        }
+        if media {
+            let output = self
+                .run_media_tool(
+                    run.conversation_id,
+                    call,
+                    settings,
+                    folders,
+                    run.control.cancel.clone(),
+                )
+                .await;
+            return CallResult { output, approval };
         }
         if call.name == tools::CREATE_AUDIO && external.is_none() {
             let output = tokio::select! {
@@ -350,7 +378,7 @@ impl Core {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .insert(key.clone(), sender);
-            let mut summary = summary_of(run, call);
+            let mut summary = self.call_summary(run, call);
             if guarded {
                 summary.push_str(
                     " — indirizzo scritto dal modello, non da te né da una ricerca: controlla \
@@ -832,6 +860,9 @@ impl Core {
                 cancelled |= output.is_none();
                 let output = output.unwrap_or_else(|| ToolOutput::error("Interrotto dall'utente."));
                 self.save_tool_result(conversation_id, call, &output)?;
+                for &media_id in &output.media_ids {
+                    on_event(ChatEvent::Media { id: media_id });
+                }
                 chat.push(ChatMessage {
                     tool_call_id: Some(call.id.clone()),
                     is_error: output.is_error,
@@ -882,11 +913,21 @@ impl Core {
                 call_id: Some(call.id.clone()),
                 name: Some(call.name.clone()),
                 is_error: output.is_error,
+                media_ids: output.media_ids.clone(),
                 ..Default::default()
             }),
             &[],
         )?;
         Ok(())
+    }
+
+    fn call_summary(&self, run: &RunScope<'_>, call: &ToolCall) -> String {
+        if run.mcp.is_none_or(|set| !set.has(&call.name))
+            && (call.name == tools::CREATE_IMAGE || call.name == tools::EDIT_IMAGE)
+        {
+            return self.media_tool_summary(call);
+        }
+        summary_of(run, call)
     }
 
     /// Annota l'azione nel registro (SI-6). Un registro che non si scrive non
@@ -896,12 +937,13 @@ impl Core {
             Some(output) => (result.approval, output.is_error, output.content.as_str()),
             None => ("interrupted", true, "Interrotto dall'utente."),
         };
+        let summary = self.call_summary(run, call);
         let _ = self.store().add_action(&NewAction {
             conversation_id: run.conversation_id,
             session_id: run.session_id,
             source: &run.source,
             tool: &call.name,
-            summary: &summary_of(run, call),
+            summary: &summary,
             approval,
             is_error,
             result: text,

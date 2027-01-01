@@ -432,11 +432,15 @@ fn kv_cache_bytes(model: &ModelInfo, params: &LoadParams) -> Option<u64> {
                 .copied()
                 .unwrap_or(false);
             match window_cells {
-                Some(cells) if swa => cells * heads_kv * (key_swa + value_swa),
-                _ => context * heads_kv * (key + value),
+                Some(cells) if swa => cells
+                    .saturating_mul(heads_kv)
+                    .saturating_mul(key_swa.saturating_add(value_swa)),
+                _ => context
+                    .saturating_mul(heads_kv)
+                    .saturating_mul(key.saturating_add(value)),
             }
         })
-        .sum();
+        .fold(0u64, u64::saturating_add);
     Some((values as f64 * params.kv_cache_type.bytes_per_value()) as u64)
 }
 
@@ -488,8 +492,12 @@ pub fn estimate_memory(model: &ModelInfo, params: &LoadParams) -> MemoryEstimate
         .iter()
         .filter(|l| params.loras.iter().any(|c| c.path == l.path))
         .map(|l| l.size_bytes)
-        .sum();
-    let all_weights = model.size_bytes + vision_bytes + mtp_bytes + lora_bytes;
+        .fold(0u64, u64::saturating_add);
+    let all_weights = model
+        .size_bytes
+        .saturating_add(vision_bytes)
+        .saturating_add(mtp_bytes)
+        .saturating_add(lora_bytes);
 
     // Cache KV: per ogni layer e ogni token si conservano una chiave e un
     // valore, ciascuno grande (dimensione di una testa) × (numero di teste
@@ -508,12 +516,15 @@ pub fn estimate_memory(model: &ModelInfo, params: &LoadParams) -> MemoryEstimate
     };
 
     let (weights_bytes, host_weights_bytes, host_base) = match params.placement {
-        Placement::Vram => (all_weights - host + output_copy, host, 0),
+        Placement::Vram => ((all_weights - host).saturating_add(output_copy), host, 0),
         Placement::Ram => (all_weights, 0, 0),
         Placement::Hybrid => (all_weights - host, host, HYBRID_HOST_BASE),
     };
-    let overhead_bytes = OVERHEAD_FIXED + (weights_bytes as f64 * OVERHEAD_RATIO) as u64;
-    let placed = weights_bytes + kv_cache_bytes + overhead_bytes;
+    let overhead_bytes =
+        OVERHEAD_FIXED.saturating_add((weights_bytes as f64 * OVERHEAD_RATIO) as u64);
+    let placed = weights_bytes
+        .saturating_add(kv_cache_bytes)
+        .saturating_add(overhead_bytes);
     let (vram_bytes, ram_bytes) = match params.placement {
         Placement::Vram => (placed, host_weights_bytes),
         Placement::Ram => (0, placed),
@@ -523,12 +534,19 @@ pub fn estimate_memory(model: &ModelInfo, params: &LoadParams) -> MemoryEstimate
             let layers = model.block_count.unwrap_or(1).max(1);
             let on_gpu = u64::from(params.gpu_layers.unwrap_or(0)).min(layers);
             let share = on_gpu as f64 / layers as f64;
-            let split = (placed - OVERHEAD_FIXED) as f64;
-            let vram = (split * share) as u64 + if on_gpu > 0 { OVERHEAD_FIXED } else { 0 };
-            (vram, placed + host_weights_bytes + host_base - vram)
+            let split = placed.saturating_sub(OVERHEAD_FIXED) as f64;
+            let vram = ((split * share) as u64)
+                .saturating_add(if on_gpu > 0 { OVERHEAD_FIXED } else { 0 });
+            (
+                vram,
+                placed
+                    .saturating_add(host_weights_bytes)
+                    .saturating_add(host_base)
+                    .saturating_sub(vram),
+            )
         }
     };
-    let total_bytes = vram_bytes + ram_bytes;
+    let total_bytes = vram_bytes.saturating_add(ram_bytes);
     MemoryEstimate {
         weights_bytes,
         host_weights_bytes,

@@ -308,15 +308,42 @@ pub(crate) async fn download_piece(
 
     // Quanto c'è già di un download precedente.
     let mut done = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-    if done > file.size_bytes {
+    if file.size_bytes > 0 && done >= file.size_bytes {
+        if done == file.size_bytes {
+            let part_check = part.clone();
+            if let Ok(Ok(hasher)) = tokio::task::spawn_blocking(move || hash_file(&part_check)).await
+            {
+                let digest: String = hasher
+                    .finalize()
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                let hash_ok = file
+                    .sha256
+                    .as_ref()
+                    .is_none_or(|expected| expected.eq_ignore_ascii_case(&digest));
+                if hash_ok {
+                    on_progress(done);
+                    std::fs::rename(&part, &dest)?;
+                    return Ok(DownloadEnd::Completed(dest));
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&part);
         done = 0;
     }
 
-    let mut request = http.get(format!("{HUB}/{repo}/resolve/main/{}", file.path));
+    let url = format!("{HUB}/{repo}/resolve/main/{}", file.path);
+    let mut request = http.get(&url);
     if done > 0 {
         request = request.header("Range", format!("bytes={done}-"));
     }
     let mut response = request.send().await?;
+    if done > 0 && response.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let _ = std::fs::remove_file(&part);
+        done = 0;
+        response = http.get(&url).send().await?;
+    }
     if !response.status().is_success() {
         return Err(chat::http_error(response).await);
     }
@@ -369,7 +396,7 @@ pub(crate) async fn download_piece(
     let hash_ok = file
         .sha256
         .as_ref()
-        .is_none_or(|expected| *expected == digest);
+        .is_none_or(|expected| expected.eq_ignore_ascii_case(&digest));
     if !size_ok || !hash_ok {
         let _ = std::fs::remove_file(&part);
         return Err(Error::msg(format!(

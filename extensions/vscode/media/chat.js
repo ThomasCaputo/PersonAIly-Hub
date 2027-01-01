@@ -33,7 +33,8 @@
   }
 
   /** Markdown essenziale: blocchi di codice (con pulsanti), `codice`, **grassetto**, a capo. */
-  function render(text, withActions) {
+  function render(rawText, withActions) {
+    const text = String(rawText ?? "").replace(/\r\n/g, "\n");
     const out = document.createElement("div");
     const re = /(^|\n)(`{3,}|~{3,})([^\n]*)\n([\s\S]*?)(?:\n\2[ \t]*(?=\n|$)|$)/g;
     let last = 0;
@@ -51,8 +52,9 @@
     const p = document.createElement("div");
     p.className = "prose";
     p.innerHTML = escape(text.trim())
-      .replace(/`([^`\n]+)`/g, "<code>$1</code>")
-      .replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/`([^`\n]+)`|\*\*([^*\n]+)\*\*/g, (_, code, bold) =>
+        code !== undefined ? `<code>${code}</code>` : `<strong>${bold}</strong>`,
+      )
       .replace(/\n/g, "<br>");
     parent.appendChild(p);
   }
@@ -72,9 +74,13 @@
       apply.addEventListener("click", () => vscode.postMessage({ type: "apply", code }));
       const copy = Object.assign(document.createElement("button"), { className: "link", textContent: L("Copia") });
       copy.addEventListener("click", async () => {
-        await navigator.clipboard.writeText(code);
-        copy.textContent = L("Copiato");
-        setTimeout(() => (copy.textContent = L("Copia")), 1500);
+        try {
+          await navigator.clipboard.writeText(code);
+          copy.textContent = L("Copiato");
+          setTimeout(() => (copy.textContent = L("Copia")), 1500);
+        } catch {
+          // Appunti non accessibili nel contesto corrente.
+        }
       });
       bar.append(apply, copy);
       box.appendChild(bar);
@@ -86,12 +92,14 @@
   }
 
   /** Il contesto dell'editor si mostra come etichetta, non come codice intero. */
-  function renderUser(text) {
+  function renderUser(rawText) {
+    let text = String(rawText ?? "").replace(/\r\n/g, "\n");
     const out = document.createElement("div");
     const mark = CONTEXT_MARKS.find((m) => text.startsWith(m));
     if (mark) {
-      const header = text.slice(0, text.indexOf("]") + 1);
-      const fenceMatch = text.slice(header.length).match(/^\n(`{3,})[^\n]*\n[\s\S]*?\n\1(\n|$)/);
+      const nl = text.indexOf("\n");
+      const header = nl > mark.length && text[nl - 1] === "]" ? text.slice(0, nl) : "";
+      const fenceMatch = header ? text.slice(header.length).match(/^\n(`{3,})[^\n]*\n[\s\S]*?\n\1(\n|$)/) : null;
       if (fenceMatch) {
         const chip = document.createElement("div");
         chip.className = "chip";
@@ -162,6 +170,36 @@
     scroll();
   }
 
+  function appendToolRequest(r) {
+    if (!r || !r.id) return;
+    list.querySelector(`[data-request-id="${CSS.escape(r.id)}"]`)?.remove();
+    const box = document.createElement("div");
+    box.className = "msg request";
+    box.dataset.requestId = r.id;
+    box.appendChild(
+      Object.assign(document.createElement("div"), {
+        textContent: L("Il modello chiede: {summary}", { summary: r.summary }),
+      }),
+    );
+    const row = document.createElement("div");
+    row.className = "row";
+    for (const [approval, label] of [
+      ["once", "Consenti"],
+      ["always", "Consenti sempre"],
+      ["deny", "Nega"],
+    ]) {
+      const b = Object.assign(document.createElement("button"), { textContent: L(label) });
+      if (approval !== "once") b.className = "secondary";
+      b.addEventListener("click", () => {
+        vscode.postMessage({ type: "approve", id: r.id, approval });
+        box.remove();
+      });
+      row.appendChild(b);
+    }
+    box.appendChild(row);
+    list.appendChild(box);
+  }
+
   window.addEventListener("message", (event) => {
     const msg = event.data;
     switch (msg.type) {
@@ -171,15 +209,19 @@
       case "state": {
         $("model").textContent = msg.model ? `● ${msg.model}` : L("Scegli il modello");
         $("title").textContent = msg.title;
+        if (typeof msg.busy === "boolean") setBusy(msg.busy);
         list.replaceChildren();
         for (const m of msg.messages) addMessage(m.role, m.content, m);
-        if (msg.messages.length === 0) {
+        if (msg.messages.length === 0 && !(msg.pendingRequests && msg.pendingRequests.length > 0)) {
           const hint = document.createElement("div");
           hint.className = "dim hint";
           hint.textContent = L(
             "Fai una domanda sul codice. Con la casella sotto spuntata il modello vede il file aperto, o solo la selezione. Per modificare direttamente il file: Ctrl+Alt+I.",
           );
           list.appendChild(hint);
+        }
+        if (Array.isArray(msg.pendingRequests)) {
+          for (const r of msg.pendingRequests) appendToolRequest(r);
         }
         live = null;
         liveText = "";
@@ -203,31 +245,10 @@
         live.replaceChildren(render(liveText, false));
         scroll();
         break;
-      case "toolRequest": {
-        const r = msg.request;
-        const box = document.createElement("div");
-        box.className = "msg request";
-        box.appendChild(Object.assign(document.createElement("div"), { textContent: L("Il modello chiede: {summary}", { summary: r.summary }) }));
-        const row = document.createElement("div");
-        row.className = "row";
-        for (const [approval, label] of [
-          ["once", "Consenti"],
-          ["always", "Consenti sempre"],
-          ["deny", "Nega"],
-        ]) {
-          const b = Object.assign(document.createElement("button"), { textContent: L(label) });
-          if (approval !== "once") b.className = "secondary";
-          b.addEventListener("click", () => {
-            vscode.postMessage({ type: "approve", id: r.id, approval });
-            box.remove();
-          });
-          row.appendChild(b);
-        }
-        box.appendChild(row);
-        list.appendChild(box);
+      case "toolRequest":
+        appendToolRequest(msg.request);
         scroll();
         break;
-      }
       case "notice":
         if (msg.text) showError(msg.text);
         break;

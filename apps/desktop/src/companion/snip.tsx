@@ -27,6 +27,8 @@ function Snip() {
   const [end, setEnd] = useState<Point | null>(null);
   const [, setLanguageTick] = useState(0);
   const finished = useRef(false);
+  const startRef = useRef<Point | null>(null);
+  startRef.current = start;
 
   const finish = (area: ReturnType<typeof rect> | null, cancelled: boolean) => {
     if (finished.current) return;
@@ -48,12 +50,22 @@ function Snip() {
       if (e.key === "Escape") finish(null, true);
       else if (e.key === "Enter") finish(null, false);
     };
-    // Passando a un'altra finestra la scelta si annulla: la copertura non resta lì.
+    const onWindowMouseUp = (e: MouseEvent) => {
+      if (e.button !== 0 || !startRef.current) return;
+      const area = rect(startRef.current, { x: e.clientX, y: e.clientY });
+      const small = area.width < MIN_SIDE || area.height < MIN_SIDE;
+      finish(small ? null : area, false);
+    };
+    // Passando a un'altra finestra la scelta si annulla: su Linux il window manager
+    // può emettere un `blur` transitorio nei primi istanti di apertura a tutto schermo.
     const onBlur = () => finish(null, true);
+    const blurTimer = window.setTimeout(() => window.addEventListener("blur", onBlur), 250);
     window.addEventListener("keydown", onKey);
-    window.addEventListener("blur", onBlur);
+    window.addEventListener("mouseup", onWindowMouseUp);
     return () => {
+      window.clearTimeout(blurTimer);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("mouseup", onWindowMouseUp);
       window.removeEventListener("blur", onBlur);
     };
   }, []);

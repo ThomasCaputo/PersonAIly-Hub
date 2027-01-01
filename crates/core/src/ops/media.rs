@@ -6,17 +6,24 @@ use std::sync::atomic::Ordering;
 use crate::diffusion::{self, ModelSpec, ModelUse, SdServer, SdVariant, ServerConfig, SlotFile};
 use crate::hub::HubPart;
 use crate::media::{
-    ComponentInfo, EditMode, Fit, ImageRequest, MediaActivity, MediaItem, MediaJob, MediaJobInfo,
-    MediaMemory, MediaModelInfo, MediaServerInfo, MediaSettings, MediaStatus, MemoryChoice,
-    MemoryMode, NewMediaItem, SdInstall, SdUpdate, SdVariantInfo, UserLora, UserModel,
-    UserModelKind,
+    ApiMediaModel, CloudMediaModel, CloudMediaProvider, CloudMediaService, ComponentInfo, EditMode,
+    Fit, ImageRequest, MediaActivity, MediaItem, MediaJob, MediaJobInfo, MediaMemory,
+    MediaModelInfo, MediaServerInfo, MediaSettings, MediaStatus, MemoryChoice, MemoryMode,
+    NewMediaItem, SdInstall, SdUpdate, SdVariantInfo, UserLora, UserModel, UserModelKind,
 };
 use crate::picture::{self, Rgba};
+use crate::providers::images as cloud_images;
+use crate::providers::videos as cloud_videos;
 use crate::transcription::{Cancel, JobPhase};
+use crate::video;
 use crate::*;
 
 /// Le impostazioni nell'archivio.
 const SETTING_MEDIA: &str = "media";
+/// Elenco dei modelli di immagini letti dai servizi cloud, per id del provider.
+const SETTING_MEDIA_CLOUD_MODELS: &str = "media_cloud_models";
+/// Elenco dei modelli video letti dai servizi cloud, per id del provider.
+const SETTING_MEDIA_CLOUD_VIDEO_MODELS: &str = "media_cloud_video_models";
 /// Il registro di `sd-server`.
 pub(crate) const SD_LOG: &str = "sd-server.log";
 /// Quanti lavori conclusi si tengono, al massimo, se l'utente non li toglie.
@@ -33,7 +40,11 @@ pub const GALLERY_LIMIT: usize = 500;
 const RELEASE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 /// Un numero sensato di immagini in un lavoro (si fanno una dopo l'altra:
 /// la memoria non cresce con il numero).
-const MAX_IMAGES_PER_JOB: u32 = 100;
+pub const MAX_IMAGES_PER_JOB: u32 = 100;
+/// Prefisso dei file temporanei creati da `POST /v1/images/edits`.
+const API_TMP_PREFIX: &str = "api-img-";
+/// Prefisso dei file temporanei creati dagli strumenti `create_image`/`edit_image`.
+const TOOL_TMP_PREFIX: &str = "media-tool-";
 
 impl Core {
     // ── Impostazioni ────────────────────────────────────────────────────
@@ -67,6 +78,8 @@ impl Core {
             &settings.edit_model,
             &settings.inpaint_model,
             &settings.upscale_model,
+            &settings.video_model,
+            &settings.video_edit_model,
         ]
         .into_iter()
         .flatten()
@@ -83,6 +96,30 @@ impl Core {
                 ));
             }
         }
+        settings.cloud_provider_id = settings
+            .cloud_provider_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        settings.cloud_model = settings
+            .cloud_model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        settings.cloud_video_provider_id = settings
+            .cloud_video_provider_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        settings.cloud_video_model = settings
+            .cloud_video_model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        settings.tool_provider_id = settings
+            .tool_provider_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        settings.tool_cloud_model = settings
+            .tool_cloud_model
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
         // Le misure dei tempi, i modelli e i LoRA aggiunti li scrive solo il
         // nucleo: quelli che arrivano dall'interfaccia possono essere vecchi
         // di un lavoro o di un'aggiunta appena fatta, quindi restano quelli
@@ -150,6 +187,136 @@ impl Core {
         self.data_dir.join("media-thumbs")
     }
 
+    // ── Modelli cloud per immagini (fase 3) ─────────────────────────────
+
+    fn cached_cloud_image_models(&self) -> std::collections::HashMap<String, Vec<CloudMediaModel>> {
+        self.store()
+            .setting(SETTING_MEDIA_CLOUD_MODELS)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save_cached_cloud_image_models(
+        &self,
+        provider_id: &str,
+        models: Vec<CloudMediaModel>,
+    ) {
+        let mut all = self.cached_cloud_image_models();
+        all.insert(provider_id.to_string(), models);
+        if let Ok(json) = serde_json::to_string(&all) {
+            let _ = self.store().set_setting(SETTING_MEDIA_CLOUD_MODELS, &json);
+        }
+    }
+
+    pub(crate) fn remove_cached_cloud_image_models(&self, provider_id: &str) {
+        let mut all = self.cached_cloud_image_models();
+        if all.remove(provider_id).is_some()
+            && let Ok(json) = serde_json::to_string(&all)
+        {
+            let _ = self.store().set_setting(SETTING_MEDIA_CLOUD_MODELS, &json);
+        }
+    }
+
+    fn cached_cloud_video_models(&self) -> std::collections::HashMap<String, Vec<CloudMediaModel>> {
+        self.store()
+            .setting(SETTING_MEDIA_CLOUD_VIDEO_MODELS)
+            .ok()
+            .flatten()
+            .and_then(|json| serde_json::from_str(&json).ok())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn save_cached_cloud_video_models(
+        &self,
+        provider_id: &str,
+        models: Vec<CloudMediaModel>,
+    ) {
+        let mut all = self.cached_cloud_video_models();
+        all.insert(provider_id.to_string(), models);
+        if let Ok(json) = serde_json::to_string(&all) {
+            let _ = self
+                .store()
+                .set_setting(SETTING_MEDIA_CLOUD_VIDEO_MODELS, &json);
+        }
+    }
+
+    pub(crate) fn remove_cached_cloud_video_models(&self, provider_id: &str) {
+        let mut all = self.cached_cloud_video_models();
+        if all.remove(provider_id).is_some()
+            && let Ok(json) = serde_json::to_string(&all)
+        {
+            let _ = self
+                .store()
+                .set_setting(SETTING_MEDIA_CLOUD_VIDEO_MODELS, &json);
+        }
+    }
+
+    /// I provider cloud già configurati che supportano immagini e video (OpenAI,
+    /// Google Gemini), in ordine alfabetico.
+    pub(crate) fn cloud_media_providers(&self) -> Vec<CloudMediaProvider> {
+        let cached = self.cached_cloud_image_models();
+        let cached_video = self.cached_cloud_video_models();
+        let mut providers = self.stored_providers().unwrap_or_default();
+        providers.sort_by_key(|p| p.name.to_lowercase());
+        providers
+            .into_iter()
+            .filter_map(|provider| {
+                let service = cloud_images::detect_service(&provider)?;
+                let has_key = matches!(secrets::api_key(&provider.id), Ok(Some(_)));
+                let (models, fetched) = match cached.get(&provider.id) {
+                    Some(list) if !list.is_empty() => (list.clone(), true),
+                    _ => {
+                        // Unisce eventuali modelli di immagini già presenti
+                        // nell'elenco chat del provider con quelli di base.
+                        let mut merged = cloud_images::models_from_provider(&provider, service);
+                        for fallback in cloud_images::default_models(service) {
+                            if !merged.iter().any(|m| m.id == fallback.id) {
+                                merged.push(fallback);
+                            }
+                        }
+                        (merged, false)
+                    }
+                };
+                let (video_models, video_fetched) = match cached_video.get(&provider.id) {
+                    Some(list) if !list.is_empty() => (list.clone(), true),
+                    _ => (cloud_videos::default_models(service), false),
+                };
+                Some(CloudMediaProvider {
+                    id: provider.id,
+                    name: provider.name,
+                    service,
+                    has_key,
+                    models,
+                    fetched,
+                    video_models,
+                    video_fetched,
+                })
+            })
+            .collect()
+    }
+
+    /// Scarica dal servizio cloud scelto l'elenco aggiornato dei modelli di
+    /// immagini e video disponibili e lo salva nell'archivio.
+    pub async fn refresh_media_cloud_models(
+        &self,
+        provider_id: &str,
+    ) -> Result<Vec<CloudMediaModel>> {
+        let provider = self.provider(provider_id)?;
+        let key = secrets::api_key(provider_id)?
+            .ok_or_else(|| Error::msg("Inserisci prima la chiave API di questo provider."))?;
+        let models = cloud_images::fetch_image_models(&self.cloud_http, &provider, &key).await?;
+        self.save_cached_cloud_image_models(provider_id, models.clone());
+        if let Ok(video_models) =
+            cloud_videos::fetch_video_models(&self.cloud_http, &provider, &key).await
+            && !video_models.is_empty()
+        {
+            self.save_cached_cloud_video_models(provider_id, video_models);
+        }
+        Ok(models)
+    }
+
     // ── Stato ───────────────────────────────────────────────────────────
 
     /// Tutto ciò che mostra la pagina Immagini e video.
@@ -162,7 +329,7 @@ impl Core {
         .await
         .unwrap_or_default();
         let active = diffusion::find(&self.data_dir, settings.variant).map(|e| e.dir_name);
-        let has_nvidia = memory.gpu.is_some();
+        let has_nvidia = memory.gpu.as_ref().is_some_and(|g| g.is_nvidia());
         let cpu_only = active
             .as_deref()
             .and_then(SdVariant::from_dir_name)
@@ -202,7 +369,10 @@ impl Core {
             .iter()
             .map(|spec| {
                 let catalog = diffusion::catalog_model(&spec.id);
-                let need = diffusion::memory_need(spec, spec.base_side, spec.base_side);
+                let (est_w, est_h) = spec
+                    .video
+                    .map_or((spec.base_side, spec.base_side), |v| (v.width, v.height));
+                let need = diffusion::memory_need(spec, est_w, est_h);
                 let files: Vec<ComponentInfo> = spec
                     .slots
                     .iter()
@@ -210,6 +380,7 @@ impl Core {
                         let component = catalog
                             .and_then(|m| m.components().find(|c| c.file_id() == slot.file_id));
                         ComponentInfo {
+                            slot: slot.slot.clone(),
                             file: slot
                                 .file_id
                                 .rsplit('/')
@@ -265,6 +436,7 @@ impl Core {
                     user: catalog.is_none(),
                     reference: spec.reference,
                     mask_strength: spec.mask_strength,
+                    video: spec.video,
                 }
             })
             .collect();
@@ -272,6 +444,8 @@ impl Core {
             (ModelUse::EditImage, "editImage"),
             (ModelUse::Inpaint, "inpaint"),
             (ModelUse::Upscale, "upscale"),
+            (ModelUse::CreateVideo, "createVideo"),
+            (ModelUse::EditVideo, "editVideo"),
         ]
         .into_iter()
         .filter_map(|(wanted, key)| {
@@ -280,13 +454,14 @@ impl Core {
         .collect();
         MediaStatus {
             build: diffusion::SD_CPP_BUILD,
-            recommended_variant: if has_nvidia {
+            recommended_variant: if has_nvidia && !SdVariant::Cuda.files().is_empty() {
                 SdVariant::Cuda
             } else {
                 SdVariant::Vulkan
             },
             variants: SdVariant::ALL
                 .into_iter()
+                .filter(|variant| !variant.files().is_empty())
                 .map(|variant| SdVariantInfo {
                     variant,
                     download_bytes: variant.download_bytes(),
@@ -297,6 +472,7 @@ impl Core {
             recommended_model: recommended_model(&models).map(str::to_string),
             recommended_by_use,
             models,
+            cloud_providers: self.cloud_media_providers(),
             memory: MediaMemory {
                 ram_total_bytes: memory.ram_total_bytes,
                 gpu_name: memory.gpu.as_ref().map(|g| g.name.clone()),
@@ -438,6 +614,12 @@ impl Core {
             )
             .await?;
         } else {
+            let files = variant.files();
+            if files.is_empty() {
+                return Err(Error::msg(
+                    "Questa variante di stable-diffusion.cpp non è disponibile per questo sistema.",
+                ));
+            }
             let target = bin_dir.join(variant.dir_name());
             let _turn = self.media_idle(|c| c.exe.starts_with(&target)).await?;
             install::install_archives(
@@ -445,7 +627,7 @@ impl Core {
                 &bin_dir,
                 &variant.dir_name(),
                 &SdVariant::release_url(),
-                variant.files(),
+                files,
                 on_progress,
             )
             .await?;
@@ -644,6 +826,17 @@ impl Core {
                 let _ = std::fs::remove_file(entry.path());
             }
         }
+        // File temporanei dell'API e degli strumenti rimasti da una chiusura improvvisa.
+        for entry in std::fs::read_dir(self.data_dir.join("tmp"))
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(API_TMP_PREFIX) || name.starts_with(TOOL_TMP_PREFIX) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
     }
 
     // ── Modelli ─────────────────────────────────────────────────────────
@@ -763,6 +956,8 @@ impl Core {
                 Some(ModelUse::EditImage) => &mut settings.edit_model,
                 Some(ModelUse::Inpaint) => &mut settings.inpaint_model,
                 Some(ModelUse::Upscale) => &mut settings.upscale_model,
+                Some(ModelUse::CreateVideo) => &mut settings.video_model,
+                Some(ModelUse::EditVideo) => &mut settings.video_edit_model,
                 _ => &mut settings.model,
             };
             let chosen_ready = slot
@@ -874,36 +1069,69 @@ impl Core {
         base: Option<String>,
         name: &str,
     ) -> Result<String> {
-        let base = match kind {
+        self.add_media_model_with_slots(path, kind, base, name, std::collections::BTreeMap::new())
+            .await
+    }
+
+    /// Come [`Core::add_media_model`], ma permette di fornire anche i file
+    /// secondari (VAE, text encoder, high-noise diffusion model, …) al posto di
+    /// quelli del modello base del catalogo (immagini e video).
+    pub async fn add_media_model_with_slots(
+        &self,
+        path: &str,
+        kind: UserModelKind,
+        base: Option<String>,
+        name: &str,
+        extra_slots: std::collections::BTreeMap<String, String>,
+    ) -> Result<String> {
+        let base_model = match kind {
             UserModelKind::Variant => {
-                let base = base.ok_or_else(|| {
+                let base_id = base.ok_or_else(|| {
                     Error::msg("Scegli il modello del catalogo da cui prendere gli altri file.")
                 })?;
-                let model = diffusion::catalog_model(&base)
-                    .filter(|m| {
-                        m.uses.contains(&ModelUse::CreateImage)
-                            || m.uses.contains(&ModelUse::EditImage)
-                    })
-                    .ok_or_else(|| Error::msg("Modello di immagini sconosciuto."))?;
-                Some(model.id.to_string())
+                let model = diffusion::catalog_model(&base_id)
+                    .ok_or_else(|| Error::msg("Modello sconosciuto."))?;
+                Some(model)
             }
             _ => None,
         };
-        let category = match kind {
-            UserModelKind::Sd1 | UserModelKind::Sdxl => "checkpoints",
+        let (main_slot_name, category) = match kind {
+            UserModelKind::Sd1 | UserModelKind::Sdxl => ("model", "checkpoints"),
             UserModelKind::Variant => {
-                let model = diffusion::catalog_model(base.as_deref().unwrap_or_default())
-                    .expect("controllato");
-                main_slot(model.slots.iter().map(|(slot, c)| (*slot, c.category)))
-                    .map(|(_, category)| category)
-                    .ok_or_else(|| {
-                        Error::msg("Questo modello non ha un file principale da sostituire.")
-                    })?
+                let model = base_model.expect("controllato");
+                main_slot(model.slots.iter().map(|(slot, c)| (*slot, c.category))).ok_or_else(
+                    || Error::msg("Questo modello non ha un file principale da sostituire."),
+                )?
             }
         };
-        let (file, size) = self
-            .import_model_file(path, category, MODEL_EXTENSIONS)
-            .await?;
+        let allowed_ext = if category == "upscale_models" {
+            &["pth", "safetensors", "gguf", "ckpt", "sft"][..]
+        } else {
+            MODEL_EXTENSIONS
+        };
+        let (file, size) = self.import_model_file(path, category, allowed_ext).await?;
+        let mut extra_files = std::collections::BTreeMap::new();
+        if let Some(model) = base_model {
+            for (slot_name, slot_path) in extra_slots {
+                let slot_path = slot_path.trim();
+                if slot_path.is_empty() || slot_name == main_slot_name {
+                    continue;
+                }
+                let Some((_, component)) = model.slots.iter().find(|(s, _)| *s == slot_name) else {
+                    continue;
+                };
+                let (imported, imported_size) = self
+                    .import_model_file(slot_path, component.category, MODEL_EXTENSIONS)
+                    .await?;
+                extra_files.insert(
+                    slot_name,
+                    media::UserModelSlot {
+                        file: imported,
+                        size: imported_size,
+                    },
+                );
+            }
+        }
         let mut settings = self.media_settings();
         let id = next_user_id(settings.user_models.iter().map(|u| u.id.as_str()), "user-");
         let name = clean_name(name, &file);
@@ -913,7 +1141,8 @@ impl Core {
             kind,
             file,
             size,
-            base,
+            base: base_model.map(|m| m.id.to_string()),
+            extra_files,
         });
         self.write_media_settings(&settings)?;
         Ok(id)
@@ -934,17 +1163,24 @@ impl Core {
             .server_model
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = None;
-        // Il file proprio (il primo slot sostituito o il checkpoint); quelli
-        // presi dal catalogo restano.
-        if let Some(own) = spec.as_ref().and_then(|s| own_slot(s, &user)) {
-            let path = diffusion::models_dir(&self.data_dir).join(&own.file_id);
-            let used_elsewhere = settings
-                .user_models
-                .iter()
-                .filter(|u| u.id != id)
-                .any(|u| u.file == user.file);
-            if path.is_file() && !used_elsewhere {
-                std::fs::remove_file(&path)?;
+        // I file propri dell'utente (principale + eventuali slot secondari);
+        // quelli presi dal catalogo restano.
+        let mut own_file_names: Vec<&str> = vec![user.file.as_str()];
+        own_file_names.extend(user.extra_files.values().map(|s| s.file.as_str()));
+        if let Some(spec) = &spec {
+            for slot in &spec.slots {
+                let fname = slot.file_id.rsplit('/').next().unwrap_or_default();
+                if !own_file_names.contains(&fname) {
+                    continue;
+                }
+                let used_elsewhere =
+                    settings.user_models.iter().filter(|u| u.id != id).any(|u| {
+                        u.file == fname || u.extra_files.values().any(|s| s.file == fname)
+                    });
+                let path = diffusion::models_dir(&self.data_dir).join(&slot.file_id);
+                if path.is_file() && !used_elsewhere {
+                    std::fs::remove_file(&path)?;
+                }
             }
         }
         settings.user_models.retain(|u| u.id != id);
@@ -1052,30 +1288,87 @@ impl Core {
 
     /// Mette in coda un lavoro di immagini e restituisce il suo numero.
     pub fn start_image_job(self: &Arc<Self>, request: &ImageRequest) -> Result<u64> {
+        let is_cloud = request.is_cloud();
+        let (id, cancel) = self.enqueue_media_job(request)?;
+        let core = self.clone();
+        tokio::spawn(async move {
+            // Un lavoro cloud non occupa la GPU e parte subito accanto ai
+            // lavori locali (ADR 0040).
+            let result = if is_cloud {
+                core.run_cloud_image_job(id, cancel.clone()).await
+            } else {
+                core.run_image_job(id, cancel.clone(), true)
+                    .await
+                    .map(|_| ())
+            };
+            core.finish_media_job(id, is_cloud, &cancel, &result);
+        });
+        Ok(id)
+    }
+
+    /// Controlla la richiesta e registra il lavoro nell'elenco (fase `Queued`).
+    fn enqueue_media_job(&self, request: &ImageRequest) -> Result<(u64, Arc<Cancel>)> {
+        let is_cloud = request.is_cloud();
+        if is_cloud {
+            self.check_monthly_spend()?;
+        }
         let request = self.checked_image_request(request)?;
-        let model = self.media_model(&request.model).expect("controllato");
         let id = self.media.next_id.fetch_add(1, Ordering::Relaxed);
         let cancel = Arc::new(Cancel::default());
-        let megapixels = f64::from(request.width) * f64::from(request.height) / 1_000_000.0;
-        let upscale = request.mode == EditMode::Upscale;
-        let steps = if upscale {
-            0
+        let (model_name, origin, steps, estimate_secs, offload) = if is_cloud {
+            let provider_id = request.provider_id.as_deref().expect("controllato");
+            let provider = self.provider(provider_id)?;
+            let is_video = request.mode.is_video();
+            let name = self
+                .cloud_media_providers()
+                .into_iter()
+                .find(|p| p.id == provider.id)
+                .and_then(|p| {
+                    let list = if is_video { p.video_models } else { p.models };
+                    list.into_iter().find(|m| m.id == request.model)
+                })
+                .map(|m| m.name)
+                .unwrap_or_else(|| request.model.clone());
+            (name, provider.name, 0, None, false)
         } else {
-            request.steps.unwrap_or(model.steps)
-        };
-        let settings = self.media_settings();
-        let estimate_secs = settings
-            .timings
-            .get(&model.id)
-            .filter(|_| !upscale)
-            .map(|per_step| {
-                let overhead = settings
+            let model = self.media_model(&request.model).expect("controllato");
+            let megapixels = f64::from(request.width) * f64::from(request.height) / 1_000_000.0;
+            let upscale = matches!(request.mode, EditMode::Upscale | EditMode::UpscaleVideo);
+            let steps = if upscale {
+                0
+            } else {
+                request.steps.unwrap_or(model.steps)
+            };
+            let settings = self.media_settings();
+            let work_factor = if matches!(
+                request.mode,
+                EditMode::CreateVideo | EditMode::EditVideo | EditMode::ExtendVideo
+            ) {
+                f64::from(request.video_frames.unwrap_or(16)) / 16.0
+            } else {
+                f64::from(request.count)
+            };
+            let estimate_secs =
+                settings
                     .timings
-                    .get(&overhead_key(&model.id))
-                    .copied()
-                    .unwrap_or(0.0);
-                (per_step * f64::from(steps) + overhead) * megapixels * f64::from(request.count)
-            });
+                    .get(&model.id)
+                    .filter(|_| !upscale)
+                    .map(|per_step| {
+                        let overhead = settings
+                            .timings
+                            .get(&overhead_key(&model.id))
+                            .copied()
+                            .unwrap_or(0.0);
+                        (per_step * f64::from(steps) + overhead) * megapixels * work_factor
+                    });
+            (
+                model.display_name.clone(),
+                "local".to_string(),
+                steps,
+                estimate_secs,
+                request.memory == MemoryMode::Offload,
+            )
+        };
         {
             let mut jobs = self.media.jobs.lock().unwrap_or_else(|e| e.into_inner());
             let finished =
@@ -1089,7 +1382,8 @@ impl Core {
                 info: MediaJobInfo {
                     id,
                     phase: JobPhase::Queued,
-                    model_name: model.display_name.clone(),
+                    model_name,
+                    origin,
                     stage: String::new(),
                     image: 0,
                     step: 0,
@@ -1100,8 +1394,10 @@ impl Core {
                     memory_choice: None,
                     results: Vec::new(),
                     preview_rev: 0,
-                    offload: request.memory == MemoryMode::Offload,
+                    offload,
                     freed_gpu: false,
+                    notice: None,
+                    progress_percent: None,
                     request,
                 },
                 cancel: cancel.clone(),
@@ -1109,56 +1405,65 @@ impl Core {
                 started: None,
             });
         }
-        let core = self.clone();
-        tokio::spawn(async move {
-            let result = core.run_image_job(id, cancel.clone()).await;
-            core.update_media_job(id, |job| {
-                job.info.phase = match &result {
-                    Ok(()) if cancel.is_cancelled() => JobPhase::Cancelled,
-                    Ok(()) => JobPhase::Done,
-                    Err(e) => {
-                        job.info.error = Some(e.to_string());
-                        JobPhase::Failed
-                    }
-                };
-                // L'anteprima serve solo mentre lavora.
-                job.preview = None;
-                if let Some(started) = job.started {
-                    job.info.elapsed_secs = started.elapsed().as_secs_f64();
-                    log::info(format!(
-                        "immagini {:?} ({:?}): {} con {} in {:.0} s",
-                        job.info.phase,
-                        job.info.request.mode,
-                        job.info.results.len(),
-                        job.info.model_name,
-                        job.info.elapsed_secs
-                    ));
+        Ok((id, cancel))
+    }
+
+    /// Chiude un lavoro: aggiorna stato, durata e registro, e toglie l'anteprima.
+    fn finish_media_job(&self, id: u64, is_cloud: bool, cancel: &Cancel, result: &Result<()>) {
+        self.update_media_job(id, |job| {
+            job.info.phase = match result {
+                Ok(()) if cancel.is_cancelled() => JobPhase::Cancelled,
+                Ok(()) => JobPhase::Done,
+                Err(e) => {
+                    job.info.error = Some(e.to_string());
+                    JobPhase::Failed
                 }
-            });
-            *core
+            };
+            // L'anteprima serve solo mentre lavora.
+            job.preview = None;
+            if let Some(started) = job.started {
+                job.info.elapsed_secs = started.elapsed().as_secs_f64();
+                log::info(format!(
+                    "immagini {:?} ({:?}, {}): {} con {} in {:.0} s",
+                    job.info.phase,
+                    job.info.request.mode,
+                    job.info.origin,
+                    job.info.results.len(),
+                    job.info.model_name,
+                    job.info.elapsed_secs
+                ));
+            }
+        });
+        if !is_cloud {
+            *self
                 .media
                 .last_use
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
-        });
-        Ok(id)
+        }
     }
 
     /// La richiesta con i valori mancanti presi dal modello, le misure
     /// portate al multiplo che il modello vuole e, per "Modifica", la misura
     /// dell'immagine da modificare. La maschera dipinta finisce in un file.
     fn checked_image_request(&self, request: &ImageRequest) -> Result<ImageRequest> {
+        if request.is_cloud() {
+            return self.checked_cloud_image_request(request);
+        }
         let mut request = request.clone();
         let settings = self.media_settings();
         let wanted = match request.mode {
             EditMode::Create => ModelUse::CreateImage,
             EditMode::Instruct => ModelUse::EditImage,
             EditMode::Inpaint | EditMode::Outpaint => ModelUse::Inpaint,
-            EditMode::Upscale => ModelUse::Upscale,
+            EditMode::Upscale | EditMode::UpscaleVideo => ModelUse::Upscale,
+            EditMode::CreateVideo | EditMode::ExtendVideo => ModelUse::CreateVideo,
+            EditMode::EditVideo => ModelUse::EditVideo,
         };
-        let usable = |m: &ModelSpec| match wanted {
-            ModelUse::Inpaint => m.can_inpaint(),
-            other => m.can(other),
+        let usable = |m: &ModelSpec| match request.mode {
+            EditMode::Inpaint | EditMode::Outpaint => m.can_inpaint(),
+            EditMode::ExtendVideo => m.can_extend_video(),
+            _ => m.can(wanted),
         };
         if request.model.is_empty() {
             // Quello scelto per quest'uso, se no il primo scaricato (come fa
@@ -1167,7 +1472,14 @@ impl Core {
                 EditMode::Create => settings.model.clone(),
                 EditMode::Instruct => settings.edit_model.clone(),
                 EditMode::Inpaint | EditMode::Outpaint => settings.inpaint_model.clone(),
-                EditMode::Upscale => settings.upscale_model.clone(),
+                EditMode::Upscale | EditMode::UpscaleVideo => settings.upscale_model.clone(),
+                EditMode::CreateVideo => settings.video_model.clone(),
+                EditMode::EditVideo => settings.video_edit_model.clone(),
+                EditMode::ExtendVideo => settings
+                    .video_model
+                    .clone()
+                    .filter(|id| self.media_model(id).is_some_and(|m| m.can_extend_video()))
+                    .or_else(|| settings.video_edit_model.clone()),
             };
             request.model = chosen
                 .filter(|id| self.media_model(id).is_some_and(|m| usable(&m)))
@@ -1180,7 +1492,17 @@ impl Core {
                 .unwrap_or_default();
         }
         let model = self.media_model(&request.model).ok_or_else(|| {
-            Error::msg("Scegli o scarica un modello di immagini dalla pagina Immagini e video.")
+            if request.mode == EditMode::EditVideo {
+                Error::msg(
+                    "Scegli o scarica un modello Wan VACE (Modelli → Per modificare video) dalla pagina Immagini e video.",
+                )
+            } else if request.mode == EditMode::UpscaleVideo {
+                Error::msg("Scarica Real-ESRGAN (Modelli → Per ingrandire) dalla pagina Immagini e video.")
+            } else if request.mode.is_video() {
+                Error::msg("Scegli o scarica un modello video dalla pagina Immagini e video.")
+            } else {
+                Error::msg("Scegli o scarica un modello di immagini dalla pagina Immagini e video.")
+            }
         })?;
         if !usable(&model) {
             return Err(Error::msg(format!(
@@ -1197,12 +1519,19 @@ impl Core {
         request.prompt = request.prompt.trim().to_string();
         let needs_prompt = matches!(
             request.mode,
-            EditMode::Create | EditMode::Instruct | EditMode::Inpaint
+            EditMode::Create
+                | EditMode::Instruct
+                | EditMode::Inpaint
+                | EditMode::CreateVideo
+                | EditMode::EditVideo
+                | EditMode::ExtendVideo
         );
         if needs_prompt && request.prompt.is_empty() {
             return Err(Error::msg(match request.mode {
-                EditMode::Create => "Scrivi che cosa creare.",
+                EditMode::Create | EditMode::CreateVideo => "Scrivi che cosa creare.",
                 EditMode::Instruct => "Scrivi che cosa cambiare.",
+                EditMode::EditVideo => "Scrivi come cambiare stile o contenuto del video.",
+                EditMode::ExtendVideo => "Scrivi come continuare il video.",
                 _ => "Scrivi che cosa mettere nella zona dipinta.",
             }));
         }
@@ -1236,6 +1565,7 @@ impl Core {
             request.source_image = None;
             request.mask_png = None;
             request.mask_file = None;
+            request.end_image = None;
             // 64–4096 sono i limiti di `sd-server`, non del PC.
             let side = |v: u32| {
                 diffusion::align(
@@ -1248,6 +1578,143 @@ impl Core {
             request.height = side(request.height);
             if let Some(path) = &request.init_image {
                 check_input_file(path, "L'immagine di partenza non esiste più.")?;
+            }
+            return Ok(request);
+        }
+
+        if request.mode == EditMode::CreateVideo {
+            let defaults = model
+                .video
+                .ok_or_else(|| Error::msg("Questo modello non supporta la creazione di video."))?;
+            request.source_image = None;
+            request.mask_png = None;
+            request.mask_file = None;
+            request.count = 1;
+            let side = |v: u32, fallback: u32| {
+                diffusion::align(if v == 0 { fallback } else { v }, model.size_multiple)
+                    .clamp(64, 2048)
+            };
+            request.width = side(request.width, defaults.width);
+            request.height = side(request.height, defaults.height);
+            let fps = request.fps.unwrap_or(defaults.fps).clamp(1, 60);
+            let raw_frames = if let Some(f) = request.video_frames.filter(|&f| f > 0) {
+                f
+            } else if let Some(secs) = request.duration_secs.filter(|&s| s > 0) {
+                secs.saturating_mul(fps).saturating_add(1)
+            } else {
+                defaults.default_frames
+            };
+            let frames =
+                diffusion::align_video_frames(raw_frames.clamp(5, 481), defaults.frame_step);
+            request.fps = Some(fps);
+            request.video_frames = Some(frames);
+            request.duration_secs = Some(
+                ((f64::from(frames.saturating_sub(1)) / f64::from(fps)).round() as u32).max(1),
+            );
+            if let Some(path) = &request.init_image {
+                if !defaults.init_image {
+                    return Err(Error::msg(format!(
+                        "{} crea video solo dal testo: togli l'immagine di partenza o scegli Wan 2.2 TI2V 5B.",
+                        model.display_name
+                    )));
+                }
+                check_input_file(path, "L'immagine di partenza non esiste più.")?;
+            }
+            if let Some(path) = &request.end_image {
+                if !defaults.end_image {
+                    return Err(Error::msg(format!(
+                        "{} non supporta l'ultimo fotogramma: toglilo o scegli Wan 2.2 TI2V 5B.",
+                        model.display_name
+                    )));
+                }
+                check_input_file(path, "L'ultimo fotogramma scelto non esiste più.")?;
+            }
+            return Ok(request);
+        }
+
+        // Video → Modifica (ingrandisci, cambia stile con Wan VACE, continua).
+        if request.mode.is_video_edit() {
+            let source = request
+                .source_video
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .ok_or_else(|| Error::msg("Scegli il video da modificare."))?;
+            let info = video::probe_video(Path::new(&source))?;
+            request.source_video = Some(source);
+            request.source_image = None;
+            request.init_image = None;
+            request.end_image = None;
+            request.mask_png = None;
+            request.mask_file = None;
+            request.count = 1;
+            match request.mode {
+                EditMode::UpscaleVideo => {
+                    request.scale = if request.scale == 2 { 2 } else { 4 };
+                    request.width = info.width * request.scale;
+                    request.height = info.height * request.scale;
+                    request.fps = Some(info.fps);
+                    request.video_frames = Some(info.frame_count);
+                    request.duration_secs = Some(info.duration_secs.round().max(1.0) as u32);
+                    request.loras.clear();
+                }
+                EditMode::EditVideo => {
+                    let defaults = model.video.ok_or_else(|| {
+                        Error::msg("Questo modello non supporta la modifica di video.")
+                    })?;
+                    let area = f64::from(defaults.width) * f64::from(defaults.height);
+                    let (work_w, work_h) = if request.width > 0 && request.height > 0 {
+                        (
+                            diffusion::align(request.width, model.size_multiple).clamp(64, 2048),
+                            diffusion::align(request.height, model.size_multiple).clamp(64, 2048),
+                        )
+                    } else {
+                        picture::working_size(info.width, info.height, area, model.size_multiple)
+                    };
+                    request.width = work_w;
+                    request.height = work_h;
+                    let fps = request.fps.unwrap_or(info.fps).clamp(1, 60);
+                    request.fps = Some(fps);
+                    request.video_frames = Some(info.frame_count.max(1));
+                    request.duration_secs = Some(
+                        ((f64::from(info.frame_count) / f64::from(fps)).round() as u32).max(1),
+                    );
+                    request.strength = Some(request.strength.unwrap_or(0.85).clamp(0.05, 1.0));
+                }
+                EditMode::ExtendVideo => {
+                    let defaults = model.video.ok_or_else(|| {
+                        Error::msg("Questo modello non supporta la continuazione di video.")
+                    })?;
+                    let area = f64::from(defaults.width) * f64::from(defaults.height);
+                    let (work_w, work_h) = if request.width > 0 && request.height > 0 {
+                        (
+                            diffusion::align(request.width, model.size_multiple).clamp(64, 2048),
+                            diffusion::align(request.height, model.size_multiple).clamp(64, 2048),
+                        )
+                    } else {
+                        picture::working_size(info.width, info.height, area, model.size_multiple)
+                    };
+                    request.width = work_w;
+                    request.height = work_h;
+                    let fps = request.fps.unwrap_or(info.fps).clamp(1, 60);
+                    let raw_frames = if let Some(f) = request.video_frames.filter(|&f| f > 0) {
+                        f
+                    } else if let Some(secs) = request.duration_secs.filter(|&s| s > 0) {
+                        secs.saturating_mul(fps).saturating_add(1)
+                    } else {
+                        defaults.default_frames
+                    };
+                    let frames = diffusion::align_video_frames(
+                        raw_frames.clamp(5, 1441),
+                        defaults.frame_step,
+                    );
+                    request.fps = Some(fps);
+                    request.video_frames = Some(frames);
+                    request.duration_secs = Some(
+                        ((f64::from(frames.saturating_sub(1)) / f64::from(fps)).round() as u32)
+                            .max(1),
+                    );
+                }
+                _ => {}
             }
             return Ok(request);
         }
@@ -1292,6 +1759,12 @@ impl Core {
                 );
                 (request.width, request.height) = (w, h);
             }
+            EditMode::Instruct if request.width > 0 && request.height > 0 => {
+                request.width =
+                    diffusion::align(request.width, model.size_multiple).clamp(64, 4096);
+                request.height =
+                    diffusion::align(request.height, model.size_multiple).clamp(64, 4096);
+            }
             _ => {
                 let (w, h) = picture::working_size(source_w, source_h, area, model.size_multiple);
                 (request.width, request.height) = (w, h);
@@ -1307,7 +1780,218 @@ impl Core {
                 .ok_or_else(|| Error::msg("Dipingi la zona da rifare."))?;
             let masks = self.media_masks_dir();
             let path = Path::new(file);
-            if path.parent() != Some(masks.as_path()) || !path.is_file() {
+            let inside_masks = path
+                .canonicalize()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .zip(masks.canonicalize().ok())
+                .is_some_and(|(parent, root)| parent == root);
+            if !inside_masks || !path.is_file() {
+                return Err(Error::msg(
+                    "La maschera di questa modifica non c'è più: dipingila di nuovo.",
+                ));
+            }
+        } else {
+            request.mask_png = None;
+            request.mask_file = None;
+        }
+        Ok(request)
+    }
+
+    /// Controlla una richiesta destinata a un servizio cloud (OpenAI o Google).
+    fn checked_cloud_image_request(&self, request: &ImageRequest) -> Result<ImageRequest> {
+        let mut request = request.clone();
+        let provider_id = request
+            .provider_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| Error::msg("Scegli un servizio cloud."))?
+            .to_string();
+        let provider = self.provider(&provider_id)?;
+        let service = cloud_images::detect_service(&provider).ok_or_else(|| {
+            Error::msg("Questo provider non è ancora supportato per la creazione di immagini.")
+        })?;
+        if secrets::api_key(&provider.id)?.is_none() {
+            return Err(Error::msg(
+                "Inserisci prima la chiave API di questo provider.",
+            ));
+        }
+        match (service, request.mode) {
+            (_, EditMode::Upscale) => {
+                return Err(Error::msg(
+                    "L'ingrandimento ×2 o ×4 è disponibile solo in locale.",
+                ));
+            }
+            (_, EditMode::UpscaleVideo) => {
+                return Err(Error::msg(
+                    "L'ingrandimento dei video è disponibile solo in locale (con Real-ESRGAN).",
+                ));
+            }
+            (CloudMediaService::Google, EditMode::Inpaint | EditMode::Outpaint) => {
+                return Err(Error::msg(
+                    "Google Gemini modifica solo a parole: per rifare una zona o allargare la tela usa un modello locale o OpenAI.",
+                ));
+            }
+            _ => {}
+        }
+        request.provider_id = Some(provider.id.clone());
+        request.model = request.model.trim().to_string();
+        let is_video = request.mode.is_video();
+        if request.model.is_empty() {
+            request.model = self
+                .cloud_media_providers()
+                .into_iter()
+                .find(|p| p.id == provider.id)
+                .and_then(|p| {
+                    let list = if is_video { p.video_models } else { p.models };
+                    list.into_iter().next()
+                })
+                .map(|m| m.id)
+                .ok_or_else(|| {
+                    if is_video {
+                        Error::msg("Scegli un modello cloud per i video.")
+                    } else {
+                        Error::msg("Scegli un modello cloud per le immagini.")
+                    }
+                })?;
+        }
+        request.prompt = request.prompt.trim().to_string();
+        let needs_prompt = matches!(
+            request.mode,
+            EditMode::Create
+                | EditMode::Instruct
+                | EditMode::Inpaint
+                | EditMode::CreateVideo
+                | EditMode::EditVideo
+                | EditMode::ExtendVideo
+        );
+        if needs_prompt && request.prompt.is_empty() {
+            return Err(Error::msg(match request.mode {
+                EditMode::Create | EditMode::CreateVideo => "Scrivi che cosa creare.",
+                EditMode::Instruct => "Scrivi che cosa cambiare.",
+                EditMode::EditVideo => "Scrivi come cambiare stile o contenuto del video.",
+                EditMode::ExtendVideo => "Scrivi come continuare il video.",
+                _ => "Scrivi che cosa mettere nella zona dipinta.",
+            }));
+        }
+        request.count = if is_video {
+            1
+        } else {
+            request.count.clamp(1, cloud_images::MAX_CLOUD_IMAGES)
+        };
+        // I parametri solo locali non si usano nel cloud (Google Veo accetta
+        // però `negativePrompt`).
+        if !(is_video && service == CloudMediaService::Google) {
+            request.negative_prompt.clear();
+        }
+        request.seed = None;
+        request.steps = None;
+        request.cfg = None;
+        request.strength = None;
+        request.loras.clear();
+        request.memory = MemoryMode::Auto;
+        request.cloud_format = request
+            .cloud_format
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        request.cloud_quality = request
+            .cloud_quality
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if is_video {
+            request.source_image = None;
+            request.mask_png = None;
+            request.mask_file = None;
+            request.duration_secs = request.duration_secs.map(|s| s.clamp(1, 60));
+            request.cloud_video_id = request
+                .cloud_video_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+            if request.mode.is_video_edit() {
+                let source = request
+                    .source_video
+                    .clone()
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| Error::msg("Scegli il video da modificare."))?;
+                let info = video::probe_video(Path::new(&source))?;
+                request.source_video = Some(source);
+                request.init_image = None;
+                request.end_image = None;
+                request.width = info.width;
+                request.height = info.height;
+                request.fps = Some(info.fps);
+                return Ok(request);
+            }
+            if let Some(path) = &request.init_image {
+                check_input_file(path, "L'immagine di partenza non esiste più.")?;
+            }
+            if let Some(path) = &request.end_image {
+                if service == CloudMediaService::OpenAi {
+                    return Err(Error::msg(
+                        "OpenAI Sora non supporta l'ultimo fotogramma: toglilo oppure usa Google Veo o un modello locale.",
+                    ));
+                }
+                check_input_file(path, "L'ultimo fotogramma scelto non esiste più.")?;
+            }
+            return Ok(request);
+        }
+
+        if request.mode == EditMode::Create {
+            request.source_image = None;
+            request.mask_png = None;
+            request.mask_file = None;
+            request.end_image = None;
+            if let Some(path) = &request.init_image {
+                check_input_file(path, "L'immagine di partenza non esiste più.")?;
+            }
+            return Ok(request);
+        }
+
+        // "Modifica" nel cloud: controlla l'immagine sorgente e l'eventuale maschera.
+        request.init_image = None;
+        let source = request
+            .source_image
+            .clone()
+            .ok_or_else(|| Error::msg("Scegli l'immagine da modificare."))?;
+        check_input_file(&source, "L'immagine da modificare non esiste più.")?;
+        let header = read_head(&source)?;
+        let (source_w, source_h) = picture::size_of(&header)?;
+        request.width = source_w;
+        request.height = source_h;
+        if request.mode == EditMode::Outpaint {
+            let e = request.expand;
+            if e.is_empty() {
+                return Err(Error::msg("Scegli di quanto allargare almeno un lato."));
+            }
+            let limit_w = source_w.saturating_mul(4);
+            let limit_h = source_h.saturating_mul(4);
+            if e.left + e.right > limit_w || e.top + e.bottom > limit_h {
+                return Err(Error::msg(
+                    "Si può allargare al massimo di 4 volte la misura dell'immagine per lato.",
+                ));
+            }
+            request.width = source_w + e.left + e.right;
+            request.height = source_h + e.top + e.bottom;
+        }
+        if request.mode == EditMode::Inpaint {
+            if let Some(png) = request.mask_png.take() {
+                request.mask_file = Some(self.save_mask(&png, source_w, source_h)?);
+            }
+            let file = request
+                .mask_file
+                .as_deref()
+                .ok_or_else(|| Error::msg("Dipingi la zona da rifare."))?;
+            let masks = self.media_masks_dir();
+            let path = Path::new(file);
+            let inside_masks = path
+                .canonicalize()
+                .ok()
+                .and_then(|p| p.parent().map(Path::to_path_buf))
+                .zip(masks.canonicalize().ok())
+                .is_some_and(|(parent, root)| parent == root);
+            if !inside_masks || !path.is_file() {
                 return Err(Error::msg(
                     "La maschera di questa modifica non c'è più: dipingila di nuovo.",
                 ));
@@ -1407,11 +2091,18 @@ impl Core {
             .and_then(|j| j.preview.clone())
     }
 
-    /// Svolge un lavoro: aspetta il turno, controlla la memoria, lavora.
-    async fn run_image_job(&self, id: u64, cancel: Arc<Cancel>) -> Result<()> {
+    /// Svolge un lavoro locale: aspetta il turno, controlla la memoria, lavora.
+    /// Con `save_to_gallery == false` (API locale) non salva nella galleria e
+    /// restituisce i byte PNG generati.
+    async fn run_image_job(
+        &self,
+        id: u64,
+        cancel: Arc<Cancel>,
+        save_to_gallery: bool,
+    ) -> Result<Vec<Vec<u8>>> {
         let _turn = tokio::select! {
             turn = self.media.queue.lock() => turn,
-            _ = cancel.cancelled() => return Ok(()),
+            _ = cancel.cancelled() => return Ok(Vec::new()),
         };
         let request = {
             let jobs = self.media.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -1435,9 +2126,14 @@ impl Core {
             job.started = Some(std::time::Instant::now());
         });
         if request.mode == EditMode::Upscale {
-            return self
-                .run_upscale(id, &model, &request, &installed, &settings, &cancel)
-                .await;
+            self.run_upscale(id, &model, &request, &installed, &settings, &cancel)
+                .await?;
+            return Ok(Vec::new());
+        }
+        if request.mode == EditMode::UpscaleVideo {
+            self.run_video_upscale(id, &model, &request, &installed, &settings, &cancel)
+                .await?;
+            return Ok(Vec::new());
         }
         let cpu =
             installed.variant == Some(SdVariant::Cpu) || settings.device.as_deref() == Some("CPU");
@@ -1478,9 +2174,33 @@ impl Core {
                 Ok(MemoryPlan::Full)
             ),
         };
-        let result = self
-            .generate_images(id, &model, &request, config, vae_tiling, &settings, &cancel)
-            .await;
+        let result = match request.mode {
+            EditMode::CreateVideo => self
+                .generate_video(id, &model, &request, config, vae_tiling, &settings, &cancel)
+                .await
+                .map(|()| Vec::new()),
+            EditMode::EditVideo => self
+                .run_video_edit(id, &model, &request, config, vae_tiling, &settings, &cancel)
+                .await
+                .map(|()| Vec::new()),
+            EditMode::ExtendVideo => self
+                .run_video_extend(id, &model, &request, config, vae_tiling, &settings, &cancel)
+                .await
+                .map(|()| Vec::new()),
+            _ => {
+                self.generate_images(
+                    id,
+                    &model,
+                    &request,
+                    config,
+                    vae_tiling,
+                    &settings,
+                    &cancel,
+                    save_to_gallery,
+                )
+                .await
+            }
+        };
         if !restore.is_empty() {
             // La GPU torna ai modelli di chat: il server non tiene la sua parte
             // per i 5 minuti di attesa.
@@ -1625,7 +2345,22 @@ impl Core {
             }
             if reusable { model.download_bytes() } else { 0 }
         };
-        let need = diffusion::memory_need(model, request.width, request.height);
+        let need = if request.mode == EditMode::CreateVideo {
+            let frames = request
+                .video_frames
+                .or_else(|| model.video.map(|v| v.default_frames))
+                .unwrap_or(49);
+            diffusion::video_memory_need(model, request.width, request.height, frames)
+        } else if matches!(request.mode, EditMode::EditVideo | EditMode::ExtendVideo) {
+            // I video lunghi si lavorano a pezzi sovrapposti: basta che nella
+            // VRAM entri almeno un pezzo (minimo 5–17 fotogrammi).
+            let step = model.video.map_or(4, |v| v.frame_step.max(1));
+            let min_chunk = request.video_frames.unwrap_or(17).min(17).max(step + 1);
+            let aligned = diffusion::align_video_frames(min_chunk, step);
+            diffusion::video_memory_need(model, request.width, request.height, aligned)
+        } else {
+            diffusion::memory_need(model, request.width, request.height)
+        };
         let others = !self.loaded_models().is_empty();
         let memory = tokio::task::spawn_blocking(sysmon::snapshot)
             .await
@@ -1663,7 +2398,8 @@ impl Core {
         vae_tiling: bool,
         settings: &MediaSettings,
         cancel: &Cancel,
-    ) -> Result<()> {
+        save_to_gallery: bool,
+    ) -> Result<Vec<Vec<u8>>> {
         let inputs = {
             let request = request.clone();
             let mask_strength = model.mask_strength;
@@ -1711,7 +2447,7 @@ impl Core {
             let tmp = self.data_dir.join("tmp").join("stable-diffusion");
             let started = tokio::select! {
                 started = SdServer::start(&self.http, config.clone(), &tmp, &log) => started?,
-                _ = cancel.cancelled() => return Ok(()),
+                _ = cancel.cancelled() => return Ok(Vec::new()),
             };
             *server = Some(started);
             *self
@@ -1754,7 +2490,7 @@ impl Core {
                         // Non si ferma: si chiude, la memoria torna libera.
                         stuck.stop().await;
                     }
-                    return Ok(());
+                    return Ok(Vec::new());
                 }
             }
             let job = match running.job(&self.http, &remote).await {
@@ -1773,7 +2509,15 @@ impl Core {
                     }
                     // Quasi sempre è la memoria finita (la decodifica del VAE è
                     // il picco): la pagina offre le stesse scelte di prima.
-                    let need = diffusion::memory_need(model, request.width, request.height);
+                    let need = if request.mode == EditMode::CreateVideo {
+                        let frames = request
+                            .video_frames
+                            .or_else(|| model.video.map(|v| v.default_frames))
+                            .unwrap_or(49);
+                        diffusion::video_memory_need(model, request.width, request.height, frames)
+                    } else {
+                        diffusion::memory_need(model, request.width, request.height)
+                    };
                     let others = !self.loaded_models().is_empty();
                     self.update_media_job(id, |job| {
                         job.info.memory_choice = Some(MemoryChoice {
@@ -1832,7 +2576,7 @@ impl Core {
         drop(server);
         match job.status.as_str() {
             "completed" => {}
-            "cancelled" => return Ok(()),
+            "cancelled" => return Ok(Vec::new()),
             _ => {
                 let error = job.error.unwrap_or_default();
                 let log = log::dir(&self.data_dir).join(SD_LOG);
@@ -1875,7 +2619,261 @@ impl Core {
             .and_then(|j| j.started)
             .map(|s| s.elapsed().as_secs_f64())
             .unwrap_or(0.0);
-        self.save_images(id, model, request, Some(seed), steps, cfg, settings, images)
+        self.record_media_timing(
+            model,
+            request,
+            steps,
+            sampling_secs,
+            (!fresh).then_some(total_secs),
+        );
+        if save_to_gallery {
+            self.save_images(id, model, request, Some(seed), steps, cfg, settings, images)
+                .await?;
+            Ok(Vec::new())
+        } else {
+            Ok(images)
+        }
+    }
+
+    /// Crea un video in locale tramite `sd-server /sdcpp/v1/vid_gen`, decodifica
+    /// i fotogrammi dall'AVI MJPEG e li codifica in MP4 H.264 (o sequenza PNG di
+    /// riserva se manca il codificatore di sistema).
+    #[allow(clippy::too_many_arguments)]
+    async fn generate_video(
+        &self,
+        id: u64,
+        model: &ModelSpec,
+        request: &ImageRequest,
+        config: ServerConfig,
+        vae_tiling: bool,
+        settings: &MediaSettings,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        struct VideoFramePair {
+            init: Option<Vec<u8>>,
+            end: Option<Vec<u8>>,
+        }
+        let init_path = request.init_image.clone();
+        let end_path = request.end_image.clone();
+        let frames = tokio::task::spawn_blocking(move || -> Result<VideoFramePair> {
+            let read = |path: Option<String>, msg: &str| -> Result<Option<Vec<u8>>> {
+                let Some(path) = path else {
+                    return Ok(None);
+                };
+                let bytes = std::fs::read(&path)?;
+                if !picture::is_png(&bytes) && !picture::is_jpeg(&bytes) {
+                    return Err(Error::msg(msg.to_string()));
+                }
+                Ok(Some(bytes))
+            };
+            Ok(VideoFramePair {
+                init: read(
+                    init_path,
+                    "L'immagine di partenza deve essere un PNG o un JPEG.",
+                )?,
+                end: read(
+                    end_path,
+                    "L'ultimo fotogramma deve essere un PNG o un JPEG.",
+                )?,
+            })
+        })
+        .await
+        .map_err(|e| Error::msg(e.to_string()))??;
+        let (init_bytes, end_bytes) = (frames.init, frames.end);
+
+        let loras: Vec<(String, f32)> = request
+            .loras
+            .iter()
+            .filter_map(|choice| {
+                settings
+                    .loras
+                    .iter()
+                    .find(|l| l.id == choice.id)
+                    .map(|l| (l.file.clone(), choice.weight))
+            })
+            .collect();
+        let seed = match request.seed {
+            Some(seed) => seed.clamp(0, i64::from(u32::MAX)),
+            None => random_seed()?,
+        };
+        let steps = request.steps.unwrap_or(model.steps);
+        let cfg = request.cfg.unwrap_or(model.cfg);
+        let defaults = model.video.expect("controllato");
+        let fps = request.fps.unwrap_or(defaults.fps);
+        let video_frames = request.video_frames.unwrap_or(defaults.default_frames);
+
+        let mut server = self.media.server.lock().await;
+        let same_model = self
+            .media
+            .server_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref()
+            == Some(model.id.as_str());
+        let fresh = !same_model
+            || server
+                .as_mut()
+                .is_none_or(|s| s.config != config || !s.alive());
+        if fresh {
+            if let Some(old) = server.take() {
+                old.stop().await;
+            }
+            self.update_media_job(id, |job| job.info.stage = "starting".into());
+            let log = log::dir(&self.data_dir).join(SD_LOG);
+            let tmp = self.data_dir.join("tmp").join("stable-diffusion");
+            let started = tokio::select! {
+                started = SdServer::start(&self.http, config.clone(), &tmp, &log) => started?,
+                _ = cancel.cancelled() => return Ok(()),
+            };
+            *server = Some(started);
+            *self
+                .media
+                .server_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(model.id.clone());
+        }
+        let running = server.as_ref().expect("appena avviato");
+        let body = diffusion::video_body(&diffusion::VideoRequest {
+            model,
+            prompt: &request.prompt,
+            negative_prompt: &request.negative_prompt,
+            width: request.width,
+            height: request.height,
+            video_frames,
+            fps,
+            seed,
+            steps,
+            cfg,
+            vae_tiling,
+            init_image: init_bytes
+                .as_deref()
+                .map(|bytes| (bytes, request.strength.unwrap_or(0.85))),
+            end_image: end_bytes.as_deref(),
+            control_frames: Vec::new(),
+            vace_strength: None,
+            loras: &loras,
+        });
+        let remote = running.submit_video(&self.http, &body).await?;
+
+        let mut last_preview = (0, 0);
+        let mut sampling_secs = 0.0f64;
+        let mut last_poll = std::time::Instant::now();
+        let mut was_sampling = false;
+        let job = loop {
+            tokio::select! {
+                _ = tokio::time::sleep(POLL) => {}
+                _ = cancel.cancelled() => {
+                    running.cancel(&self.http, &remote).await;
+                    if !running.wait_cancelled(&self.http, &remote).await
+                        && let Some(stuck) = server.take()
+                    {
+                        stuck.stop().await;
+                    }
+                    return Ok(());
+                }
+            }
+            let job = match running.job(&self.http, &remote).await {
+                Ok(job) => job,
+                Err(e) => {
+                    let log = log::dir(&self.data_dir).join(SD_LOG);
+                    let Some(mut dead) = server.take() else {
+                        return Err(e);
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    let crashed = !dead.alive();
+                    dead.stop().await;
+                    if !crashed {
+                        return Err(Error::msg(format!("{e}\n{}", sd_log_tail(&log))));
+                    }
+                    let need = diffusion::video_memory_need(
+                        model,
+                        request.width,
+                        request.height,
+                        video_frames,
+                    );
+                    let others = !self.loaded_models().is_empty();
+                    self.update_media_job(id, |job| {
+                        job.info.memory_choice = Some(MemoryChoice {
+                            need_bytes: need.tiled_gpu_bytes,
+                            free_bytes: 0,
+                            can_free_gpu: others,
+                            offload_gpu_bytes: need.offload_gpu_bytes,
+                            offload_ram_bytes: need.offload_ram_bytes,
+                            ram_available_bytes: u64::MAX,
+                        });
+                    });
+                    return Err(Error::msg(format!(
+                        "sd-server si è chiuso a metà del lavoro, forse per memoria finita: prova un'immagine più piccola, libera la GPU o sposta parti sulla RAM.\n{}",
+                        sd_log_tail(&log)
+                    )));
+                }
+            };
+            let now = std::time::Instant::now();
+            if was_sampling {
+                sampling_secs += now.duration_since(last_poll).as_secs_f64();
+            }
+            last_poll = now;
+            let progress = job.progress.clone().unwrap_or_default();
+            was_sampling = progress.stage == "sampling";
+            let preview = job
+                .preview
+                .as_ref()
+                .filter(|p| (p.pass, p.step) != last_preview && !p.b64_json.is_empty())
+                .and_then(|p| {
+                    use base64::Engine;
+                    last_preview = (p.pass, p.step);
+                    base64::engine::general_purpose::STANDARD
+                        .decode(&p.b64_json)
+                        .ok()
+                });
+            self.update_media_job(id, |entry| {
+                entry.info.stage = progress.stage.clone();
+                if progress.unit.as_deref() == Some("steps") {
+                    entry.info.step = progress.completed.unwrap_or(0);
+                    if let Some(total) = progress.total {
+                        entry.info.steps = total;
+                    }
+                }
+                if let Some(preview) = preview {
+                    entry.preview = Some(preview);
+                    entry.info.preview_rev += 1;
+                }
+            });
+            if job.finished() {
+                break job;
+            }
+        };
+        drop(server);
+        match job.status.as_str() {
+            "completed" => {}
+            "cancelled" => return Ok(()),
+            _ => {
+                let error = job.error.unwrap_or_default();
+                let log = log::dir(&self.data_dir).join(SD_LOG);
+                return Err(Error::msg(format!(
+                    "sd-server non ha creato il video: {}\n{}",
+                    if error.message.is_empty() {
+                        error.code
+                    } else {
+                        error.message
+                    },
+                    sd_log_tail(&log)
+                )));
+            }
+        }
+        let avi_bytes = job.video_bytes()?;
+        self.update_media_job(id, |job| job.info.stage = "encoding".into());
+        let total_secs = self
+            .media
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|j| j.info.id == id)
+            .and_then(|j| j.started)
+            .map(|s| s.elapsed().as_secs_f64())
+            .unwrap_or(0.0);
+        self.save_local_video(id, model, request, seed, steps, cfg, fps, avi_bytes)
             .await?;
         self.record_media_timing(
             model,
@@ -1884,6 +2882,1349 @@ impl Core {
             sampling_secs,
             (!fresh).then_some(total_secs),
         );
+        Ok(())
+    }
+
+    /// Decodifica l'AVI MJPEG di `sd-server`, codifica l'MP4 H.264 (o salva la
+    /// sequenza di PNG se manca il codificatore di sistema), genera la
+    /// miniatura dal primo fotogramma e aggiunge la voce in galleria.
+    #[allow(clippy::too_many_arguments)]
+    async fn save_local_video(
+        &self,
+        id: u64,
+        model: &ModelSpec,
+        request: &ImageRequest,
+        seed: i64,
+        steps: u32,
+        cfg: f32,
+        fps: u32,
+        avi_bytes: Vec<u8>,
+    ) -> Result<()> {
+        let frames = tokio::task::spawn_blocking(move || -> Result<Vec<Rgba>> {
+            video::read_avi_frames(&avi_bytes)
+        })
+        .await
+        .map_err(|e| Error::msg(e.to_string()))??;
+        self.save_local_video_frames(id, model, request, Some(seed), steps, cfg, fps, frames)
+            .await
+    }
+
+    /// Codifica una sequenza di fotogrammi RGBA in MP4 H.264 (o sequenza PNG di
+    /// riserva), crea la miniatura dal primo fotogramma e aggiunge la voce in galleria.
+    #[allow(clippy::too_many_arguments)]
+    async fn save_local_video_frames(
+        &self,
+        id: u64,
+        model: &ModelSpec,
+        request: &ImageRequest,
+        seed: Option<i64>,
+        steps: u32,
+        cfg: f32,
+        fps: u32,
+        frames: Vec<Rgba>,
+    ) -> Result<()> {
+        if frames.is_empty() {
+            return Err(Error::msg("Nessun fotogramma da salvare nel video."));
+        }
+        let dir = self.media_output_dir();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(self.media_thumbs_dir())?;
+        let stamp = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y%m%d-%H%M%S")
+            .to_string();
+        let suffix = seed.map_or_else(|| "edit".to_string(), |s| s.to_string());
+        let base = format!("{stamp}-{suffix}");
+        let mp4_path = unique_video_path(&dir, &base);
+        let part_path = mp4_path.with_file_name(format!(
+            "{}.part",
+            mp4_path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let fallback_dir = unique_dir_path(&dir, &format!("{base}-frames"));
+
+        struct EncodedVideo {
+            path: PathBuf,
+            width: u32,
+            height: u32,
+            frame_count: u32,
+            thumb_png: Vec<u8>,
+            notice: Option<String>,
+        }
+        let encoded = tokio::task::spawn_blocking(move || -> Result<EncodedVideo> {
+            let width = frames[0].width;
+            let height = frames[0].height;
+            let frame_count = frames.len() as u32;
+            let first_png = picture::encode_png(&frames[0])?;
+            let thumb_png = diffusion::thumbnail(&first_png, THUMB_SIDE)?;
+            match video::encode_mp4(&part_path, &frames, fps) {
+                Ok(()) => {
+                    if let Err(e) = std::fs::rename(&part_path, &mp4_path) {
+                        let _ = std::fs::remove_file(&part_path);
+                        return Err(e.into());
+                    }
+                    Ok(EncodedVideo {
+                        path: mp4_path,
+                        width,
+                        height,
+                        frame_count,
+                        thumb_png,
+                        notice: None,
+                    })
+                }
+                Err(video::EncodeError::Unavailable(notice)) => {
+                    let _ = std::fs::remove_file(&part_path);
+                    video::save_png_sequence(&fallback_dir, &frames)?;
+                    Ok(EncodedVideo {
+                        path: fallback_dir,
+                        width,
+                        height,
+                        frame_count,
+                        thumb_png,
+                        notice: Some(notice),
+                    })
+                }
+                Err(video::EncodeError::Other(e)) => {
+                    let _ = std::fs::remove_file(&part_path);
+                    Err(e)
+                }
+            }
+        })
+        .await
+        .map_err(|e| Error::msg(e.to_string()))??;
+        let EncodedVideo {
+            path: final_path,
+            width,
+            height,
+            frame_count,
+            thumb_png,
+            notice,
+        } = encoded;
+
+        let mut saved = request.clone();
+        saved.seed = seed;
+        saved.count = 1;
+        saved.width = width;
+        saved.height = height;
+        saved.steps = (steps > 0).then_some(steps);
+        saved.cfg = (steps > 0).then_some(cfg);
+        saved.fps = Some(fps);
+        saved.video_frames = Some(frame_count);
+        saved.duration_secs = Some(
+            ((f64::from(frame_count.saturating_sub(1)) / f64::from(fps.max(1))).round() as u32)
+                .max(1),
+        );
+        saved.memory = MemoryMode::Auto;
+        let request_json = serde_json::to_value(&saved)?;
+        let path_text = final_path.to_string_lossy().into_owned();
+        let item = self.store().add_media_item(&NewMediaItem {
+            kind: "video",
+            path: &path_text,
+            prompt: &request.prompt,
+            negative_prompt: &request.negative_prompt,
+            model_id: &model.id,
+            model_name: &model.display_name,
+            origin: "local",
+            seed,
+            width,
+            height,
+            request: &request_json,
+        })?;
+        let thumb_path = self.media_thumbs_dir().join(format!("{item}.png"));
+        let _ = std::fs::write(thumb_path, thumb_png);
+        self.update_media_job(id, |job| {
+            job.info.results.push(item);
+            if let Some(msg) = notice {
+                job.info.notice = Some(msg);
+            }
+        });
+        Ok(())
+    }
+
+    /// Ingrandisce un video fotogramma per fotogramma con Real-ESRGAN (`sd-cli -M upscale`)
+    /// e ricodifica il risultato in MP4 H.264 (ADR 0040, fase 5).
+    async fn run_video_upscale(
+        &self,
+        id: u64,
+        model: &ModelSpec,
+        request: &ImageRequest,
+        installed: &diffusion::InstalledSd,
+        settings: &MediaSettings,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        let cli = installed.cli();
+        if !cli.is_file() {
+            return Err(Error::msg(
+                "Questa versione di stable-diffusion.cpp non ha sd-cli: reinstallala dalla pagina Immagini e video.",
+            ));
+        }
+        let source = PathBuf::from(request.source_video.as_deref().unwrap_or_default());
+        let models_dir = diffusion::models_dir(&self.data_dir);
+        let weights = model
+            .slots
+            .first()
+            .map(|s| models_dir.join(&s.file_id))
+            .ok_or_else(|| Error::msg("Modello di immagini sconosciuto."))?;
+
+        self.update_media_job(id, |job| job.info.stage = "decoding_video".into());
+        let src_for_read = source.clone();
+        let decoded = tokio::task::spawn_blocking(move || video::read_video_frames(&src_for_read))
+            .await
+            .map_err(|e| Error::msg(e.to_string()))??;
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let scale = if request.scale == 2 { 2 } else { 4 };
+        let out_w = decoded.width * scale;
+        let out_h = decoded.height * scale;
+        let total_frames = decoded.frames.len() as u32;
+        let memory = tokio::task::spawn_blocking(sysmon::snapshot)
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+        let single_big = u64::from(decoded.width) * 4 * u64::from(decoded.height) * 4 * 12;
+        let frames_ram = u64::from(out_w) * u64::from(out_h) * 4 * u64::from(total_frames);
+        let ram_need = single_big.max(frames_ram);
+        if ram_need > memory.ram_available_bytes {
+            return Err(Error::msg(format!(
+                "Per ingrandire questo video servono circa {} GB di RAM libera e ce ne sono {} GB: chiudi qualche programma o scegli ×2.",
+                gib(ram_need),
+                gib(memory.ram_available_bytes)
+            )));
+        }
+        let need = diffusion::memory_need(model, decoded.width, decoded.height).gpu_bytes;
+        if memory.gpu.as_ref().is_some_and(|g| g.free_bytes < need)
+            && let Some(server) = self.media.server.lock().await.take()
+        {
+            server.stop().await;
+        }
+        let tmp = self.data_dir.join("tmp").join("stable-diffusion");
+        std::fs::create_dir_all(&tmp)?;
+        let in_png = tmp.join(format!("vupscale-in-{id}.png"));
+        let out_png = tmp.join(format!("vupscale-out-{id}.png"));
+        let _clean_in = RemoveOnDrop(in_png.clone());
+        let _clean_out = RemoveOnDrop(out_png.clone());
+        let log = log::dir(&self.data_dir).join(SD_CLI_LOG);
+        let device = settings.device.as_deref();
+
+        self.update_media_job(id, |job| {
+            job.info.stage = "upscaling".into();
+            job.info.step = 0;
+            job.info.steps = total_frames;
+        });
+
+        let mut upscaled_frames = Vec::with_capacity(decoded.frames.len());
+        for (idx, frame) in decoded.frames.into_iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let in_path = in_png.clone();
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                let png = picture::encode_png(&frame)?;
+                std::fs::write(&in_path, png)?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| Error::msg(e.to_string()))??;
+            let _ = std::fs::remove_file(&out_png);
+
+            let finished = diffusion::upscale(
+                &cli,
+                &weights,
+                &in_png,
+                &out_png,
+                device,
+                &log,
+                cancel,
+                |_, _| {},
+            )
+            .await?;
+            if !finished || cancel.is_cancelled() {
+                return Ok(());
+            }
+            let out_path = out_png.clone();
+            let (result_frame, preview_png) =
+                tokio::task::spawn_blocking(move || -> Result<(Rgba, Option<Vec<u8>>)> {
+                    let bytes = std::fs::read(&out_path)?;
+                    let big = picture::decode(&bytes)?;
+                    let final_frame = if scale == 2 {
+                        picture::resize(&big, big.width / 2, big.height / 2)
+                    } else {
+                        big
+                    };
+                    let preview = if idx == 0 || idx % 8 == 0 {
+                        let png = picture::encode_png(&final_frame)?;
+                        diffusion::thumbnail(&png, THUMB_SIDE).ok()
+                    } else {
+                        None
+                    };
+                    Ok((final_frame, preview))
+                })
+                .await
+                .map_err(|e| Error::msg(e.to_string()))??;
+            upscaled_frames.push(result_frame);
+            self.update_media_job(id, |job| {
+                job.info.step = (idx + 1) as u32;
+                job.info.steps = total_frames;
+                job.info.progress_percent =
+                    Some((((idx + 1) as u64 * 100) / u64::from(total_frames.max(1))) as u32);
+                if let Some(prev) = preview_png {
+                    job.preview = Some(prev);
+                    job.info.preview_rev += 1;
+                }
+            });
+        }
+
+        self.update_media_job(id, |job| {
+            job.info.stage = "encoding".into();
+            job.info.progress_percent = Some(100);
+        });
+        self.save_local_video_frames(
+            id,
+            model,
+            request,
+            None,
+            0,
+            0.0,
+            decoded.fps,
+            upscaled_frames,
+        )
+        .await
+    }
+
+    /// Avvia (se serve) `sd-server`, invia un singolo passaggio `/sdcpp/v1/vid_gen`,
+    /// ne segue avanzamento e anteprima e restituisce i fotogrammi decodificati
+    /// dall'AVI MJPEG (`Ok(None)` se interrotto).
+    #[allow(clippy::too_many_arguments)]
+    async fn run_sd_video_pass(
+        &self,
+        id: u64,
+        model: &ModelSpec,
+        config: &ServerConfig,
+        width: u32,
+        height: u32,
+        video_frames: u32,
+        body: &serde_json::Value,
+        pass_index: u32,
+        pass_total: u32,
+        cancel: &Cancel,
+    ) -> Result<Option<(Vec<Rgba>, f64, bool)>> {
+        let mut server = self.media.server.lock().await;
+        let same_model = self
+            .media
+            .server_model
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_deref()
+            == Some(model.id.as_str());
+        let fresh = !same_model
+            || server
+                .as_mut()
+                .is_none_or(|s| s.config != *config || !s.alive());
+        if fresh {
+            if let Some(old) = server.take() {
+                old.stop().await;
+            }
+            self.update_media_job(id, |job| job.info.stage = "starting".into());
+            let log = log::dir(&self.data_dir).join(SD_LOG);
+            let tmp = self.data_dir.join("tmp").join("stable-diffusion");
+            let started = tokio::select! {
+                started = SdServer::start(&self.http, config.clone(), &tmp, &log) => started?,
+                _ = cancel.cancelled() => return Ok(None),
+            };
+            *server = Some(started);
+            *self
+                .media
+                .server_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(model.id.clone());
+        }
+        let running = server.as_ref().expect("appena avviato");
+        let remote = running.submit_video(&self.http, body).await?;
+
+        let mut last_preview = (0, 0);
+        let mut sampling_secs = 0.0f64;
+        let mut last_poll = std::time::Instant::now();
+        let mut was_sampling = false;
+        let job = loop {
+            tokio::select! {
+                _ = tokio::time::sleep(POLL) => {}
+                _ = cancel.cancelled() => {
+                    running.cancel(&self.http, &remote).await;
+                    if !running.wait_cancelled(&self.http, &remote).await
+                        && let Some(stuck) = server.take()
+                    {
+                        stuck.stop().await;
+                    }
+                    return Ok(None);
+                }
+            }
+            let job = match running.job(&self.http, &remote).await {
+                Ok(job) => job,
+                Err(e) => {
+                    let log = log::dir(&self.data_dir).join(SD_LOG);
+                    let Some(mut dead) = server.take() else {
+                        return Err(e);
+                    };
+                    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                    let crashed = !dead.alive();
+                    dead.stop().await;
+                    if !crashed {
+                        return Err(Error::msg(format!("{e}\n{}", sd_log_tail(&log))));
+                    }
+                    let need = diffusion::video_memory_need(model, width, height, video_frames);
+                    let others = !self.loaded_models().is_empty();
+                    self.update_media_job(id, |job| {
+                        job.info.memory_choice = Some(MemoryChoice {
+                            need_bytes: need.tiled_gpu_bytes,
+                            free_bytes: 0,
+                            can_free_gpu: others,
+                            offload_gpu_bytes: need.offload_gpu_bytes,
+                            offload_ram_bytes: need.offload_ram_bytes,
+                            ram_available_bytes: u64::MAX,
+                        });
+                    });
+                    return Err(Error::msg(format!(
+                        "sd-server si è chiuso a metà del lavoro, forse per memoria finita: prova un'immagine più piccola, libera la GPU o sposta parti sulla RAM.\n{}",
+                        sd_log_tail(&log)
+                    )));
+                }
+            };
+            let now = std::time::Instant::now();
+            if was_sampling {
+                sampling_secs += now.duration_since(last_poll).as_secs_f64();
+            }
+            last_poll = now;
+            let progress = job.progress.clone().unwrap_or_default();
+            was_sampling = progress.stage == "sampling";
+            let preview = job
+                .preview
+                .as_ref()
+                .filter(|p| (p.pass, p.step) != last_preview && !p.b64_json.is_empty())
+                .and_then(|p| {
+                    use base64::Engine;
+                    last_preview = (p.pass, p.step);
+                    base64::engine::general_purpose::STANDARD
+                        .decode(&p.b64_json)
+                        .ok()
+                });
+            self.update_media_job(id, |entry| {
+                entry.info.stage = progress.stage.clone();
+                entry.info.image = pass_index;
+                if pass_total > 1 {
+                    entry.info.request.count = pass_total;
+                }
+                if progress.unit.as_deref() == Some("steps") {
+                    entry.info.step = progress.completed.unwrap_or(0);
+                    if let Some(total) = progress.total {
+                        entry.info.steps = total;
+                    }
+                }
+                if let Some(preview) = preview {
+                    entry.preview = Some(preview);
+                    entry.info.preview_rev += 1;
+                }
+            });
+            if job.finished() {
+                break job;
+            }
+        };
+        drop(server);
+        match job.status.as_str() {
+            "completed" => {}
+            "cancelled" => return Ok(None),
+            _ => {
+                let error = job.error.unwrap_or_default();
+                let log = log::dir(&self.data_dir).join(SD_LOG);
+                return Err(Error::msg(format!(
+                    "sd-server non ha creato il video: {}\n{}",
+                    if error.message.is_empty() {
+                        error.code
+                    } else {
+                        error.message
+                    },
+                    sd_log_tail(&log)
+                )));
+            }
+        }
+        let avi_bytes = job.video_bytes()?;
+        let frames = tokio::task::spawn_blocking(move || video::read_avi_frames(&avi_bytes))
+            .await
+            .map_err(|e| Error::msg(e.to_string()))??;
+        Ok(Some((frames, sampling_secs, fresh)))
+    }
+
+    /// Stima il budget VRAM disponibile per calcolare la durata massima di ogni
+    /// pezzo di video in base all'hardware corrente (ADR 0040).
+    async fn video_vram_budget(&self, model: &ModelSpec, config: &ServerConfig) -> Option<u64> {
+        let resident = {
+            let mut server = self.media.server.lock().await;
+            let same_model = self
+                .media
+                .server_model
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .as_deref()
+                == Some(model.id.as_str());
+            let reusable = same_model
+                && server
+                    .as_mut()
+                    .is_some_and(|s| s.config == *config && s.alive());
+            if reusable { model.download_bytes() } else { 0 }
+        };
+        let others = !self.loaded_models().is_empty();
+        let memory = tokio::task::spawn_blocking(sysmon::snapshot).await.ok()?;
+        let gpu = memory.gpu?;
+        let reserve = if others {
+            local::pool::vram_reserve(gpu.total_bytes)
+        } else {
+            0
+        };
+        Some((gpu.free_bytes + resident).saturating_sub(reserve))
+    }
+
+    /// Modifica stile o contenuto di un video con Wan 2.1 VACE: calcola in base
+    /// alla VRAM quanti fotogrammi lavorano in un colpo, spezza i video lunghi
+    /// in pezzi sovrapposti e li fonde dolcemente alla fine (ADR 0040, fase 5).
+    #[allow(clippy::too_many_arguments)]
+    async fn run_video_edit(
+        &self,
+        id: u64,
+        model: &ModelSpec,
+        request: &ImageRequest,
+        config: ServerConfig,
+        vae_tiling: bool,
+        settings: &MediaSettings,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        let source = PathBuf::from(request.source_video.as_deref().unwrap_or_default());
+        self.update_media_job(id, |job| job.info.stage = "decoding_video".into());
+        let decoded = tokio::task::spawn_blocking(move || video::read_video_frames(&source))
+            .await
+            .map_err(|e| Error::msg(e.to_string()))??;
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+
+        let work_w = request.width;
+        let work_h = request.height;
+        let fps = request.fps.unwrap_or(decoded.fps).clamp(1, 60);
+        let resized: Vec<Rgba> = tokio::task::spawn_blocking(move || {
+            decoded
+                .frames
+                .into_iter()
+                .map(|f| {
+                    if f.width == work_w && f.height == work_h {
+                        f
+                    } else {
+                        picture::resize(&f, work_w, work_h)
+                    }
+                })
+                .collect()
+        })
+        .await
+        .map_err(|e| Error::msg(e.to_string()))?;
+
+        let defaults = model.video.expect("controllato");
+        let step = defaults.frame_step.max(1);
+        let budget = self.video_vram_budget(model, &config).await;
+        let chunk_cap =
+            video::max_frames_for_memory(model, work_w, work_h, budget, config.offload) as usize;
+        let overlap = if chunk_cap >= 17 { 5 } else { 1 };
+        let chunks = video::plan_video_chunks(resized.len(), chunk_cap, overlap, step as usize);
+        if chunks.is_empty() {
+            return Err(Error::msg("Il video scelto non contiene fotogrammi."));
+        }
+
+        let loras: Vec<(String, f32)> = request
+            .loras
+            .iter()
+            .filter_map(|choice| {
+                settings
+                    .loras
+                    .iter()
+                    .find(|l| l.id == choice.id)
+                    .map(|l| (l.file.clone(), choice.weight))
+            })
+            .collect();
+        let seed = match request.seed {
+            Some(seed) => seed.clamp(0, i64::from(u32::MAX)),
+            None => random_seed()?,
+        };
+        let steps = request.steps.unwrap_or(model.steps);
+        let cfg = request.cfg.unwrap_or(model.cfg);
+        let vace_strength = request.strength.unwrap_or(0.85).clamp(0.05, 1.0);
+        let total_chunks = chunks.len() as u32;
+
+        let mut generated_chunks: Vec<Vec<Rgba>> = Vec::with_capacity(chunks.len());
+        let mut overlaps: Vec<usize> = Vec::with_capacity(chunks.len());
+        let mut total_sampling_secs = 0.0f64;
+
+        for (idx, chunk) in chunks.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let slice = resized[chunk.start..chunk.end].to_vec();
+            let raw_len = slice.len() as u32;
+            let aligned_len = diffusion::align_video_frames(raw_len, step);
+            let mut padded = slice;
+            while (padded.len() as u32) < aligned_len {
+                if let Some(last) = padded.last().cloned() {
+                    padded.push(last);
+                } else {
+                    break;
+                }
+            }
+            let control_pngs: Vec<Vec<u8>> =
+                tokio::task::spawn_blocking(move || -> Result<Vec<Vec<u8>>> {
+                    padded.iter().map(picture::encode_png).collect()
+                })
+                .await
+                .map_err(|e| Error::msg(e.to_string()))??;
+            let control_refs: Vec<&[u8]> = control_pngs.iter().map(Vec::as_slice).collect();
+            // Il pezzo successivo aggancia il primo fotogramma dall'ultimo del
+            // pezzo precedente, per continuità visiva.
+            let prev_anchor_png = if idx > 0 {
+                generated_chunks
+                    .last()
+                    .and_then(|prev| {
+                        let anchor_at = prev.len().saturating_sub(chunk.overlap_prev.max(1));
+                        prev.get(anchor_at)
+                    })
+                    .map(picture::encode_png)
+                    .transpose()?
+            } else {
+                None
+            };
+            let body = diffusion::video_body(&diffusion::VideoRequest {
+                model,
+                prompt: &request.prompt,
+                negative_prompt: &request.negative_prompt,
+                width: work_w,
+                height: work_h,
+                video_frames: aligned_len,
+                fps,
+                seed,
+                steps,
+                cfg,
+                vae_tiling,
+                init_image: prev_anchor_png.as_deref().map(|b| (b, 0.85)),
+                end_image: None,
+                control_frames: control_refs,
+                vace_strength: Some(vace_strength),
+                loras: &loras,
+            });
+            let Some((mut out_frames, sampling_secs, _fresh)) = self
+                .run_sd_video_pass(
+                    id,
+                    model,
+                    &config,
+                    work_w,
+                    work_h,
+                    aligned_len,
+                    &body,
+                    (idx + 1) as u32,
+                    total_chunks,
+                    cancel,
+                )
+                .await?
+            else {
+                return Ok(());
+            };
+            total_sampling_secs += sampling_secs;
+            out_frames.truncate(raw_len as usize);
+            generated_chunks.push(out_frames);
+            overlaps.push(chunk.overlap_prev);
+        }
+
+        self.update_media_job(id, |job| job.info.stage = "encoding".into());
+        let stitched = video::stitch_chunks(&generated_chunks, &overlaps);
+        self.save_local_video_frames(id, model, request, Some(seed), steps, cfg, fps, stitched)
+            .await?;
+        if total_chunks == 1 {
+            self.record_media_timing(model, request, steps, total_sampling_secs, None);
+        }
+        Ok(())
+    }
+
+    /// Continua un video in locale partendo dall'ultimo fotogramma; se la durata
+    /// richiesta supera ciò che entra nella VRAM, genera più segmenti in catena
+    /// (ciascuno dall'ultimo fotogramma del precedente) e li unisce al video
+    /// originale senza un tetto fisso (ADR 0040, fase 5).
+    #[allow(clippy::too_many_arguments)]
+    async fn run_video_extend(
+        &self,
+        id: u64,
+        model: &ModelSpec,
+        request: &ImageRequest,
+        config: ServerConfig,
+        vae_tiling: bool,
+        settings: &MediaSettings,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        let source = PathBuf::from(request.source_video.as_deref().unwrap_or_default());
+        self.update_media_job(id, |job| job.info.stage = "decoding_video".into());
+        let decoded = tokio::task::spawn_blocking(move || video::read_video_frames(&source))
+            .await
+            .map_err(|e| Error::msg(e.to_string()))??;
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        if decoded.frames.is_empty() {
+            return Err(Error::msg("Il video scelto non contiene fotogrammi."));
+        }
+        let orig_w = decoded.width;
+        let orig_h = decoded.height;
+        let fps = request.fps.unwrap_or(decoded.fps).clamp(1, 60);
+        let work_w = request.width;
+        let work_h = request.height;
+        let defaults = model.video.expect("controllato");
+        let step = defaults.frame_step.max(1);
+        let total_add = request.video_frames.unwrap_or(defaults.default_frames);
+        let budget = self.video_vram_budget(model, &config).await;
+        let seg_cap = video::max_frames_for_memory(model, work_w, work_h, budget, config.offload)
+            .max(step + 1);
+
+        // Calcola i segmenti da generare in catena fino a coprire `total_add` fotogrammi.
+        let mut segment_lengths = Vec::new();
+        let mut remaining = total_add;
+        while remaining > 0 {
+            let take = remaining.min(seg_cap);
+            let aligned = diffusion::align_video_frames(take.max(step + 1), step).min(seg_cap);
+            segment_lengths.push(aligned);
+            let net = aligned.saturating_sub(1).max(1);
+            remaining = remaining.saturating_sub(net);
+        }
+        let total_segments = segment_lengths.len() as u32;
+
+        let loras: Vec<(String, f32)> = request
+            .loras
+            .iter()
+            .filter_map(|choice| {
+                settings
+                    .loras
+                    .iter()
+                    .find(|l| l.id == choice.id)
+                    .map(|l| (l.file.clone(), choice.weight))
+            })
+            .collect();
+        let seed = match request.seed {
+            Some(seed) => seed.clamp(0, i64::from(u32::MAX)),
+            None => random_seed()?,
+        };
+        let steps = request.steps.unwrap_or(model.steps);
+        let cfg = request.cfg.unwrap_or(model.cfg);
+
+        let mut all_frames = decoded.frames;
+        let mut total_sampling_secs = 0.0f64;
+
+        for (seg_idx, &seg_frames) in segment_lengths.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            let last_frame = all_frames.last().expect("almeno un fotogramma").clone();
+            let init_png = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                let resized = if last_frame.width == work_w && last_frame.height == work_h {
+                    last_frame
+                } else {
+                    picture::resize(&last_frame, work_w, work_h)
+                };
+                picture::encode_png(&resized)
+            })
+            .await
+            .map_err(|e| Error::msg(e.to_string()))??;
+
+            let body = diffusion::video_body(&diffusion::VideoRequest {
+                model,
+                prompt: &request.prompt,
+                negative_prompt: &request.negative_prompt,
+                width: work_w,
+                height: work_h,
+                video_frames: seg_frames,
+                fps,
+                seed: seed.wrapping_add(seg_idx as i64) & 0x7FFF_FFFF,
+                steps,
+                cfg,
+                vae_tiling,
+                init_image: Some((&init_png, request.strength.unwrap_or(0.85))),
+                end_image: None,
+                control_frames: Vec::new(),
+                vace_strength: None,
+                loras: &loras,
+            });
+            let Some((new_frames, sampling_secs, _fresh)) = self
+                .run_sd_video_pass(
+                    id,
+                    model,
+                    &config,
+                    work_w,
+                    work_h,
+                    seg_frames,
+                    &body,
+                    (seg_idx + 1) as u32,
+                    total_segments,
+                    cancel,
+                )
+                .await?
+            else {
+                return Ok(());
+            };
+            total_sampling_secs += sampling_secs;
+            let fitted: Vec<Rgba> = tokio::task::spawn_blocking(move || {
+                new_frames
+                    .into_iter()
+                    .map(|f| {
+                        if f.width == orig_w && f.height == orig_h {
+                            f
+                        } else {
+                            picture::resize(&f, orig_w, orig_h)
+                        }
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+            if let Some(first_new) = fitted.first()
+                && let Some(prev_last) = all_frames.last_mut()
+            {
+                *prev_last = video::blend_frames(prev_last, first_new, 0.5);
+            }
+            if fitted.len() > 1 {
+                all_frames.extend_from_slice(&fitted[1..]);
+            }
+        }
+
+        self.update_media_job(id, |job| job.info.stage = "encoding".into());
+        self.save_local_video_frames(id, model, request, Some(seed), steps, cfg, fps, all_frames)
+            .await?;
+        if total_segments == 1 {
+            self.record_media_timing(model, request, steps, total_sampling_secs, None);
+        }
+        Ok(())
+    }
+
+    /// Svolge un lavoro di immagini su un servizio cloud (OpenAI o Google).
+    /// Non blocca la coda locale della GPU (ADR 0040).
+    async fn run_cloud_image_job(&self, id: u64, cancel: Arc<Cancel>) -> Result<()> {
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let (request, model_name) = {
+            let jobs = self.media.jobs.lock().unwrap_or_else(|e| e.into_inner());
+            jobs.iter()
+                .find(|j| j.info.id == id)
+                .map(|j| (j.info.request.clone(), j.info.model_name.clone()))
+                .ok_or_else(|| Error::msg("Lavoro tolto."))?
+        };
+        let provider_id = request
+            .provider_id
+            .as_deref()
+            .ok_or_else(|| Error::msg("Scegli un servizio cloud."))?;
+        let provider = self.provider(provider_id)?;
+        let service = cloud_images::detect_service(&provider).ok_or_else(|| {
+            Error::msg("Questo provider non è ancora supportato per la creazione di immagini.")
+        })?;
+        let api_key = secrets::api_key(&provider.id)?
+            .ok_or_else(|| Error::msg("Inserisci prima la chiave API di questo provider."))?;
+        if request.mode.is_video() {
+            return self
+                .run_cloud_video_job(
+                    id,
+                    &request,
+                    &model_name,
+                    &provider,
+                    service,
+                    &api_key,
+                    &cancel,
+                )
+                .await;
+        }
+        let settings = self.media_settings();
+
+        let has_image = request.init_image.is_some() || request.source_image.is_some();
+        self.update_media_job(id, |job| {
+            job.info.phase = JobPhase::Running;
+            job.info.stage = if has_image { "uploading" } else { "cloud" }.into();
+            job.started = Some(std::time::Instant::now());
+        });
+
+        let req_for_inputs = request.clone();
+        let prepared = tokio::task::spawn_blocking(move || prepare_cloud_inputs(&req_for_inputs))
+            .await
+            .map_err(|e| Error::msg(e.to_string()))??;
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+
+        let prompt = if request.mode == EditMode::Outpaint && request.prompt.is_empty() {
+            "Seamlessly extend the image into the transparent border areas matching the existing scene, lighting, and style."
+        } else {
+            &request.prompt
+        };
+        let format = if matches!(request.mode, EditMode::Inpaint | EditMode::Outpaint) {
+            None
+        } else {
+            request.cloud_format.as_deref()
+        };
+
+        self.update_media_job(id, |job| {
+            job.info.stage = "cloud".into();
+        });
+
+        let mut images = cloud_images::generate(
+            &self.cloud_http,
+            service,
+            provider.base(),
+            &api_key,
+            cloud_images::CloudImageCall {
+                model: &request.model,
+                prompt,
+                count: request.count,
+                format,
+                quality: request.cloud_quality.as_deref(),
+                image_png: prepared.image_png,
+                mask_rgba_png: prepared.mask_rgba_png,
+            },
+            &cancel,
+            |image_index| {
+                self.update_media_job(id, |job| {
+                    job.info.image = image_index;
+                });
+            },
+        )
+        .await?;
+
+        if cancel.is_cancelled() || images.is_empty() {
+            return Ok(());
+        }
+
+        // Zona e tela allargata: la parte rifatta torna nell'immagine originale
+        // alla sua misura, con il bordo sfumato come per i modelli locali.
+        if let Some(paste) = prepared.paste {
+            images = tokio::task::spawn_blocking(move || -> Result<Vec<Vec<u8>>> {
+                images
+                    .iter()
+                    .map(|png| {
+                        let made = picture::decode(png)?;
+                        let made =
+                            picture::resize(&made, paste.original.width, paste.original.height);
+                        picture::encode_png(&picture::blend(&paste.original, &made, &paste.mask)?)
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(|e| Error::msg(e.to_string()))??;
+        }
+
+        self.save_cloud_images(id, &request, &model_name, &provider.name, &settings, images)
+            .await
+    }
+
+    /// Crea o modifica un video su un servizio cloud (OpenAI Sora o Google Veo)
+    /// senza occupare la coda locale della GPU (ADR 0040, fasi 4 e 5).
+    #[allow(clippy::too_many_arguments)]
+    async fn run_cloud_video_job(
+        &self,
+        id: u64,
+        request: &ImageRequest,
+        model_name: &str,
+        provider: &Provider,
+        service: CloudMediaService,
+        api_key: &str,
+        cancel: &Cancel,
+    ) -> Result<()> {
+        let has_image = request.init_image.is_some()
+            || request.end_image.is_some()
+            || request.source_video.is_some();
+        self.update_media_job(id, |job| {
+            job.info.phase = JobPhase::Running;
+            job.info.stage = if request.source_video.is_some() {
+                "decoding_video"
+            } else if has_image {
+                "uploading"
+            } else {
+                "cloud"
+            }
+            .into();
+            job.started = Some(std::time::Instant::now());
+        });
+
+        struct CloudVideoInputs {
+            init: Option<Vec<u8>>,
+            end: Option<Vec<u8>>,
+            source_frames: Option<(Vec<Rgba>, u32)>,
+        }
+        let mode = request.mode;
+        let source_video = request.source_video.clone();
+        let init_path = request.init_image.clone();
+        let end_path = request.end_image.clone();
+        let remix_id = (mode == EditMode::EditVideo && service == CloudMediaService::OpenAi)
+            .then_some(request.cloud_video_id.as_deref())
+            .flatten();
+        let use_remix = remix_id.is_some();
+
+        let inputs = tokio::task::spawn_blocking(move || -> Result<CloudVideoInputs> {
+            if let Some(src) = source_video {
+                if use_remix {
+                    // Remix nativo OpenAI: non serve estrarre i fotogrammi dal disco.
+                    return Ok(CloudVideoInputs {
+                        init: None,
+                        end: None,
+                        source_frames: None,
+                    });
+                }
+                let decoded = video::read_video_frames(Path::new(&src))?;
+                if decoded.frames.is_empty() {
+                    return Err(Error::msg("Il video scelto non contiene fotogrammi."));
+                }
+                return match mode {
+                    EditMode::ExtendVideo => {
+                        let last_png =
+                            picture::encode_png(decoded.frames.last().expect("non vuoto"))?;
+                        Ok(CloudVideoInputs {
+                            init: Some(last_png),
+                            end: None,
+                            source_frames: Some((decoded.frames, decoded.fps)),
+                        })
+                    }
+                    EditMode::EditVideo => {
+                        let first_png = picture::encode_png(&decoded.frames[0])?;
+                        let end_png =
+                            if service == CloudMediaService::Google && decoded.frames.len() > 1 {
+                                Some(picture::encode_png(
+                                    decoded.frames.last().expect("non vuoto"),
+                                )?)
+                            } else {
+                                None
+                            };
+                        Ok(CloudVideoInputs {
+                            init: Some(first_png),
+                            end: end_png,
+                            source_frames: None,
+                        })
+                    }
+                    _ => Ok(CloudVideoInputs {
+                        init: None,
+                        end: None,
+                        source_frames: None,
+                    }),
+                };
+            }
+            let to_png = |path: Option<String>, msg: &str| -> Result<Option<Vec<u8>>> {
+                let Some(path) = path else {
+                    return Ok(None);
+                };
+                let bytes = std::fs::read(&path)?;
+                if picture::is_png(&bytes) {
+                    return Ok(Some(bytes));
+                }
+                if picture::is_jpeg(&bytes) {
+                    let decoded = picture::decode(&bytes)?;
+                    return Ok(Some(picture::encode_png(&decoded)?));
+                }
+                Err(Error::msg(msg.to_string()))
+            };
+            Ok(CloudVideoInputs {
+                init: to_png(
+                    init_path,
+                    "L'immagine di partenza deve essere un PNG o un JPEG.",
+                )?,
+                end: to_png(
+                    end_path,
+                    "L'ultimo fotogramma deve essere un PNG o un JPEG.",
+                )?,
+                source_frames: None,
+            })
+        })
+        .await
+        .map_err(|e| Error::msg(e.to_string()))??;
+        let CloudVideoInputs {
+            init: init_png,
+            end: end_png,
+            source_frames,
+        } = inputs;
+
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+        let thumb_source = init_png.clone();
+        let output = cloud_videos::generate(
+            &self.cloud_http,
+            service,
+            provider.base(),
+            api_key,
+            cloud_videos::CloudVideoCall {
+                model: &request.model,
+                prompt: &request.prompt,
+                negative_prompt: (!request.negative_prompt.is_empty())
+                    .then_some(request.negative_prompt.as_str()),
+                duration_secs: request.duration_secs,
+                format: request.cloud_format.as_deref(),
+                quality: request.cloud_quality.as_deref(),
+                init_image_png: init_png,
+                end_image_png: end_png,
+                remix_video_id: remix_id,
+            },
+            cancel,
+            |progress| {
+                self.update_media_job(id, |job| {
+                    job.info.stage = progress.stage.into();
+                    job.info.progress_percent = progress.percent;
+                });
+            },
+        )
+        .await?;
+
+        let Some(output) = output else {
+            return Ok(());
+        };
+        if cancel.is_cancelled() {
+            return Ok(());
+        }
+
+        // Per "Continua" nel cloud uniamo il video originale con il seguito ricevuto.
+        if mode == EditMode::ExtendVideo
+            && let Some((mut orig_frames, orig_fps)) = source_frames
+        {
+            self.update_media_job(id, |job| job.info.stage = "encoding".into());
+            let tmp = self.data_dir.join("tmp").join("stable-diffusion");
+            std::fs::create_dir_all(&tmp)?;
+            let tmp_cloud = tmp.join(format!("cloud-ext-{id}.mp4"));
+            let _clean = RemoveOnDrop(tmp_cloud.clone());
+            let cloud_mp4 = output.mp4.clone();
+            let stitched_path = tmp.join(format!("cloud-ext-out-{id}.mp4"));
+            let _clean_out = RemoveOnDrop(stitched_path.clone());
+            let stitched_res = tokio::task::spawn_blocking(move || -> Result<Vec<u8>> {
+                std::fs::write(&tmp_cloud, &cloud_mp4)?;
+                let cont = video::read_video_frames(&tmp_cloud)?;
+                let orig_w = orig_frames[0].width;
+                let orig_h = orig_frames[0].height;
+                let fitted: Vec<Rgba> = cont
+                    .frames
+                    .into_iter()
+                    .map(|f| {
+                        if f.width == orig_w && f.height == orig_h {
+                            f
+                        } else {
+                            picture::resize(&f, orig_w, orig_h)
+                        }
+                    })
+                    .collect();
+                if let Some(first_new) = fitted.first()
+                    && let Some(prev_last) = orig_frames.last_mut()
+                {
+                    *prev_last = video::blend_frames(prev_last, first_new, 0.5);
+                }
+                if fitted.len() > 1 {
+                    orig_frames.extend_from_slice(&fitted[1..]);
+                }
+                video::encode_mp4(&stitched_path, &orig_frames, orig_fps).map_err(|e| match e {
+                    video::EncodeError::Unavailable(m) => Error::msg(m),
+                    video::EncodeError::Other(e) => e,
+                })?;
+                Ok(std::fs::read(&stitched_path)?)
+            })
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+            if let Ok(full_mp4) = stitched_res {
+                return self
+                    .save_cloud_video(
+                        id,
+                        request,
+                        model_name,
+                        &provider.name,
+                        full_mp4,
+                        output.remote_id,
+                        thumb_source,
+                        None,
+                    )
+                    .await;
+            }
+            return self
+                .save_cloud_video(
+                    id,
+                    request,
+                    model_name,
+                    &provider.name,
+                    output.mp4,
+                    output.remote_id,
+                    thumb_source,
+                    Some(
+                        "Il seguito dal cloud è stato salvato da solo perché il PC non ha potuto unire i due MP4."
+                            .into(),
+                    ),
+                )
+                .await;
+        }
+
+        self.save_cloud_video(
+            id,
+            request,
+            model_name,
+            &provider.name,
+            output.mp4,
+            output.remote_id,
+            thumb_source,
+            None,
+        )
+        .await
+    }
+
+    /// Scrive un MP4 arrivato dal cloud (`.mp4.part` → `.mp4`), l'eventuale
+    /// miniatura dal fotogramma iniziale e la voce in galleria.
+    #[allow(clippy::too_many_arguments)]
+    async fn save_cloud_video(
+        &self,
+        id: u64,
+        request: &ImageRequest,
+        model_name: &str,
+        origin: &str,
+        mp4: Vec<u8>,
+        remote_id: Option<String>,
+        thumb_source: Option<Vec<u8>>,
+        notice: Option<String>,
+    ) -> Result<()> {
+        let dir = self.media_output_dir();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(self.media_thumbs_dir())?;
+        let stamp = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y%m%d-%H%M%S")
+            .to_string();
+        let (width, height) =
+            video::mp4_dimensions(&mp4).unwrap_or((request.width, request.height));
+        let path = unique_video_path(&dir, &format!("{stamp}-cloud"));
+        let part = path.with_file_name(format!(
+            "{}.part",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        {
+            let (temp, target) = (part.clone(), path.clone());
+            tokio::task::spawn_blocking(move || -> Result<()> {
+                std::fs::write(&temp, &mp4)?;
+                std::fs::rename(&temp, &target)?;
+                Ok(())
+            })
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&part);
+            })?;
+        }
+        let mut saved = request.clone();
+        saved.count = 1;
+        saved.width = width;
+        saved.height = height;
+        if remote_id.is_some() {
+            saved.cloud_video_id = remote_id;
+        }
+        let request_json = serde_json::to_value(&saved)?;
+        let path_text = path.to_string_lossy().into_owned();
+        let item = self.store().add_media_item(&NewMediaItem {
+            kind: "video",
+            path: &path_text,
+            prompt: &request.prompt,
+            negative_prompt: &request.negative_prompt,
+            model_id: &request.model,
+            model_name,
+            origin,
+            seed: None,
+            width,
+            height,
+            request: &request_json,
+        })?;
+        if let Some(png) = thumb_source {
+            let thumb_path = self.media_thumbs_dir().join(format!("{item}.png"));
+            tokio::task::spawn_blocking(move || {
+                if let Ok(thumb) = diffusion::thumbnail(&png, THUMB_SIDE) {
+                    let _ = std::fs::write(thumb_path, thumb);
+                }
+            })
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+        }
+        self.update_media_job(id, |job| {
+            job.info.results.push(item);
+            if let Some(msg) = notice {
+                job.info.notice = Some(msg);
+            }
+        });
+        Ok(())
+    }
+
+    /// Scrive le immagini arrivate da un servizio cloud (`.part` → `.png`), le
+    /// miniature e le voci della galleria con l'origine del servizio.
+    async fn save_cloud_images(
+        &self,
+        id: u64,
+        request: &ImageRequest,
+        model_name: &str,
+        origin: &str,
+        settings: &MediaSettings,
+        images: Vec<Vec<u8>>,
+    ) -> Result<()> {
+        let dir = self.media_output_dir();
+        std::fs::create_dir_all(&dir)?;
+        std::fs::create_dir_all(self.media_thumbs_dir())?;
+        let stamp = jiff::Timestamp::now()
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%Y%m%d-%H%M%S")
+            .to_string();
+        for png in images {
+            let (width, height) =
+                diffusion::png_size(&png).unwrap_or((request.width, request.height));
+            let bytes = if settings.png_metadata {
+                let text =
+                    media::png_cloud_parameters(&request.prompt, width, height, model_name, origin);
+                diffusion::png_with_text(&png, "parameters", &text)?
+            } else {
+                png.clone()
+            };
+            let path = unique_path(&dir, &format!("{stamp}-cloud"));
+            let part = path.with_file_name(format!(
+                "{}.part",
+                path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            {
+                let (temp, target) = (part.clone(), path.clone());
+                tokio::task::spawn_blocking(move || -> Result<()> {
+                    std::fs::write(&temp, &bytes)?;
+                    std::fs::rename(&temp, &target)?;
+                    Ok(())
+                })
+                .await
+                .map_err(|e| Error::msg(e.to_string()))?
+                .inspect_err(|_| {
+                    let _ = std::fs::remove_file(&part);
+                })?;
+            }
+            let mut saved = request.clone();
+            saved.count = 1;
+            saved.width = width;
+            saved.height = height;
+            let request_json = serde_json::to_value(&saved)?;
+            let path_text = path.to_string_lossy().into_owned();
+            let item = self.store().add_media_item(&NewMediaItem {
+                kind: "image",
+                path: &path_text,
+                prompt: &request.prompt,
+                negative_prompt: "",
+                model_id: &request.model,
+                model_name,
+                origin,
+                seed: None,
+                width,
+                height,
+                request: &request_json,
+            })?;
+            let thumb_path = self.media_thumbs_dir().join(format!("{item}.png"));
+            tokio::task::spawn_blocking(move || {
+                if let Ok(thumb) = diffusion::thumbnail(&png, THUMB_SIDE) {
+                    let _ = std::fs::write(thumb_path, thumb);
+                }
+            })
+            .await
+            .map_err(|e| Error::msg(e.to_string()))?;
+            self.update_media_job(id, |job| job.info.results.push(item));
+        }
         Ok(())
     }
 
@@ -1997,8 +4338,12 @@ impl Core {
         sampling_secs: f64,
         total_secs: Option<f64>,
     ) {
-        let work = f64::from(request.width) * f64::from(request.height) / 1_000_000.0
-            * f64::from(request.count);
+        let factor = if request.mode == EditMode::CreateVideo {
+            f64::from(request.video_frames.unwrap_or(16)) / 16.0
+        } else {
+            f64::from(request.count)
+        };
+        let work = f64::from(request.width) * f64::from(request.height) / 1_000_000.0 * factor;
         if sampling_secs <= 0.0 || work <= 0.0 || steps == 0 {
             return;
         }
@@ -2025,18 +4370,42 @@ impl Core {
         self.store().media_items(GALLERY_LIMIT)
     }
 
-    /// Il file di una voce della galleria, se c'è ancora.
+    /// Verifica che il percorso registrato in galleria stia davvero dentro la
+    /// cartella dei risultati (`media/` o quella scelta nelle impostazioni),
+    /// impedendo che un archivio SQLite manomesso o ripristinato punti a file arbitrari.
+    fn is_allowed_media_item_path(&self, path: &Path) -> bool {
+        let Ok(canon) = path.canonicalize() else {
+            return false;
+        };
+        let allowed_roots = [self.media_output_dir(), self.data_dir.join("media")];
+        allowed_roots
+            .iter()
+            .filter_map(|r| r.canonicalize().ok())
+            .any(|root| canon.starts_with(&root) && canon != root)
+    }
+
+    /// Il file (o la cartella di sequenza PNG) di una voce della galleria, se c'è ancora.
     pub fn media_item_file(&self, id: i64) -> Result<PathBuf> {
         let item = self.store().media_item(id)?;
         let path = PathBuf::from(item.path);
-        path.is_file()
-            .then_some(path)
-            .ok_or_else(|| Error::msg("Il file non c'è più."))
+        if !path.exists() {
+            return Err(Error::msg("Il file non c'è più."));
+        }
+        if !self.is_allowed_media_item_path(&path) {
+            return Err(Error::msg(
+                "Il percorso del file non appartiene alla cartella della galleria.",
+            ));
+        }
+        Ok(path)
     }
 
-    /// L'immagine intera di una voce della galleria.
+    /// Il contenuto intero di una voce della galleria (PNG o MP4).
     pub fn media_item_bytes(&self, id: i64) -> Result<Vec<u8>> {
-        Ok(std::fs::read(self.media_item_file(id)?)?)
+        let path = self.media_item_file(id)?;
+        if path.is_dir() {
+            return Ok(Vec::new());
+        }
+        Ok(std::fs::read(path)?)
     }
 
     /// Un'immagine di partenza scelta dall'utente, per mostrarla e dipingerci
@@ -2050,11 +4419,53 @@ impl Core {
         Ok(bytes)
     }
 
-    /// La miniatura (rifatta dall'immagine se manca).
+    /// Metadati di un video scelto dall'utente per Video → Modifica (dimensioni,
+    /// fps, durata e fotogrammi, senza decodificare l'intero video quando possibile).
+    pub fn media_source_video_info(&self, path: &str) -> Result<video::VideoInfo> {
+        video::probe_video(Path::new(path))
+    }
+
+    /// I byte di un video MP4 scelto dall'utente, per l'anteprima nella scheda
+    /// Video → Modifica (solo file MP4/MOV entro il limite; per cartelle PNG
+    /// restituisce un vettore vuoto).
+    pub fn media_source_video(&self, path: &str) -> Result<Vec<u8>> {
+        let p = Path::new(path);
+        if p.is_dir() {
+            return Ok(Vec::new());
+        }
+        let meta =
+            std::fs::metadata(p).map_err(|_| Error::msg("Il video scelto non esiste più."))?;
+        if meta.len() > video::MAX_INPUT_VIDEO_BYTES {
+            return Err(Error::msg(
+                "Il file video è più grande di 512 MB: usa una clip più corta.",
+            ));
+        }
+        let bytes = std::fs::read(p)?;
+        // Solo file MP4/MOV riproducibili dal tag `<video>`.
+        if video::mp4_dimensions(&bytes).is_none() {
+            return Ok(Vec::new());
+        }
+        Ok(bytes)
+    }
+
+    /// La miniatura (rifatta dall'immagine se manca; per i video senza miniatura
+    /// restituisce un vettore vuoto).
     pub fn media_item_thumbnail(&self, id: i64) -> Result<Vec<u8>> {
         let thumb = self.media_thumbs_dir().join(format!("{id}.png"));
         if let Ok(bytes) = std::fs::read(&thumb) {
             return Ok(bytes);
+        }
+        let item = self.store().media_item(id)?;
+        if item.kind == "video" {
+            let first = Path::new(&item.path).join("frame-0001.png");
+            if let Ok(frame) = std::fs::read(first) {
+                let bytes = diffusion::thumbnail(&frame, THUMB_SIDE)?;
+                if std::fs::create_dir_all(self.media_thumbs_dir()).is_ok() {
+                    let _ = std::fs::write(&thumb, &bytes);
+                }
+                return Ok(bytes);
+            }
+            return Ok(Vec::new());
         }
         let image = self.media_item_bytes(id)?;
         let bytes = diffusion::thumbnail(&image, THUMB_SIDE)?;
@@ -2064,15 +4475,1028 @@ impl Core {
         Ok(bytes)
     }
 
-    /// Toglie una voce dalla galleria e cancella il suo file e la miniatura.
+    /// Toglie una voce dalla galleria e cancella il suo file (o cartella di
+    /// sequenza PNG) e la miniatura.
     pub fn delete_media_item(&self, id: i64) -> Result<()> {
         let item = self.store().media_item(id)?;
         let path = Path::new(&item.path);
-        if path.is_file() {
-            std::fs::remove_file(path)?;
+        if path.exists() && self.is_allowed_media_item_path(path) {
+            if path.is_file() {
+                std::fs::remove_file(path)?;
+            } else if path.is_dir() && path.join("frame-0001.png").is_file() {
+                std::fs::remove_dir_all(path)?;
+            }
         }
         let _ = std::fs::remove_file(self.media_thumbs_dir().join(format!("{id}.png")));
         self.store().delete_media_item(id)
+    }
+
+    // ── Strumenti per i modelli (`create_image`, `edit_image`, ADR 0040) ──
+
+    /// Il modello che gli strumenti `create_image` e `edit_image` useranno
+    /// secondo le impostazioni della pagina Immagini e video. Di base è locale
+    /// (GE-3); usa il cloud solo se l'utente lo ha scelto lì e la chiave c'è.
+    pub(crate) fn media_tool_target(&self, edit: bool) -> Option<MediaToolTarget> {
+        let settings = self.media_settings();
+        if let Some(provider_id) = settings.tool_provider_id.as_deref() {
+            let provider = self.provider(provider_id).ok()?;
+            let service = cloud_images::detect_service(&provider)?;
+            secrets::api_key(&provider.id).ok().flatten()?;
+            let model = settings
+                .tool_cloud_model
+                .clone()
+                .filter(|m| !m.trim().is_empty())
+                .or_else(|| {
+                    self.cloud_media_providers()
+                        .into_iter()
+                        .find(|p| p.id == provider.id)
+                        .and_then(|p| p.models.into_iter().next().map(|m| m.id))
+                })?;
+            return Some(MediaToolTarget::Cloud {
+                provider_id: provider.id,
+                provider_name: provider.name,
+                service,
+                model,
+            });
+        }
+        diffusion::find(&self.data_dir, settings.variant)?;
+        let pick_ready = |preferred: Option<&str>, wanted: ModelUse| -> Option<ModelSpec> {
+            preferred
+                .and_then(|id| self.media_model(id))
+                .filter(|m| m.can(wanted) && self.media_model_ready(m))
+                .or_else(|| {
+                    self.all_media_models()
+                        .into_iter()
+                        .find(|m| m.can(wanted) && self.media_model_ready(m))
+                })
+        };
+        if edit {
+            if let Some(model) = pick_ready(settings.edit_model.as_deref(), ModelUse::EditImage) {
+                return Some(MediaToolTarget::Local {
+                    model_id: model.id,
+                    mode: EditMode::Instruct,
+                    base_side: model.base_side,
+                    size_multiple: model.size_multiple,
+                });
+            }
+            // Senza un modello di modifica dedicato si può comunque modificare
+            // con un modello di creazione (immagine di partenza + forza).
+            let model = pick_ready(settings.model.as_deref(), ModelUse::CreateImage)?;
+            return Some(MediaToolTarget::Local {
+                model_id: model.id,
+                mode: EditMode::Create,
+                base_side: model.base_side,
+                size_multiple: model.size_multiple,
+            });
+        }
+        let model = pick_ready(settings.model.as_deref(), ModelUse::CreateImage)?;
+        Some(MediaToolTarget::Local {
+            model_id: model.id,
+            mode: EditMode::Create,
+            base_side: model.base_side,
+            size_multiple: model.size_multiple,
+        })
+    }
+
+    /// Gli strumenti `create_image` e `edit_image` da offrire in chat, negli
+    /// agenti e nel companion quando almeno un modello è pronto.
+    pub(crate) fn media_tool_defs(&self) -> Vec<tools::ToolDef> {
+        tools::image_tool_defs(
+            self.media_tool_target(false).is_some(),
+            self.media_tool_target(true).is_some(),
+        )
+    }
+
+    /// `true` se lo strumento scelto manda la richiesta a un servizio cloud
+    /// (in quel caso chiede sempre conferma, ADR 0040).
+    pub(crate) fn media_tool_is_cloud(&self, edit: bool) -> bool {
+        matches!(
+            self.media_tool_target(edit),
+            Some(MediaToolTarget::Cloud { .. })
+        )
+    }
+
+    /// Descrizione per la richiesta di conferma e per il registro delle azioni.
+    pub(crate) fn media_tool_summary(&self, call: &tools::ToolCall) -> String {
+        let edit = call.name == tools::EDIT_IMAGE;
+        let get = |key: &str| {
+            call.arguments
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("?")
+        };
+        let prompt = tools::preview_text(get("prompt"), 120);
+        match (edit, self.media_tool_target(edit)) {
+            (false, Some(MediaToolTarget::Cloud { provider_name, .. })) => {
+                if call
+                    .arguments
+                    .get("init_image")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    format!(
+                        "Creare un'immagine con {provider_name} (invia immagine e descrizione al cloud): {prompt}"
+                    )
+                } else {
+                    format!(
+                        "Creare un'immagine con {provider_name} (invia la descrizione al cloud): {prompt}"
+                    )
+                }
+            }
+            (true, Some(MediaToolTarget::Cloud { provider_name, .. })) => format!(
+                "Modificare l'immagine {} con {provider_name} (invia immagine e descrizione al cloud): {prompt}",
+                get("image")
+            ),
+            _ => tools::summary(call),
+        }
+    }
+
+    /// Controlla una chiamata a `create_image` o `edit_image` prima di chiedere
+    /// conferma all'utente: una chiamata non valida fallisce subito.
+    pub(crate) fn precheck_media_tool(
+        &self,
+        conversation_id: i64,
+        call: &tools::ToolCall,
+        tool_settings: &tools::ToolSettings,
+        folders: &[PathBuf],
+    ) -> Option<tools::ToolOutput> {
+        if !call.arguments.is_object() {
+            return Some(tools::ToolOutput::error(
+                "I parametri della chiamata non sono un oggetto JSON valido: riprova.",
+            ));
+        }
+        let edit = call.name == tools::EDIT_IMAGE;
+        if self.media_tool_target(edit).is_none() {
+            return Some(tools::ToolOutput::error(format!(
+                "Lo strumento \"{}\" non è disponibile: installa stable-diffusion.cpp e un \
+                 modello di immagini (oppure scegli un servizio cloud) nella pagina Immagini e video.",
+                call.name
+            )));
+        }
+        let prompt = call
+            .arguments
+            .get("prompt")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .unwrap_or("");
+        if prompt.is_empty() {
+            return Some(tools::ToolOutput::error(
+                "Manca il parametro \"prompt\" (descrizione dell'immagine).",
+            ));
+        }
+        if let Some(fmt) = call
+            .arguments
+            .get("format")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && let Err(e) = parse_image_format(fmt)
+        {
+            return Some(tools::ToolOutput::error(e.to_string()));
+        }
+        if edit {
+            let image = call
+                .arguments
+                .get("image")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if image.is_empty() {
+                return Some(tools::ToolOutput::error(
+                    "Manca il parametro \"image\" (id di galleria come \"media:12\", immagine allegata o percorso in una cartella concessa).",
+                ));
+            }
+            if let Err(e) =
+                self.find_tool_image(conversation_id, image, tool_settings, folders, false)
+            {
+                return Some(tools::ToolOutput::error(e.to_string()));
+            }
+        } else if let Some(init) = call
+            .arguments
+            .get("init_image")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            && let Err(e) =
+                self.find_tool_image(conversation_id, init, tool_settings, folders, false)
+        {
+            return Some(tools::ToolOutput::error(e.to_string()));
+        }
+        None
+    }
+
+    /// Esegue `create_image` o `edit_image` passando dalla stessa coda della
+    /// pagina Immagini e video; salva il risultato in galleria e restituisce
+    /// l'id della voce perché compaia anche in chat.
+    pub(crate) async fn run_media_tool(
+        &self,
+        conversation_id: i64,
+        call: &tools::ToolCall,
+        tool_settings: &tools::ToolSettings,
+        folders: &[PathBuf],
+        run_cancel: Arc<tokio::sync::Notify>,
+    ) -> Option<tools::ToolOutput> {
+        let edit = call.name == tools::EDIT_IMAGE;
+        let mut temp_files = TempFiles::default();
+        let built = (|| -> Result<(ImageRequest, bool)> {
+            let target = self.media_tool_target(edit).ok_or_else(|| {
+                Error::msg(
+                    "Nessun modello di immagini pronto: configuralo nella pagina Immagini e video.",
+                )
+            })?;
+            let args = &call.arguments;
+            let get = |key: &str| {
+                args.get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+            };
+            let prompt =
+                get("prompt").ok_or_else(|| Error::msg("Manca il parametro \"prompt\"."))?;
+            let negative_prompt = get("negative_prompt").unwrap_or_default();
+            let format = match get("format") {
+                Some(spec) => Some(parse_image_format(&spec)?),
+                None => None,
+            };
+            let strength = args
+                .get("strength")
+                .and_then(serde_json::Value::as_f64)
+                .map(|v| (v as f32).clamp(0.1, 1.0));
+            let image_path = if edit {
+                let spec =
+                    get("image").ok_or_else(|| Error::msg("Manca il parametro \"image\"."))?;
+                let resolved =
+                    self.find_tool_image(conversation_id, &spec, tool_settings, folders, true)?;
+                if let Some(tmp) = resolved.temp_file {
+                    temp_files.push(tmp);
+                }
+                Some(resolved.path.to_string_lossy().into_owned())
+            } else if let Some(spec) = get("init_image") {
+                let resolved =
+                    self.find_tool_image(conversation_id, &spec, tool_settings, folders, true)?;
+                if let Some(tmp) = resolved.temp_file {
+                    temp_files.push(tmp);
+                }
+                Some(resolved.path.to_string_lossy().into_owned())
+            } else {
+                None
+            };
+
+            let request = match target {
+                MediaToolTarget::Cloud {
+                    provider_id,
+                    service,
+                    model,
+                    ..
+                } => {
+                    let cloud_format = format.and_then(|f| f.to_cloud_format(service));
+                    ImageRequest {
+                        model,
+                        prompt,
+                        count: 1,
+                        mode: if edit {
+                            EditMode::Instruct
+                        } else {
+                            EditMode::Create
+                        },
+                        init_image: if edit { None } else { image_path.clone() },
+                        source_image: if edit { image_path } else { None },
+                        provider_id: Some(provider_id),
+                        cloud_format,
+                        ..Default::default()
+                    }
+                }
+                MediaToolTarget::Local {
+                    model_id,
+                    mode,
+                    base_side,
+                    size_multiple,
+                    ..
+                } => {
+                    let (width, height) = format
+                        .map(|f| f.to_local_size(base_side, size_multiple))
+                        .unwrap_or((0, 0));
+                    let use_source = mode == EditMode::Instruct;
+                    let has_image = image_path.is_some();
+                    ImageRequest {
+                        model: model_id,
+                        prompt,
+                        negative_prompt,
+                        width,
+                        height,
+                        count: 1,
+                        mode,
+                        init_image: if use_source { None } else { image_path.clone() },
+                        source_image: if use_source { image_path } else { None },
+                        strength: if !use_source && has_image {
+                            Some(strength.unwrap_or(0.65))
+                        } else {
+                            strength
+                        },
+                        memory: MemoryMode::Auto,
+                        ..Default::default()
+                    }
+                }
+            };
+            let is_cloud = request.is_cloud();
+            Ok((request, is_cloud))
+        })();
+
+        let (request, is_cloud) = match built {
+            Ok(pair) => pair,
+            Err(e) => return Some(tools::ToolOutput::error(e.to_string())),
+        };
+        let (id, cancel) = match self.enqueue_media_job(&request) {
+            Ok(pair) => pair,
+            Err(e) => return Some(tools::ToolOutput::error(e.to_string())),
+        };
+        struct ToolJobGuard {
+            bridge: tokio::task::JoinHandle<()>,
+            cancel: Arc<Cancel>,
+            finished: bool,
+        }
+        impl Drop for ToolJobGuard {
+            fn drop(&mut self) {
+                self.bridge.abort();
+                if !self.finished {
+                    self.cancel.cancel();
+                }
+            }
+        }
+        let bridge = {
+            let cancel = cancel.clone();
+            tokio::spawn(async move {
+                run_cancel.notified().await;
+                cancel.cancel();
+            })
+        };
+        let mut guard = ToolJobGuard {
+            bridge,
+            cancel: cancel.clone(),
+            finished: false,
+        };
+        let result = if is_cloud {
+            self.run_cloud_image_job(id, cancel.clone()).await
+        } else {
+            self.run_image_job(id, cancel.clone(), true)
+                .await
+                .map(|_| ())
+        };
+        guard.finished = true;
+        drop(guard);
+        self.finish_media_job(id, is_cloud, &cancel, &result);
+        drop(temp_files);
+
+        if cancel.is_cancelled() {
+            return None;
+        }
+        if let Err(e) = result {
+            return Some(tools::ToolOutput::error(e.to_string()));
+        }
+        let media_ids = self
+            .media
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|j| j.info.id == id)
+            .map(|j| j.info.results.clone())
+            .unwrap_or_default();
+        if media_ids.is_empty() {
+            return Some(tools::ToolOutput::error("Nessuna immagine è stata creata."));
+        }
+        let first = media_ids[0];
+        let summary = match self.store().media_item(first) {
+            Ok(item) if edit => format!(
+                "Modificata l'immagine media:{} ({}×{}, modello: {}). L'immagine è già visibile in chat e salvata in galleria.",
+                item.id, item.width, item.height, item.model_name
+            ),
+            Ok(item) => format!(
+                "Creata l'immagine media:{} ({}×{}, modello: {}). L'immagine è già visibile in chat e salvata in galleria.",
+                item.id, item.width, item.height, item.model_name
+            ),
+            Err(_) => format!(
+                "Immagine salvata in galleria (media:{first}). L'immagine è già visibile in chat."
+            ),
+        };
+        Some(tools::ToolOutput::ok_with_media(summary, media_ids))
+    }
+
+    /// Risolve il riferimento a un'immagine per `create_image`/`edit_image`:
+    /// `media:<id>` (galleria), `latest`/`ultima` (ultima immagine della chat),
+    /// un percorso dentro le cartelle concesse, o un allegato della conversazione.
+    fn find_tool_image(
+        &self,
+        conversation_id: i64,
+        spec: &str,
+        tool_settings: &tools::ToolSettings,
+        folders: &[PathBuf],
+        materialize: bool,
+    ) -> Result<ResolvedToolImage> {
+        let trimmed = spec.trim();
+        // 1. Voce della galleria: `media:12` oppure `12`.
+        let media_id = trimmed
+            .strip_prefix("media:")
+            .or_else(|| trimmed.strip_prefix("MEDIA:"))
+            .and_then(|s| s.trim().parse::<i64>().ok())
+            .or_else(|| trimmed.parse::<i64>().ok());
+        if let Some(id) = media_id {
+            let item = self.store().media_item(id)?;
+            if item.kind != "image" {
+                return Err(Error::msg(format!(
+                    "media:{id} è un video, non un'immagine."
+                )));
+            }
+            let path = self.media_item_file(id)?;
+            return Ok(ResolvedToolImage {
+                path,
+                temp_file: None,
+            });
+        }
+        // 2. `latest` / `ultima`: l'ultima immagine creata o allegata in questa conversazione.
+        if trimmed.eq_ignore_ascii_case("latest") || trimmed.eq_ignore_ascii_case("ultima") {
+            let messages = self.store().messages(conversation_id)?;
+            for msg in messages.iter().rev() {
+                if let Some(&id) = msg.media_ids.last()
+                    && let Ok(item) = self.store().media_item(id)
+                    && item.kind == "image"
+                    && let Ok(path) = self.media_item_file(id)
+                {
+                    return Ok(ResolvedToolImage {
+                        path,
+                        temp_file: None,
+                    });
+                }
+                if let Some(att) = msg
+                    .attachment_data
+                    .iter()
+                    .rev()
+                    .find(|a| a.kind == AttachmentKind::Image)
+                {
+                    return self.materialize_attachment_image(att, materialize);
+                }
+            }
+            return Err(Error::msg(
+                "Non c'è nessuna immagine recente in questa conversazione.",
+            ));
+        }
+        // 3. Percorso dentro una cartella concessa (solo se gli strumenti sui file sono attivi).
+        if tool_settings.files
+            && !folders.is_empty()
+            && let Ok(path) = tools::files::resolve(trimmed, folders)
+            && path.is_file()
+        {
+            let head = read_head(&path.to_string_lossy())?;
+            picture::size_of(&head)?;
+            return Ok(ResolvedToolImage {
+                path,
+                temp_file: None,
+            });
+        }
+        // 4. Immagine allegata in questa conversazione, trovata per nome.
+        let messages = self.store().messages(conversation_id)?;
+        for msg in messages.iter().rev() {
+            if let Some(att) =
+                msg.attachment_data.iter().rev().find(|a| {
+                    a.kind == AttachmentKind::Image && a.name.eq_ignore_ascii_case(trimmed)
+                })
+            {
+                return self.materialize_attachment_image(att, materialize);
+            }
+        }
+        // Se il percorso sembrava un file fuori dalle cartelle concesse, diamo un messaggio chiaro.
+        if tool_settings.files
+            && !folders.is_empty()
+            && let Err(e) = tools::files::resolve(trimmed, folders)
+        {
+            return Err(Error::msg(e.to_string()));
+        }
+        Err(Error::msg(format!(
+            "Immagine \"{trimmed}\" non trovata: usa un id di galleria (media:<id>), \"latest\", \
+             il nome di un'immagine allegata in chat o un file dentro le cartelle concesse."
+        )))
+    }
+
+    fn materialize_attachment_image(
+        &self,
+        attachment: &Attachment,
+        materialize: bool,
+    ) -> Result<ResolvedToolImage> {
+        use base64::Engine;
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(attachment.data.trim())
+            .map_err(|_| Error::msg("L'immagine allegata non è leggibile."))?;
+        let png_bytes = if picture::is_png(&bytes) || picture::is_jpeg(&bytes) {
+            picture::size_of(&bytes)?;
+            bytes
+        } else {
+            return Err(Error::msg(
+                "L'immagine allegata deve essere in formato PNG o JPEG.",
+            ));
+        };
+        if !materialize {
+            return Ok(ResolvedToolImage {
+                path: PathBuf::new(),
+                temp_file: None,
+            });
+        }
+        let ext = if picture::is_png(&png_bytes) {
+            "png"
+        } else {
+            "jpg"
+        };
+        let path = self.write_temp_media_file(TOOL_TMP_PREFIX, ext, &png_bytes)?;
+        Ok(ResolvedToolImage {
+            path: path.clone(),
+            temp_file: Some(path),
+        })
+    }
+
+    fn write_temp_media_file(&self, prefix: &str, ext: &str, bytes: &[u8]) -> Result<PathBuf> {
+        let dir = self.data_dir.join("tmp");
+        std::fs::create_dir_all(&dir)?;
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let seq = self.media.next_id.fetch_add(1, Ordering::Relaxed);
+        let path = dir.join(format!("{prefix}{unique}-{seq}.{ext}"));
+        std::fs::write(&path, bytes)?;
+        Ok(path)
+    }
+
+    // ── API locale (`POST /v1/images/generations`, `/v1/images/edits`) ────
+
+    /// I modelli locali di immagini pronti, per `GET /api/media/models`.
+    pub fn api_media_models(&self) -> Vec<ApiMediaModel> {
+        self.all_media_models()
+            .into_iter()
+            .filter(|m| {
+                self.media_model_ready(m)
+                    && (m.can(ModelUse::CreateImage)
+                        || m.can(ModelUse::EditImage)
+                        || m.can(ModelUse::Inpaint))
+            })
+            .map(|m| ApiMediaModel {
+                id: m.id,
+                name: m.display_name,
+                uses: m.uses,
+                base_side: m.base_side,
+            })
+            .collect()
+    }
+
+    /// Classifica il campo `model` di `/v1/images/*` (ADR 0040): solo modelli
+    /// locali, mai servizi cloud.
+    pub fn classify_api_media_model(&self, model: Option<&str>) -> ApiMediaModelKind {
+        let name = model.unwrap_or("").trim();
+        if name.is_empty() || name.eq_ignore_ascii_case("auto") {
+            return ApiMediaModelKind::Auto;
+        }
+        // Riconosce un modello locale per id (senza distinzione tra maiuscole e minuscole).
+        if let Some(found) = self
+            .all_media_models()
+            .into_iter()
+            .find(|m| m.id.eq_ignore_ascii_case(name))
+        {
+            return ApiMediaModelKind::Local(found.id);
+        }
+        // Un nome con `/` (`openai/...`), oppure l'id di un modello cloud noto:
+        // l'API locale usa solo modelli locali.
+        if name.contains('/') || self.is_known_cloud_media_model(name) {
+            return ApiMediaModelKind::Cloud;
+        }
+        ApiMediaModelKind::Unknown
+    }
+
+    fn is_known_cloud_media_model(&self, name: &str) -> bool {
+        let lower = name.to_ascii_lowercase();
+        if lower.starts_with("gpt-image")
+            || lower.starts_with("dall-e")
+            || lower.starts_with("imagen-")
+            || lower.starts_with("gemini-")
+            || lower.starts_with("sora-")
+            || lower.starts_with("veo-")
+        {
+            return true;
+        }
+        self.cloud_media_providers().iter().any(|p| {
+            p.id.eq_ignore_ascii_case(name)
+                || p.models.iter().any(|m| m.id.eq_ignore_ascii_case(name))
+                || p.video_models
+                    .iter()
+                    .any(|m| m.id.eq_ignore_ascii_case(name))
+        })
+    }
+
+    /// `POST /v1/images/generations`: crea una o più immagini solo con un
+    /// modello locale, passando dalla coda condivisa e senza salvarle in galleria.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn api_generate_images(
+        self: &Arc<Self>,
+        model: Option<&str>,
+        prompt: &str,
+        count: u32,
+        size: Option<(u32, u32)>,
+        seed: Option<i64>,
+        negative_prompt: Option<&str>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let model_id = match self.classify_api_media_model(model) {
+            ApiMediaModelKind::Auto => String::new(),
+            ApiMediaModelKind::Local(id) => id,
+            ApiMediaModelKind::Cloud => {
+                return Err(Error::msg(
+                    "Dall'API locale si usano solo i modelli locali: i servizi cloud non sono disponibili via API.",
+                ));
+            }
+            ApiMediaModelKind::Unknown => {
+                return Err(Error::msg(format!(
+                    "Modello di immagini sconosciuto: \"{}\". Usa \"auto\" oppure un id da GET /api/media/models.",
+                    model.unwrap_or("")
+                )));
+            }
+        };
+        let settings = self.media_settings();
+        if diffusion::find(&self.data_dir, settings.variant).is_none() {
+            return Err(Error::msg(
+                "stable-diffusion.cpp non è installato: installalo dalla pagina Immagini e video.",
+            ));
+        }
+        let (width, height) = size.unwrap_or((0, 0));
+        let request = ImageRequest {
+            model: model_id,
+            prompt: prompt.to_string(),
+            negative_prompt: negative_prompt.unwrap_or("").to_string(),
+            width,
+            height,
+            count,
+            seed,
+            mode: EditMode::Create,
+            memory: MemoryMode::Auto,
+            ..Default::default()
+        };
+        self.run_api_local_image_job(request, TempFiles::default())
+            .await
+    }
+
+    /// `POST /v1/images/edits`: modifica un'immagine (a parole, con maschera
+    /// OpenAI trasparente, oppure come immagine di partenza) solo con un
+    /// modello locale, passando dalla coda condivisa e senza salvarla in galleria.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn api_edit_images(
+        self: &Arc<Self>,
+        model: Option<&str>,
+        prompt: &str,
+        image_bytes: Vec<u8>,
+        mask_bytes: Option<Vec<u8>>,
+        count: u32,
+        size: Option<(u32, u32)>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let model_id = match self.classify_api_media_model(model) {
+            ApiMediaModelKind::Auto => String::new(),
+            ApiMediaModelKind::Local(id) => id,
+            ApiMediaModelKind::Cloud => {
+                return Err(Error::msg(
+                    "Dall'API locale si usano solo i modelli locali: i servizi cloud non sono disponibili via API.",
+                ));
+            }
+            ApiMediaModelKind::Unknown => {
+                return Err(Error::msg(format!(
+                    "Modello di immagini sconosciuto: \"{}\". Usa \"auto\" oppure un id da GET /api/media/models.",
+                    model.unwrap_or("")
+                )));
+            }
+        };
+        let settings = self.media_settings();
+        if diffusion::find(&self.data_dir, settings.variant).is_none() {
+            return Err(Error::msg(
+                "stable-diffusion.cpp non è installato: installalo dalla pagina Immagini e video.",
+            ));
+        }
+        let (img_w, img_h) = picture::size_of(&image_bytes)?;
+        let ext = if picture::is_png(&image_bytes) {
+            "png"
+        } else {
+            "jpg"
+        };
+        let mut temp_files = TempFiles::default();
+        let image_path = self.write_temp_media_file(API_TMP_PREFIX, ext, &image_bytes)?;
+        temp_files.push(image_path.clone());
+        let image_str = image_path.to_string_lossy().into_owned();
+
+        let (mode, mask_png) = if let Some(raw_mask) = mask_bytes {
+            let (mask, mw, mh) = picture::mask_from_openai_png(&raw_mask)?;
+            if (mw, mh) != (img_w, img_h) {
+                return Err(Error::msg(
+                    "La maschera deve avere la stessa misura dell'immagine.",
+                ));
+            }
+            use base64::Engine;
+            let encoded = picture::encode_mask(&mask, mw, mh)?;
+            let b64 = base64::engine::general_purpose::STANDARD.encode(encoded);
+            (EditMode::Inpaint, Some(b64))
+        } else {
+            let use_instruct = if !model_id.is_empty() {
+                self.media_model(&model_id)
+                    .is_some_and(|m| m.can(ModelUse::EditImage))
+            } else {
+                settings
+                    .edit_model
+                    .as_deref()
+                    .and_then(|id| self.media_model(id))
+                    .is_some_and(|m| m.can(ModelUse::EditImage) && self.media_model_ready(&m))
+                    || self
+                        .all_media_models()
+                        .iter()
+                        .any(|m| m.can(ModelUse::EditImage) && self.media_model_ready(m))
+            };
+            if use_instruct {
+                (EditMode::Instruct, None)
+            } else {
+                (EditMode::Create, None)
+            }
+        };
+
+        let (width, height) = size.unwrap_or((0, 0));
+        let request = match mode {
+            EditMode::Inpaint => ImageRequest {
+                model: model_id,
+                prompt: prompt.to_string(),
+                count,
+                mode: EditMode::Inpaint,
+                source_image: Some(image_str),
+                mask_png,
+                memory: MemoryMode::Auto,
+                ..Default::default()
+            },
+            EditMode::Instruct => ImageRequest {
+                model: model_id,
+                prompt: prompt.to_string(),
+                width,
+                height,
+                count,
+                mode: EditMode::Instruct,
+                source_image: Some(image_str),
+                memory: MemoryMode::Auto,
+                ..Default::default()
+            },
+            _ => ImageRequest {
+                model: model_id,
+                prompt: prompt.to_string(),
+                width,
+                height,
+                count,
+                mode: EditMode::Create,
+                init_image: Some(image_str),
+                strength: Some(0.65),
+                memory: MemoryMode::Auto,
+                ..Default::default()
+            },
+        };
+        self.run_api_local_image_job(request, temp_files).await
+    }
+
+    async fn run_api_local_image_job(
+        self: &Arc<Self>,
+        request: ImageRequest,
+        mut temp_files: TempFiles,
+    ) -> Result<Vec<Vec<u8>>> {
+        let (id, cancel) = self.enqueue_media_job(&request)?;
+        // Se `checked_image_request` ha salvato una maschera temporanea per
+        // questa richiesta dell'API, la cancelliamo appena il lavoro finisce.
+        let mask_to_clean = self
+            .media
+            .jobs
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .find(|j| j.info.id == id)
+            .and_then(|j| j.info.request.mask_file.clone())
+            .map(PathBuf::from);
+        if let Some(mask_path) = mask_to_clean {
+            temp_files.push(mask_path);
+        }
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let core = self.clone();
+        tokio::spawn(async move {
+            let _temp_files = temp_files;
+            let result = core.run_image_job(id, cancel.clone(), false).await;
+            let status = result
+                .as_ref()
+                .map(|_| ())
+                .map_err(|e| Error::msg(e.to_string()));
+            core.finish_media_job(id, false, &cancel, &status);
+            core.dismiss_media_job(id);
+            let outcome = match result {
+                Ok(_) if cancel.is_cancelled() => Err(Error::msg("Lavoro interrotto.")),
+                other => other,
+            };
+            let _ = tx.send(outcome);
+        });
+        MediaWaitGuard::new(self, id).wait(rx).await
+    }
+}
+
+/// Dove lavorano gli strumenti `create_image` / `edit_image`.
+pub(crate) enum MediaToolTarget {
+    Local {
+        model_id: String,
+        mode: EditMode,
+        base_side: u32,
+        size_multiple: u32,
+    },
+    Cloud {
+        provider_id: String,
+        provider_name: String,
+        service: CloudMediaService,
+        model: String,
+    },
+}
+
+/// Classificazione del campo `model` di `POST /v1/images/*`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApiMediaModelKind {
+    Auto,
+    Local(String),
+    Cloud,
+    Unknown,
+}
+
+struct ResolvedToolImage {
+    path: PathBuf,
+    temp_file: Option<PathBuf>,
+}
+
+/// Cancella i file temporanei all'uscita (anche in caso di errore o interruzione).
+#[derive(Default)]
+struct TempFiles(Vec<PathBuf>);
+
+impl TempFiles {
+    fn push(&mut self, path: PathBuf) {
+        self.0.push(path);
+    }
+}
+
+impl Drop for TempFiles {
+    fn drop(&mut self) {
+        for path in &self.0 {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Aspetta un lavoro dell'API; se il client chiude, lo interrompe nella coda.
+struct MediaWaitGuard<'a> {
+    core: &'a Core,
+    id: u64,
+    done: bool,
+}
+
+impl<'a> MediaWaitGuard<'a> {
+    fn new(core: &'a Core, id: u64) -> Self {
+        Self {
+            core,
+            id,
+            done: false,
+        }
+    }
+
+    async fn wait(
+        mut self,
+        rx: tokio::sync::oneshot::Receiver<Result<Vec<Vec<u8>>>>,
+    ) -> Result<Vec<Vec<u8>>> {
+        let result = rx
+            .await
+            .unwrap_or_else(|_| Err(Error::msg("Il lavoro di generazione si è fermato.")));
+        self.done = true;
+        result
+    }
+}
+
+impl Drop for MediaWaitGuard<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            self.core.cancel_media_job(self.id);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ImageFormat {
+    Auto,
+    Square,
+    Portrait,
+    Landscape,
+    Ratio(u32, u32),
+    Exact(u32, u32),
+}
+
+impl ImageFormat {
+    fn to_local_size(self, base_side: u32, multiple: u32) -> (u32, u32) {
+        let area = f64::from(base_side) * f64::from(base_side);
+        match self {
+            Self::Auto => (0, 0),
+            Self::Square => (
+                diffusion::align(base_side, multiple).clamp(64, 4096),
+                diffusion::align(base_side, multiple).clamp(64, 4096),
+            ),
+            Self::Portrait => picture::working_size(3, 4, area, multiple),
+            Self::Landscape => picture::working_size(4, 3, area, multiple),
+            Self::Ratio(rw, rh) => picture::working_size(rw, rh, area, multiple),
+            Self::Exact(w, h) => (
+                diffusion::align(w, multiple).clamp(64, 4096),
+                diffusion::align(h, multiple).clamp(64, 4096),
+            ),
+        }
+    }
+
+    fn to_cloud_format(self, service: CloudMediaService) -> Option<String> {
+        match (service, self) {
+            (_, Self::Auto) => None,
+            (CloudMediaService::OpenAi, Self::Square) => Some("1024x1024".into()),
+            (CloudMediaService::OpenAi, Self::Portrait) => Some("1024x1536".into()),
+            (CloudMediaService::OpenAi, Self::Landscape) => Some("1536x1024".into()),
+            (CloudMediaService::OpenAi, Self::Ratio(rw, rh)) => Some(if rw > rh {
+                "1536x1024".into()
+            } else if rh > rw {
+                "1024x1536".into()
+            } else {
+                "1024x1024".into()
+            }),
+            (CloudMediaService::OpenAi, Self::Exact(w, h)) => Some(format!("{w}x{h}")),
+            (CloudMediaService::Google, Self::Square) => Some("1:1".into()),
+            (CloudMediaService::Google, Self::Portrait) => Some("3:4".into()),
+            (CloudMediaService::Google, Self::Landscape) => Some("4:3".into()),
+            (CloudMediaService::Google, Self::Ratio(rw, rh)) => Some(format!("{rw}:{rh}")),
+            (CloudMediaService::Google, Self::Exact(w, h)) => Some(if w > h {
+                if w * 10 >= h * 16 {
+                    "16:9".into()
+                } else {
+                    "4:3".into()
+                }
+            } else if h > w {
+                if h * 10 >= w * 16 {
+                    "9:16".into()
+                } else {
+                    "3:4".into()
+                }
+            } else {
+                "1:1".into()
+            }),
+        }
+    }
+}
+
+fn parse_image_format(spec: &str) -> Result<ImageFormat> {
+    let s = spec.trim().to_ascii_lowercase();
+    match s.as_str() {
+        "" | "auto" => return Ok(ImageFormat::Auto),
+        "square" | "quadrato" => return Ok(ImageFormat::Square),
+        "portrait" | "verticale" => return Ok(ImageFormat::Portrait),
+        "landscape" | "orizzontale" => return Ok(ImageFormat::Landscape),
+        _ => {}
+    }
+    if let Some((a, b)) = s.split_once(':')
+        && let (Ok(rw), Ok(rh)) = (a.trim().parse::<u32>(), b.trim().parse::<u32>())
+        && rw > 0
+        && rh > 0
+        && rw <= 64
+        && rh <= 64
+    {
+        return Ok(ImageFormat::Ratio(rw, rh));
+    }
+    if let Some((w, h)) = parse_dimensions(&s) {
+        return Ok(ImageFormat::Exact(w, h));
+    }
+    Err(Error::msg(format!(
+        "Formato \"{spec}\" non valido: usa \"square\", \"portrait\", \"landscape\", una proporzione (es. \"16:9\") oppure \"LxA\" tra 64 e 4096."
+    )))
+}
+
+/// Legge `"1024x768"` o `"auto"` per l'API locale (`/v1/images/*`).
+pub fn parse_api_size(size: &str) -> Result<Option<(u32, u32)>> {
+    let s = size.trim().to_ascii_lowercase();
+    if s.is_empty() || s == "auto" {
+        return Ok(None);
+    }
+    parse_dimensions(&s)
+        .map(Some)
+        .ok_or_else(|| {
+            Error::msg(format!(
+                "size \"{size}\" non valido: usa \"LxA\" tra 64 e 4096 (per esempio \"1024x1024\") oppure \"auto\"."
+            ))
+        })
+}
+
+fn parse_dimensions(s: &str) -> Option<(u32, u32)> {
+    let (a, b) = s.split_once('x').or_else(|| s.split_once('×'))?;
+    let w = a.trim().parse::<u32>().ok()?;
+    let h = b.trim().parse::<u32>().ok()?;
+    if (64..=4096).contains(&w) && (64..=4096).contains(&h) {
+        Some((w, h))
+    } else {
+        None
     }
 }
 
@@ -2217,7 +5641,8 @@ fn main_slot<'a>(
     slots
         .clone()
         .find(|(slot, _)| *slot == "diffusion_model")
-        .or_else(|| slots.find(|(slot, _)| *slot == "model"))
+        .or_else(|| slots.clone().find(|(slot, _)| *slot == "model"))
+        .or_else(|| slots.find(|(slot, _)| *slot == "upscale_model"))
 }
 
 /// Il modello di un utente come lo usa un lavoro.
@@ -2242,6 +5667,7 @@ fn user_model_spec(user: &UserModel) -> Option<ModelSpec> {
         size_multiple: 64,
         reference: false,
         mask_strength: None,
+        video: None,
     };
     match user.kind {
         UserModelKind::Sd1 => Some(checkpoint("sd1-checkpoint", 512, 0.6, 7.0)),
@@ -2255,6 +5681,11 @@ fn user_model_spec(user: &UserModel) -> Option<ModelSpec> {
             for entry in &mut spec.slots {
                 if entry.slot == slot {
                     *entry = replacement.clone();
+                } else if let Some(custom) = user.extra_files.get(&entry.slot)
+                    && let Some((_, comp)) = base.slots.iter().find(|(s, _)| *s == entry.slot)
+                {
+                    entry.file_id = format!("{}/{}", comp.category, custom.file);
+                    entry.size = custom.size;
                 }
             }
             spec.id = user.id.clone();
@@ -2264,13 +5695,6 @@ fn user_model_spec(user: &UserModel) -> Option<ModelSpec> {
     }
 }
 
-/// Lo slot con il file proprio dell'utente.
-fn own_slot<'a>(spec: &'a ModelSpec, user: &UserModel) -> Option<&'a SlotFile> {
-    spec.slots
-        .iter()
-        .find(|s| s.file_id.rsplit('/').next() == Some(user.file.as_str()))
-}
-
 /// Toglie il modello dalle scelte per uso, se c'era.
 fn forget_model_choice(settings: &mut MediaSettings, id: &str) {
     for slot in [
@@ -2278,6 +5702,8 @@ fn forget_model_choice(settings: &mut MediaSettings, id: &str) {
         &mut settings.edit_model,
         &mut settings.inpaint_model,
         &mut settings.upscale_model,
+        &mut settings.video_model,
+        &mut settings.video_edit_model,
     ] {
         if slot.as_deref() == Some(id) {
             *slot = None;
@@ -2458,9 +5884,101 @@ fn prepare_inputs(request: &ImageRequest, mask_strength: Option<f32>) -> Result<
             let (padded, mask) = picture::pad(&original, e.left, e.top, e.right, e.bottom);
             zone(padded, mask)?;
         }
-        EditMode::Upscale => {}
+        EditMode::Upscale
+        | EditMode::CreateVideo
+        | EditMode::UpscaleVideo
+        | EditMode::EditVideo
+        | EditMode::ExtendVideo => {}
     }
     Ok(inputs)
+}
+
+/// Dati pronti per una chiamata cloud con immagine sorgente o maschera.
+struct CloudInputs {
+    image_png: Option<Vec<u8>>,
+    mask_rgba_png: Option<Vec<u8>>,
+    paste: Option<Paste>,
+}
+
+fn prepare_cloud_inputs(request: &ImageRequest) -> Result<CloudInputs> {
+    let read_png = |path: &str| -> Result<Vec<u8>> {
+        let bytes = std::fs::read(path)?;
+        if picture::is_png(&bytes) {
+            return Ok(bytes);
+        }
+        if picture::is_jpeg(&bytes) {
+            let decoded = picture::decode(&bytes)?;
+            return picture::encode_png(&decoded);
+        }
+        Err(Error::msg("L'immagine deve essere un PNG o un JPEG."))
+    };
+    let mut out = CloudInputs {
+        image_png: None,
+        mask_rgba_png: None,
+        paste: None,
+    };
+    match request.mode {
+        EditMode::Create => {
+            if let Some(path) = &request.init_image {
+                out.image_png = Some(read_png(path).map_err(|e| {
+                    if e.to_string().starts_with("L'immagine deve") {
+                        Error::msg("L'immagine di partenza deve essere un PNG o un JPEG.")
+                    } else {
+                        e
+                    }
+                })?);
+            }
+        }
+        EditMode::Instruct => {
+            let source = request.source_image.as_deref().unwrap_or_default();
+            out.image_png = Some(read_png(source)?);
+        }
+        EditMode::Inpaint => {
+            let source = request.source_image.as_deref().unwrap_or_default();
+            let original = picture::decode(&std::fs::read(source)?)?;
+            let mask_path = request.mask_file.as_deref().unwrap_or_default();
+            let (mask, mw, mh) = picture::mask_from_png(&std::fs::read(mask_path)?)?;
+            if (mw, mh) != (original.width, original.height) {
+                return Err(Error::msg(
+                    "La maschera non ha la misura dell'immagine: dipingila di nuovo.",
+                ));
+            }
+            let (model_mask, soft) = zone_masks(&mask, original.width, original.height);
+            out.image_png = Some(picture::encode_png(&original)?);
+            out.mask_rgba_png = Some(picture::encode_alpha_mask(
+                &model_mask,
+                original.width,
+                original.height,
+            )?);
+            out.paste = Some(Paste {
+                original,
+                mask: soft,
+            });
+        }
+        EditMode::Outpaint => {
+            let source = request.source_image.as_deref().unwrap_or_default();
+            let original = picture::decode(&std::fs::read(source)?)?;
+            let e = request.expand;
+            let (padded, mask) = picture::pad(&original, e.left, e.top, e.right, e.bottom);
+            let (model_mask, soft) = zone_masks(&mask, padded.width, padded.height);
+            out.image_png = Some(picture::encode_png(&padded)?);
+            out.mask_rgba_png = Some(picture::encode_alpha_mask(
+                &model_mask,
+                padded.width,
+                padded.height,
+            )?);
+            out.paste = Some(Paste {
+                original: padded,
+                mask: soft,
+            });
+        }
+        EditMode::Upscale
+        | EditMode::CreateVideo
+        | EditMode::UpscaleVideo
+        | EditMode::EditVideo
+        | EditMode::ExtendVideo => {}
+    }
+    Ok(out)
 }
 
 /// Un nome libero nella cartella: `<base>.png`, poi `<base>-2.png`…
@@ -2474,21 +5992,56 @@ fn unique_path(dir: &Path, base: &str) -> PathBuf {
     path
 }
 
-/// Un file `.part` lasciato dall'app: `AAAAMMGG-HHMMSS-<seme>[-n].png.part`,
-/// o `…-x<scala>[-n].png.part` per le immagini ingrandite.
+/// Un nome libero per un video: `<base>.mp4`, poi `<base>-2.mp4`…
+fn unique_video_path(dir: &Path, base: &str) -> PathBuf {
+    let mut path = dir.join(format!("{base}.mp4"));
+    let mut n = 2;
+    while path.exists() || path.with_extension("mp4.part").exists() {
+        path = dir.join(format!("{base}-{n}.mp4"));
+        n += 1;
+    }
+    path
+}
+
+/// Una cartella libera per la sequenza PNG di riserva: `<base>`, poi `<base>-2`…
+fn unique_dir_path(dir: &Path, base: &str) -> PathBuf {
+    let mut path = dir.join(base);
+    let mut n = 2;
+    while path.exists() {
+        path = dir.join(format!("{base}-{n}"));
+        n += 1;
+    }
+    path
+}
+
+/// Un file `.part` lasciato dall'app: `AAAAMMGG-HHMMSS-<seme>[-n].(png|mp4).part`,
+/// `…-x<scala>[-n].png.part` per le immagini ingrandite, oppure
+/// `…-cloud[-n].(png|mp4).part` per i file creati nel cloud.
 fn is_media_part(name: &str) -> bool {
-    let Some(stem) = name.strip_suffix(".png.part") else {
+    let Some(stem) = name
+        .strip_suffix(".png.part")
+        .or_else(|| name.strip_suffix(".mp4.part"))
+    else {
         return false;
     };
     let bytes = stem.as_bytes();
     let rest = stem.get(16..).unwrap_or_default();
-    let rest = rest.strip_prefix('x').unwrap_or(rest);
-    bytes.len() > 16
+    if !(bytes.len() > 16
         && bytes[..8].iter().all(u8::is_ascii_digit)
         && bytes[8] == b'-'
         && bytes[9..15].iter().all(u8::is_ascii_digit)
-        && bytes[15] == b'-'
-        && rest.starts_with(|c: char| c.is_ascii_digit())
+        && bytes[15] == b'-')
+    {
+        return false;
+    }
+    if let Some(after_cloud) = rest.strip_prefix("cloud") {
+        return after_cloud.is_empty()
+            || after_cloud
+                .strip_prefix('-')
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+    }
+    let rest = rest.strip_prefix('x').unwrap_or(rest);
+    rest.starts_with(|c: char| c.is_ascii_digit())
         && rest.bytes().all(|b| b.is_ascii_digit() || b == b'-')
 }
 
@@ -2539,6 +6092,107 @@ mod tests {
         assert!(is_media_part("20261203-191500-x4.png.part"));
         assert!(is_media_part("20261203-191500-x2-3.png.part"));
         assert!(!is_media_part("20261203-191500-x.png.part"));
+        assert!(is_media_part("20261203-191500-cloud.png.part"));
+        assert!(is_media_part("20261203-191500-cloud-2.png.part"));
+        assert!(!is_media_part("20261203-191500-cloud-.png.part"));
+        assert!(is_media_part("20261213-191500-42.mp4.part"));
+        assert!(is_media_part("20261213-191500-cloud.mp4.part"));
+        assert!(!is_media_part("clip.mp4.part"));
+    }
+
+    #[tokio::test]
+    async fn cloud_stato_e_controlli_richieste() {
+        let dir = std::env::temp_dir().join(format!("media-cloud-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Arc::new(Core::new(&dir).unwrap());
+        let providers = vec![
+            Provider {
+                id: "openai-test".into(),
+                name: "OpenAI".into(),
+                kind: providers::ProviderKind::OpenaiCompatible,
+                base_url: "https://api.openai.com/v1".into(),
+                models: Vec::new(),
+            },
+            Provider {
+                id: "google-test".into(),
+                name: "Google AI Studio".into(),
+                kind: providers::ProviderKind::OpenaiCompatible,
+                base_url: "https://generativelanguage.googleapis.com/v1beta/openai".into(),
+                models: vec![providers::CloudModel {
+                    id: "models/gemini-2.5-flash-image".into(),
+                    name: "Gemini 2.5 Flash Image".into(),
+                    context_length: None,
+                    max_output_tokens: None,
+                    input_price: None,
+                    output_price: None,
+                }],
+            },
+            Provider {
+                id: "other-test".into(),
+                name: "Altro".into(),
+                kind: providers::ProviderKind::OpenaiCompatible,
+                base_url: "https://openrouter.ai/api/v1".into(),
+                models: Vec::new(),
+            },
+        ];
+        core.store_providers(&providers).unwrap();
+        {
+            let mut keys = secrets::TEST_KEYS.lock().unwrap();
+            keys.push(("openai-test".into(), "sk-test".into()));
+            keys.push(("google-test".into(), "AIza-test".into()));
+        }
+
+        let status = core.media_status().await;
+        // Solo OpenAI e Google compaiono tra i provider cloud per le immagini.
+        assert_eq!(status.cloud_providers.len(), 2);
+        assert_eq!(status.cloud_providers[0].service, CloudMediaService::Google);
+        assert!(status.cloud_providers[0].has_key);
+        assert_eq!(status.cloud_providers[1].service, CloudMediaService::OpenAi);
+
+        // Creazione cloud valida.
+        let req = core
+            .checked_image_request(&ImageRequest {
+                provider_id: Some("openai-test".into()),
+                model: "gpt-image-2.5-flare".into(),
+                prompt: "un bosco d'autunno".into(),
+                count: 20,
+                cloud_format: Some("1024x1024".into()),
+                cloud_quality: Some("medium".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(req.count, cloud_images::MAX_CLOUD_IMAGES);
+        assert!(req.seed.is_none());
+
+        // Upscale non ammesso nel cloud.
+        let err = core
+            .checked_image_request(&ImageRequest {
+                provider_id: Some("openai-test".into()),
+                mode: EditMode::Upscale,
+                ..Default::default()
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("locale"), "{err}");
+
+        // Inpaint non ammesso con Google Gemini.
+        let err = core
+            .checked_image_request(&ImageRequest {
+                provider_id: Some("google-test".into()),
+                mode: EditMode::Inpaint,
+                prompt: "un fiore".into(),
+                ..Default::default()
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Google Gemini"), "{err}");
+
+        {
+            let mut keys = secrets::TEST_KEYS.lock().unwrap();
+            keys.retain(|(id, _)| id != "openai-test" && id != "google-test");
+        }
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Un nucleo in una cartella di prova, con i file finti (della
@@ -2869,6 +6523,7 @@ mod tests {
                 user: false,
                 reference: m.reference,
                 mask_strength: m.mask_strength,
+                video: m.video,
             }
         };
         let models = vec![
@@ -2879,8 +6534,22 @@ mod tests {
             info("qwen-image-q8_0", Fit::Gpu),
             // Veloce, ma non serve a creare.
             info("realesrgan-x4plus", Fit::Gpu),
+            info("wan22-ti2v-5b-q4_k_m", Fit::Gpu),
+            info("wan22-t2v-a14b-q4_k_m", Fit::Offload),
         ];
         assert_eq!(recommended_model(&models), Some("z-image-turbo-q8_0"));
+        assert_eq!(
+            recommended_for(&models, ModelUse::CreateVideo),
+            Some("wan22-ti2v-5b-q4_k_m")
+        );
+        let big_gpu = vec![
+            info("wan22-ti2v-5b-q8_0", Fit::Gpu),
+            info("wan22-t2v-a14b-q4_k_m", Fit::Gpu),
+        ];
+        assert_eq!(
+            recommended_for(&big_gpu, ModelUse::CreateVideo),
+            Some("wan22-t2v-a14b-q4_k_m")
+        );
         assert_eq!(
             recommended_for(&models, ModelUse::Upscale),
             Some("realesrgan-x4plus")
@@ -3094,5 +6763,563 @@ mod tests {
             running.stop().await;
         }
         drop(core);
+    }
+
+    #[tokio::test]
+    async fn salvataggio_e_eliminazione_video_in_galleria() {
+        let dir = std::env::temp_dir().join(format!("media-video-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Arc::new(Core::new(&dir).unwrap());
+        let model = diffusion::catalog_model("wan22-ti2v-5b-q4_k_m")
+            .unwrap()
+            .spec();
+        let req = ImageRequest {
+            model: model.id.clone(),
+            prompt: "onde al tramonto".into(),
+            width: 128,
+            height: 96,
+            count: 1,
+            mode: EditMode::CreateVideo,
+            fps: Some(24),
+            video_frames: Some(5),
+            duration_secs: Some(1),
+            ..Default::default()
+        };
+        // Costruisce un finto AVI con 2 fotogrammi PNG (come `sd-server`).
+        let mk_png = |r, g, b| {
+            picture::encode_png(&Rgba {
+                width: 128,
+                height: 96,
+                pixels: [r, g, b, 255].repeat(128 * 96),
+            })
+            .unwrap()
+        };
+        let f1 = mk_png(220, 40, 40);
+        let f2 = mk_png(40, 80, 220);
+        let mut movi = b"movi".to_vec();
+        for f in [&f1, &f2] {
+            movi.extend_from_slice(b"00dc");
+            movi.extend_from_slice(&(f.len() as u32).to_le_bytes());
+            movi.extend_from_slice(f);
+            if f.len() & 1 == 1 {
+                movi.push(0);
+            }
+        }
+        let mut avi_body = b"AVI LIST".to_vec();
+        avi_body.extend_from_slice(&(movi.len() as u32).to_le_bytes());
+        avi_body.extend_from_slice(&movi);
+        let mut avi = b"RIFF".to_vec();
+        avi.extend_from_slice(&(avi_body.len() as u32).to_le_bytes());
+        avi.extend_from_slice(&avi_body);
+
+        // Registra il lavoro finto per ricevere il risultato.
+        core.media.jobs.lock().unwrap().push(MediaJob {
+            info: MediaJobInfo {
+                id: 99,
+                phase: JobPhase::Running,
+                request: req.clone(),
+                model_name: model.display_name.clone(),
+                origin: "local".into(),
+                stage: "encoding".into(),
+                image: 0,
+                step: 0,
+                steps: 0,
+                elapsed_secs: 0.0,
+                estimate_secs: None,
+                error: None,
+                memory_choice: None,
+                results: Vec::new(),
+                preview_rev: 0,
+                offload: false,
+                freed_gpu: false,
+                notice: None,
+                progress_percent: None,
+            },
+            cancel: Arc::new(Cancel::default()),
+            preview: None,
+            started: None,
+        });
+
+        core.save_local_video(99, &model, &req, 42, 20, 5.0, 24, avi)
+            .await
+            .unwrap();
+        let items = core.media_items().unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "video");
+        assert_eq!((items[0].width, items[0].height), (128, 96));
+        assert!(items[0].exists);
+        let thumb = core.media_item_thumbnail(items[0].id).unwrap();
+        assert!(picture::is_png(&thumb));
+        core.delete_media_item(items[0].id).unwrap();
+        assert!(core.media_items().unwrap().is_empty());
+        assert!(!Path::new(&items[0].path).exists());
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn modifica_video_controlli_locali_e_cloud() {
+        let (core, dir) = core_with_models(
+            "video-edit-checks",
+            &[
+                "realesrgan-x4plus",
+                "wan21-vace-1.3b-q4_k_m",
+                "wan22-ti2v-5b-q4_k_m",
+            ],
+        );
+        // Crea una sequenza di PNG (valida come video sorgente su tutte le piattaforme).
+        let seq_dir = dir.join("clip-src");
+        let frames = vec![
+            Rgba {
+                width: 320,
+                height: 180,
+                pixels: [200, 40, 40, 255].repeat(320 * 180),
+            };
+            17
+        ];
+        video::save_png_sequence(&seq_dir, &frames).unwrap();
+        let src = seq_dir.to_string_lossy().into_owned();
+
+        // Probe metadati video sorgente.
+        let info = core.media_source_video_info(&src).unwrap();
+        assert_eq!((info.width, info.height, info.frame_count), (320, 180, 17));
+
+        // 1. Ingrandisci video ×2 con Real-ESRGAN.
+        let up = core
+            .checked_image_request(&ImageRequest {
+                mode: EditMode::UpscaleVideo,
+                source_video: Some(src.clone()),
+                scale: 2,
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(up.model, "realesrgan-x4plus");
+        assert_eq!((up.width, up.height, up.scale), (640, 360, 2));
+        assert_eq!(up.video_frames, Some(17));
+
+        // 2. Cambia stile con Wan 2.1 VACE: richiede prompt e imposta vace_strength.
+        assert!(
+            core.checked_image_request(&ImageRequest {
+                mode: EditMode::EditVideo,
+                source_video: Some(src.clone()),
+                ..Default::default()
+            })
+            .is_err()
+        );
+        let styled = core
+            .checked_image_request(&ImageRequest {
+                mode: EditMode::EditVideo,
+                source_video: Some(src.clone()),
+                prompt: "in stile acquerello".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(styled.model, "wan21-vace-1.3b-q4_k_m");
+        assert_eq!(styled.video_frames, Some(17));
+        assert_eq!(styled.strength, Some(0.85));
+
+        // 3. Continua video con Wan 2.2 TI2V 5B (o VACE): allinea i fotogrammi a 4n+1.
+        let ext = core
+            .checked_image_request(&ImageRequest {
+                mode: EditMode::ExtendVideo,
+                source_video: Some(src.clone()),
+                prompt: "la telecamera avanza lentamente".into(),
+                duration_secs: Some(3),
+                ..Default::default()
+            })
+            .unwrap();
+        assert!(ext.model == "wan22-ti2v-5b-q4_k_m" || ext.model == "wan21-vace-1.3b-q4_k_m");
+        let ext_frames = ext.video_frames.unwrap();
+        assert!(ext_frames >= 5 && (ext_frames - 1).is_multiple_of(4));
+
+        // 4. Consigliato per EditVideo presente nello stato.
+        let status = core.media_status().await;
+        assert!(status.recommended_by_use.contains_key("editVideo"));
+
+        // 5. Nel cloud l'ingrandimento video è rifiutato con messaggio chiaro.
+        let openai = Provider {
+            id: "openai-vedit".into(),
+            name: "OpenAI".into(),
+            kind: providers::ProviderKind::OpenaiCompatible,
+            base_url: "https://api.openai.com/v1".into(),
+            models: Vec::new(),
+        };
+        core.store_providers(&[openai]).unwrap();
+        {
+            let mut keys = secrets::TEST_KEYS.lock().unwrap();
+            keys.push(("openai-vedit".into(), "sk-test".into()));
+        }
+        let err = core
+            .checked_image_request(&ImageRequest {
+                mode: EditMode::UpscaleVideo,
+                provider_id: Some("openai-vedit".into()),
+                source_video: Some(src.clone()),
+                scale: 2,
+                ..Default::default()
+            })
+            .unwrap_err();
+        assert!(err.to_string().contains("solo in locale"));
+
+        // 6. Modifica stile e Continua nel cloud passano i controlli.
+        let cloud_edit = core
+            .checked_image_request(&ImageRequest {
+                mode: EditMode::EditVideo,
+                provider_id: Some("openai-vedit".into()),
+                source_video: Some(src.clone()),
+                prompt: "notturno con neon".into(),
+                cloud_video_id: Some("vid_abc".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(cloud_edit.cloud_video_id.as_deref(), Some("vid_abc"));
+        assert_eq!(cloud_edit.model, "sora-2");
+
+        secrets::TEST_KEYS
+            .lock()
+            .unwrap()
+            .retain(|(id, _)| id != "openai-vedit");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strumenti_immagini_target_controlli_e_api_locale() {
+        let (core, dir) = core_with_models("phase6-tools", &["z-image-turbo-q4_k"]);
+        let conv = core.create_conversation().unwrap();
+        let granted = dir.join("concessa");
+        std::fs::create_dir_all(&granted).unwrap();
+        let outside = dir.join("fuori.png");
+        let inside_img = png_file(&granted, "foto.png", 64, 64);
+        let _ = std::fs::copy(&inside_img, &outside).unwrap();
+
+        // Senza stable-diffusion.cpp installato né cloud scelto, gli strumenti non si offrono.
+        assert!(core.media_tool_defs().is_empty());
+
+        // Con un eseguibile finto di sd-server, gli strumenti locali sono offerti.
+        let exe_dir = dir.join("bin/stable-diffusion.cpp/b1-vulkan");
+        std::fs::create_dir_all(&exe_dir).unwrap();
+        let exe_name = if cfg!(windows) {
+            "sd-server.exe"
+        } else {
+            "sd-server"
+        };
+        std::fs::write(exe_dir.join(exe_name), b"").unwrap();
+        let defs = core.media_tool_defs();
+        assert_eq!(defs.len(), 2);
+        assert!(!core.media_tool_is_cloud(false));
+        assert!(!core.media_tool_is_cloud(true));
+
+        // API locale: elenca il modello pronto e rifiuta i nomi cloud.
+        let api_models = core.api_media_models();
+        assert_eq!(api_models.len(), 1);
+        assert_eq!(api_models[0].id, "z-image-turbo-q4_k");
+        assert_eq!(core.classify_api_media_model(None), ApiMediaModelKind::Auto);
+        assert_eq!(
+            core.classify_api_media_model(Some("auto")),
+            ApiMediaModelKind::Auto
+        );
+        assert_eq!(
+            core.classify_api_media_model(Some("z-image-turbo-q4_k")),
+            ApiMediaModelKind::Local("z-image-turbo-q4_k".into())
+        );
+        assert_eq!(
+            core.classify_api_media_model(Some("openai/gpt-image-1")),
+            ApiMediaModelKind::Cloud
+        );
+        assert_eq!(
+            core.classify_api_media_model(Some("dall-e-3")),
+            ApiMediaModelKind::Cloud
+        );
+        assert_eq!(
+            core.classify_api_media_model(Some("inesistente")),
+            ApiMediaModelKind::Unknown
+        );
+
+        // Formati e dimensioni API.
+        assert_eq!(parse_api_size("auto").unwrap(), None);
+        assert_eq!(parse_api_size("1024x768").unwrap(), Some((1024, 768)));
+        assert!(parse_api_size("32x32").is_err());
+        assert_eq!(
+            parse_image_format("portrait")
+                .unwrap()
+                .to_cloud_format(CloudMediaService::OpenAi),
+            Some("1024x1536".into())
+        );
+        assert_eq!(
+            parse_image_format("landscape")
+                .unwrap()
+                .to_cloud_format(CloudMediaService::Google),
+            Some("4:3".into())
+        );
+
+        // Precheck: prompt mancante, formato invalido, percorso fuori dalle cartelle concesse.
+        let settings = ToolSettings::default();
+        let folders = vec![granted.clone()];
+        let empty_prompt = ToolCall {
+            id: "1".into(),
+            name: tools::CREATE_IMAGE.into(),
+            arguments: serde_json::json!({ "prompt": "   " }),
+        };
+        assert!(
+            core.precheck_media_tool(conv.id, &empty_prompt, &settings, &folders)
+                .is_some()
+        );
+        let bad_fmt = ToolCall {
+            id: "2".into(),
+            name: tools::CREATE_IMAGE.into(),
+            arguments: serde_json::json!({ "prompt": "un pino", "format": "enorme" }),
+        };
+        assert!(
+            core.precheck_media_tool(conv.id, &bad_fmt, &settings, &folders)
+                .is_some()
+        );
+        let outside_call = ToolCall {
+            id: "3".into(),
+            name: tools::EDIT_IMAGE.into(),
+            arguments: serde_json::json!({ "image": "../fuori.png", "prompt": "notte" }),
+        };
+        assert!(
+            core.precheck_media_tool(conv.id, &outside_call, &settings, &folders)
+                .is_some()
+        );
+        // File dentro la cartella concessa passa il precheck.
+        let inside_call = ToolCall {
+            id: "4".into(),
+            name: tools::EDIT_IMAGE.into(),
+            arguments: serde_json::json!({ "image": "foto.png", "prompt": "notte" }),
+        };
+        assert!(
+            core.precheck_media_tool(conv.id, &inside_call, &settings, &folders)
+                .is_none()
+        );
+        // Anche una voce della galleria (`media:<id>`) e `latest` passano il precheck.
+        let gal_id = core
+            .store()
+            .add_media_item(&NewMediaItem {
+                kind: "image",
+                path: &inside_img,
+                prompt: "pino",
+                negative_prompt: "",
+                model_id: "z-image-turbo-q4_k",
+                model_name: "Z-Image Turbo Q4_K",
+                origin: "local",
+                seed: Some(1),
+                width: 64,
+                height: 64,
+                request: &serde_json::json!({}),
+            })
+            .unwrap();
+        let gallery_call = ToolCall {
+            id: "5".into(),
+            name: tools::EDIT_IMAGE.into(),
+            arguments: serde_json::json!({ "image": format!("media:{gal_id}"), "prompt": "pioggia" }),
+        };
+        assert!(
+            core.precheck_media_tool(conv.id, &gallery_call, &settings, &[])
+                .is_none()
+        );
+
+        // Con un provider cloud scelto nelle impostazioni, gli strumenti diventano cloud
+        // e la richiesta di conferma lo segnala chiaramente.
+        let openai = Provider {
+            id: "openai-tool-test".into(),
+            name: "OpenAI".into(),
+            kind: providers::ProviderKind::OpenaiCompatible,
+            base_url: "https://api.openai.com/v1".into(),
+            models: Vec::new(),
+        };
+        core.store_providers(&[openai]).unwrap();
+        {
+            let mut keys = secrets::TEST_KEYS.lock().unwrap();
+            keys.push(("openai-tool-test".into(), "sk-test".into()));
+        }
+        let mut ms = core.media_settings();
+        ms.tool_provider_id = Some("openai-tool-test".into());
+        ms.tool_cloud_model = Some("gpt-image-1".into());
+        core.set_media_settings(&ms).unwrap();
+        assert!(core.media_tool_is_cloud(false));
+        assert!(core.media_tool_is_cloud(true));
+        let create_call = ToolCall {
+            id: "6".into(),
+            name: tools::CREATE_IMAGE.into(),
+            arguments: serde_json::json!({ "prompt": "un pino alpino" }),
+        };
+        let summary = core.media_tool_summary(&create_call);
+        assert!(summary.contains("OpenAI") && summary.contains("al cloud"));
+
+        secrets::TEST_KEYS
+            .lock()
+            .unwrap()
+            .retain(|(id, _)| id != "openai-tool-test");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn strumento_create_image_cloud_chiede_sempre_conferma_e_salva_in_chat_e_galleria() {
+        use base64::Engine;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Server HTTP finto che risponde sia alle immagini OpenAI sia a /chat/completions.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let png = picture::encode_png(&Rgba {
+            width: 8,
+            height: 8,
+            pixels: vec![120; 8 * 8 * 4],
+        })
+        .unwrap();
+        let png_b64 = base64::engine::general_purpose::STANDARD.encode(&png);
+        let server = tokio::spawn(async move {
+            let mut chat_round = 0usize;
+            for _ in 0..4 {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = vec![0u8; 65536];
+                let n = socket.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.contains("/images/generations") {
+                    let body = serde_json::json!({
+                        "data": [{ "b64_json": png_b64 }]
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                } else {
+                    chat_round += 1;
+                    let sse = if chat_round == 1 {
+                        let chunk = serde_json::json!({
+                            "choices": [{
+                                "delta": {
+                                    "tool_calls": [{
+                                        "index": 0,
+                                        "id": "call_img_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "create_image",
+                                            "arguments": "{\"prompt\":\"un pino nella neve\",\"format\":\"square\"}"
+                                        }
+                                    }]
+                                },
+                                "finish_reason": null
+                            }]
+                        });
+                        format!(
+                            "data: {chunk}\n\ndata: {{\"choices\":[{{\"delta\":{{}},\"finish_reason\":\"tool_calls\"}}]}}\n\ndata: [DONE]\n\n"
+                        )
+                    } else {
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"Ecco il tuo pino!\"},\"finish_reason\":null}]}\n\ndata: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_string()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sse}",
+                        sse.len()
+                    );
+                    let _ = socket.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let dir = std::env::temp_dir().join(format!("media-tool-e2e-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let core = Arc::new(Core::new(&dir).unwrap());
+        let provider = Provider {
+            id: "openai-e2e".into(),
+            name: "OpenAI".into(),
+            kind: providers::ProviderKind::OpenaiCompatible,
+            base_url: format!("http://{addr}/v1"),
+            models: vec![providers::CloudModel {
+                id: "gpt-mock".into(),
+                name: "GPT Mock".into(),
+                context_length: None,
+                max_output_tokens: None,
+                input_price: None,
+                output_price: None,
+            }],
+        };
+        core.store_providers(&[provider]).unwrap();
+        {
+            let mut keys = secrets::TEST_KEYS.lock().unwrap();
+            keys.push(("openai-e2e".into(), "sk-test".into()));
+        }
+        let mut ms = core.media_settings();
+        ms.tool_provider_id = Some("openai-e2e".into());
+        ms.tool_cloud_model = Some("gpt-image-1".into());
+        core.set_media_settings(&ms).unwrap();
+
+        let conv = core.create_conversation().unwrap();
+        // Anche con PermissionLevel::All, un modello immagini cloud DEVE chiedere conferma (ADR 0040).
+        core.set_conversation_tools(
+            conv.id,
+            &ToolSettings {
+                permission: PermissionLevel::All,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let mut asked = Vec::new();
+        let mut media_events = Vec::new();
+        let core_answer = core.clone();
+        let model = ModelRef::Cloud {
+            provider_id: "openai-e2e".into(),
+            model: "gpt-mock".into(),
+        };
+        let outcome = core
+            .send_message(
+                conv.id,
+                "Disegnami un pino nella neve",
+                &[],
+                &local::SamplingParams::default(),
+                "",
+                &model,
+                |event| match event {
+                    ChatEvent::ToolRequest { id, summary, .. } => {
+                        asked.push(summary);
+                        // Rispondiamo "Always" per verificare che non alzi/memorizzi il cloud.
+                        core_answer.answer_tool_request(&id, Approval::Always);
+                    }
+                    ChatEvent::Media { id } => media_events.push(id),
+                    _ => {}
+                },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(asked.len(), 1);
+        assert!(asked[0].contains("OpenAI") && asked[0].contains("al cloud"));
+        assert_eq!(media_events.len(), 1);
+        assert_eq!(
+            outcome
+                .assistant_message
+                .as_ref()
+                .map(|m| m.content.as_str()),
+            Some("Ecco il tuo pino!")
+        );
+
+        // L'immagine è in galleria e collegata al messaggio `tool` in chat.
+        let gallery = core.media_items().unwrap();
+        assert_eq!(gallery.len(), 1);
+        assert_eq!(gallery[0].id, media_events[0]);
+        assert_eq!(gallery[0].width, 8);
+        assert_eq!(gallery[0].height, 8);
+
+        let msgs = core.messages(conv.id).unwrap();
+        let tool_msg = msgs.iter().find(|m| m.role == "tool").unwrap();
+        assert_eq!(tool_msg.tool_name.as_deref(), Some("create_image"));
+        assert!(!tool_msg.is_error);
+        assert_eq!(tool_msg.media_ids, vec![gallery[0].id]);
+
+        server.abort();
+        secrets::TEST_KEYS
+            .lock()
+            .unwrap()
+            .retain(|(id, _)| id != "openai-e2e");
+        drop(core);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

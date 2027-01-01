@@ -24,7 +24,8 @@ use app_core::local::{LoadParams, Preset, SamplingParams};
 use app_core::mcp::{McpServerConfig, McpToolInfo};
 use app_core::mcp_oauth::{LoginStart, OAuthStatus};
 use app_core::media::{
-    ImageRequest, MediaActivity, MediaItem, MediaSettings, MediaStatus, SdUpdate, UserModelKind,
+    CloudMediaModel, ImageRequest, MediaActivity, MediaItem, MediaSettings, MediaStatus, SdUpdate,
+    UserModelKind,
 };
 use app_core::models::ModelInfo;
 use app_core::named_presets::NamedPreset;
@@ -317,6 +318,10 @@ pub(crate) enum StreamEvent {
         to: String,
         reason: String,
     },
+    /// Uno strumento ha creato o modificato un'immagine in galleria (ADR 0040).
+    Media {
+        id: i64,
+    },
 }
 
 impl From<ChatEvent> for StreamEvent {
@@ -339,6 +344,7 @@ impl From<ChatEvent> for StreamEvent {
             ChatEvent::ModelSwitch { from, to, reason } => {
                 StreamEvent::ModelSwitch { from, to, reason }
             }
+            ChatEvent::Media { id } => StreamEvent::Media { id },
         }
     }
 }
@@ -1161,8 +1167,13 @@ fn dismiss_whisper_download(core: CoreState<'_>, id: String) {
 }
 
 #[tauri::command(async)]
-fn add_whisper_model(core: CoreState<'_>, path: String) -> CmdResult<()> {
-    core.add_whisper_model(&path).map_err(text)
+fn add_whisper_model(
+    core: CoreState<'_>,
+    path: String,
+    engine: Option<app_core::whisper::ModelEngine>,
+) -> CmdResult<()> {
+    core.add_whisper_model_with_engine(&path, engine)
+        .map_err(text)
 }
 
 #[tauri::command]
@@ -1225,6 +1236,16 @@ async fn media_devices(core: CoreState<'_>) -> CmdResult<Vec<app_core::diffusion
     core.media_devices().await.map_err(text)
 }
 
+#[tauri::command]
+async fn refresh_media_cloud_models(
+    core: CoreState<'_>,
+    provider_id: String,
+) -> CmdResult<Vec<CloudMediaModel>> {
+    core.refresh_media_cloud_models(&provider_id)
+        .await
+        .map_err(text)
+}
+
 /// Avvia l'installazione e torna subito: avanzamento ed esito sono in
 /// `media_activity`. `latest` prende l'ultima build pubblicata.
 #[tauri::command]
@@ -1275,7 +1296,7 @@ async fn remove_media_model(core: CoreState<'_>, id: String) -> CmdResult<()> {
     core.remove_media_model(&id).await.map_err(text)
 }
 
-/// Aggiunge un modello di immagini scelto dall'utente (fase 2 dell'ADR 0040).
+/// Aggiunge un modello di immagini o video scelto dall'utente (fase 2 dell'ADR 0040).
 #[tauri::command]
 async fn add_media_model(
     core: CoreState<'_>,
@@ -1283,8 +1304,9 @@ async fn add_media_model(
     kind: UserModelKind,
     base: Option<String>,
     name: String,
+    extra_slots: Option<std::collections::BTreeMap<String, String>>,
 ) -> CmdResult<String> {
-    core.add_media_model(&path, kind, base, &name)
+    core.add_media_model_with_slots(&path, kind, base, &name, extra_slots.unwrap_or_default())
         .await
         .map_err(text)
 }
@@ -1304,6 +1326,23 @@ async fn remove_media_lora(core: CoreState<'_>, id: String) -> CmdResult<()> {
 #[tauri::command(async)]
 fn media_source_image(core: CoreState<'_>, path: String) -> CmdResult<tauri::ipc::Response> {
     core.media_source_image(&path)
+        .map(tauri::ipc::Response::new)
+        .map_err(text)
+}
+
+/// Metadati di un video scelto per Video → Modifica (dimensioni, fps, durata).
+#[tauri::command(async)]
+fn media_source_video_info(
+    core: CoreState<'_>,
+    path: String,
+) -> CmdResult<app_core::video::VideoInfo> {
+    core.media_source_video_info(&path).map_err(text)
+}
+
+/// Il video MP4 scelto per Video → Modifica, in byte, per l'anteprima in linea.
+#[tauri::command(async)]
+fn media_source_video(core: CoreState<'_>, path: String) -> CmdResult<tauri::ipc::Response> {
+    core.media_source_video(&path)
         .map(tauri::ipc::Response::new)
         .map_err(text)
 }
@@ -1412,6 +1451,80 @@ async fn remove_piper_voice(core: CoreState<'_>, id: String) -> CmdResult<()> {
     core.remove_voice(&id).await.map_err(text)
 }
 
+#[tauri::command]
+async fn add_custom_voice_model(
+    core: CoreState<'_>,
+    path: String,
+    name: String,
+    language: String,
+    speaker_id: Option<i32>,
+) -> CmdResult<app_core::voice::UserVoiceModel> {
+    core.add_custom_voice_model(&path, &name, &language, speaker_id.unwrap_or(0))
+        .await
+        .map_err(text)
+}
+
+#[tauri::command]
+async fn remove_custom_voice_model(core: CoreState<'_>, id: String) -> CmdResult<()> {
+    core.remove_custom_voice_model(&id).await.map_err(text)
+}
+
+#[tauri::command]
+async fn set_custom_cloning_model(core: CoreState<'_>, path: Option<String>) -> CmdResult<()> {
+    core.set_custom_cloning_model(path.as_deref())
+        .await
+        .map_err(text)
+}
+
+#[tauri::command]
+async fn set_custom_dictation_model(core: CoreState<'_>, path: Option<String>) -> CmdResult<()> {
+    core.set_custom_dictation_model(path.as_deref())
+        .await
+        .map_err(text)
+}
+
+#[tauri::command]
+async fn add_voice_sample_from_file(
+    core: CoreState<'_>,
+    path: String,
+    name: String,
+    language: String,
+) -> CmdResult<app_core::voice::VoiceSampleInfo> {
+    core.add_voice_sample_from_file(&path, &name, &language)
+        .await
+        .map_err(text)
+}
+
+#[tauri::command]
+async fn start_voice_sample(core: CoreState<'_>) -> CmdResult<()> {
+    core.start_voice_sample().await.map_err(text)
+}
+
+#[tauri::command]
+async fn stop_voice_sample(
+    core: CoreState<'_>,
+    name: String,
+    language: String,
+) -> CmdResult<app_core::voice::VoiceSampleInfo> {
+    core.stop_voice_sample(&name, &language).await.map_err(text)
+}
+
+#[tauri::command]
+async fn cancel_voice_sample(core: CoreState<'_>) -> CmdResult<()> {
+    core.cancel_voice_sample().await;
+    Ok(())
+}
+
+#[tauri::command]
+async fn remove_voice_sample(core: CoreState<'_>, id: String) -> CmdResult<()> {
+    core.remove_voice_sample(&id).await.map_err(text)
+}
+
+#[tauri::command]
+async fn play_voice_sample(core: CoreState<'_>, id: String) -> CmdResult<()> {
+    core.play_voice_sample(&id).await.map_err(text)
+}
+
 #[tauri::command(async)]
 async fn start_dictation(core: CoreState<'_>) -> CmdResult<()> {
     core.start_dictation().await.map_err(text)
@@ -1500,7 +1613,21 @@ fn open_microphone_privacy() -> CmdResult<()> {
             .map(|_| ())
             .map_err(text)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        // Apre il pannello audio del desktop (KDE Plasma, GNOME o PulseAudio/PipeWire).
+        for (bin, args) in [
+            ("kcmshell6", &["kcm_pulseaudio"][..]),
+            ("gnome-control-center", &["sound"][..]),
+            ("pavucontrol", &[][..]),
+        ] {
+            if std::process::Command::new(bin).args(args).spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Err("Apri le impostazioni audio del sistema.".into())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Err("Apri le impostazioni del microfono del sistema.".into())
     }
@@ -1699,18 +1826,33 @@ struct UpdateInfo {
     notes: Option<String>,
     /// Data di pubblicazione, `2026-11-20`.
     date: Option<String>,
-    /// `false` per l'exe portatile: lì non c'è un installatore da avviare,
-    /// la versione nuova si scarica a mano.
+    /// `true` se l'app può scaricare e installare l'aggiornamento da sola
+    /// (setup NSIS su Windows, AppImage su Linux).
     installable: bool,
+    /// Formato dell'installazione corrente: `"nsis"`, `"portable"`, `"appimage"` o `"system"`.
+    package_kind: &'static str,
 }
 
-/// L'app è stata installata con `setup.exe` (accanto all'eseguibile c'è il
-/// programma di disinstallazione), non è l'exe portatile.
+fn current_package_kind() -> &'static str {
+    if cfg!(target_os = "linux") {
+        if std::env::var_os("APPIMAGE").is_some() {
+            "appimage"
+        } else {
+            "system"
+        }
+    } else {
+        let nsis = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("uninstall.exe").is_file()))
+            .unwrap_or(false);
+        if nsis { "nsis" } else { "portable" }
+    }
+}
+
+/// L'app può aggiornarsi da sola: su Windows quando è installata con `setup.exe`
+/// (accanto all'eseguibile c'è `uninstall.exe`), su Linux quando gira come AppImage.
 fn installed_with_setup() -> bool {
-    std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(|dir| dir.join("uninstall.exe").is_file()))
-        .unwrap_or(false)
+    matches!(current_package_kind(), "nsis" | "appimage")
 }
 
 /// Chiede a GitHub se c'è una versione più recente di questa.
@@ -1735,6 +1877,7 @@ async fn check_update(
         notes: u.body.clone(),
         date: u.date.map(|d| d.date().to_string()),
         installable: installed_with_setup(),
+        package_kind: current_package_kind(),
     });
     if let Some(info) = &info {
         app_core::log::info(format!("disponibile la versione {}", info.version));
@@ -1768,9 +1911,11 @@ async fn install_update(
         ));
     };
     if !installed_with_setup() {
-        return Err(text(
-            "Questa è la versione portatile: scarica la nuova dalla pagina delle release.",
-        ));
+        return Err(text(if current_package_kind() == "system" {
+            "Questa installazione usa un pacchetto di sistema (.deb o .rpm): scarica la nuova versione dalla pagina delle release."
+        } else {
+            "Questa è la versione portatile: scarica la nuova dalla pagina delle release."
+        }));
     }
     let mut done = 0u64;
     let bytes = update
@@ -1848,8 +1993,8 @@ fn open_logs_folder(app: tauri::AppHandle, core: CoreState<'_>) -> CmdResult<()>
 fn is_app_page(url: &tauri::Url) -> bool {
     match (url.scheme(), url.host_str()) {
         ("tauri", _) | ("http" | "https", Some("tauri.localhost")) => true,
-        // Il server di sviluppo di Vite.
-        ("http", Some("localhost")) => cfg!(debug_assertions),
+        // Il server di sviluppo di Vite (solo sulla sua porta 1420).
+        ("http", Some("localhost")) => cfg!(debug_assertions) && url.port() == Some(1420),
         _ => false,
     }
 }
@@ -1893,7 +2038,10 @@ fn show_main(app: &AppHandle) {
     // (menu, icona, seconda copia dell'app) non parte: si crea da un altro thread.
     let app = app.clone();
     std::thread::spawn(move || {
-        match WebviewWindowBuilder::from_config(&app, &config).and_then(|b| b.build()) {
+        match WebviewWindowBuilder::from_config(&app, &config)
+            .map(|b| b.on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny))
+            .and_then(|b| b.build())
+        {
             Ok(window) => {
                 let _ = window.set_focus();
             }
@@ -2000,7 +2148,7 @@ fn create_tray(app: &AppHandle, core: &Core) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Annota dove si trova `app-server.exe`, installato accanto all'app: così
+/// Annota dove si trova `app-server`, installato accanto all'app: così
 /// l'estensione VS Code può avviarlo da sola ad app chiusa.
 fn record_server_path(data_dir: &std::path::Path) {
     let name = if cfg!(windows) {
@@ -2009,6 +2157,11 @@ fn record_server_path(data_dir: &std::path::Path) {
         "app-server"
     };
     if let Ok(exe) = std::env::current_exe() {
+        // Dentro un AppImage `current_exe()` punta a un mount temporaneo che
+        // sparisce alla chiusura: non va scritto in `install.json`.
+        if cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_some() {
+            return;
+        }
         let server = exe.with_file_name(name);
         if server.is_file() {
             let _ = app_core::instance::write_install_info(data_dir, &server);
@@ -2090,6 +2243,9 @@ pub fn run() {
         .on_window_event(|window, event| match (window.label(), event) {
             (companion::COMPANION_WINDOW, tauri::WindowEvent::Moved(position)) => {
                 companion::moved(window.app_handle(), *position);
+            }
+            (companion::COMPANION_WINDOW, tauri::WindowEvent::Focused(false)) => {
+                let _ = window.set_always_on_top(true);
             }
             // Con la scorciatoia della chat, il companion la usa solo quando
             // la finestra principale non è in primo piano.
@@ -2238,6 +2394,7 @@ pub fn run() {
             media_activity,
             set_media_settings,
             media_devices,
+            refresh_media_cloud_models,
             start_sd_install,
             dismiss_sd_install,
             check_sd_update,
@@ -2250,6 +2407,8 @@ pub fn run() {
             add_media_lora,
             remove_media_lora,
             media_source_image,
+            media_source_video_info,
+            media_source_video,
             start_image_job,
             cancel_media_job,
             dismiss_media_job,
@@ -2266,6 +2425,16 @@ pub fn run() {
             start_voice_download,
             dismiss_voice_download,
             remove_piper_voice,
+            add_custom_voice_model,
+            remove_custom_voice_model,
+            set_custom_cloning_model,
+            set_custom_dictation_model,
+            add_voice_sample_from_file,
+            start_voice_sample,
+            stop_voice_sample,
+            cancel_voice_sample,
+            remove_voice_sample,
+            play_voice_sample,
             start_dictation,
             stop_dictation,
             cancel_dictation,
@@ -2349,6 +2518,11 @@ pub fn run() {
             companion::companion_shown,
             companion::companion_send,
             companion::companion_speak,
+            companion::set_companion_voice,
+            companion::set_companion_voice_sample_file,
+            companion::stop_voice_sample_for_companion,
+            companion::set_companion_voice_piper,
+            companion::preview_companion_voice,
             companion::companion_stop,
             companion::companion_conversation,
             companion::companion_look,

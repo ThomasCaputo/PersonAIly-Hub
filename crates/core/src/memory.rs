@@ -149,7 +149,7 @@ impl Store {
         let existing: Option<i64> = self
             .conn()
             .query_row(
-                "SELECT id FROM memories WHERE scope = ?1 AND lower(text) = lower(?2)",
+                "SELECT id FROM memories WHERE scope = ?1 AND unicode_lower(text) = unicode_lower(?2)",
                 params![scope, text],
                 |row| row.get(0),
             )
@@ -351,7 +351,7 @@ pub fn tool_defs(companion: bool) -> Vec<ToolDef> {
     if companion {
         remember["scope"] = json!({
             "type": "string",
-            "enum": ["personaggio", "generale"],
+            "enum": ["personaggio", "generale", "character", "general"],
             "description": "Dove salvarlo: la tua memoria (di base) o quella generale"
         });
     }

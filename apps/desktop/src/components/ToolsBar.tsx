@@ -59,16 +59,26 @@ type BarProps = {
   onOpenSettings: () => void;
   /** Solo in chat: il menu della coda di riserva della conversazione. */
   fallback?: boolean;
+  /** Layout compatto in colonna (ispettore laterale della chat e card Impostazioni). */
+  layout?: "bar" | "stacked";
 };
 
 /** Strumenti e permessi della conversazione aperta. */
-export function ToolsBar({ settings, folderCount, disabled, onChange, onOpenSettings, fallback = false }: BarProps) {
+export function ToolsBar({
+  settings,
+  folderCount,
+  disabled,
+  onChange,
+  onOpenSettings,
+  fallback = false,
+  layout = "bar",
+}: BarProps) {
   const hint = LEVELS.find((l) => l.value === settings.permission)?.hint;
   const policy = settings.contextPolicy ?? "dropOldest";
   const policyHint = CONTEXT_POLICIES.find((p) => p.value === policy)?.hint;
-  return (
-    <div className="tools-bar">
-      <label title={folderCount === 0 ? t("Concedi prima una cartella nelle Impostazioni") : undefined}>
+  const toggles = (
+    <>
+      <label title={folderCount === 0 ? t("Concedi prima una cartella in Conoscenza & Estensioni") : undefined}>
         <input
           type="checkbox"
           checked={settings.files}
@@ -77,11 +87,6 @@ export function ToolsBar({ settings, folderCount, disabled, onChange, onOpenSett
         />
         {t("File")}
       </label>
-      {settings.files && folderCount === 0 && (
-        <button className="btn-link" onClick={onOpenSettings}>
-          {t("Concedi una cartella")}
-        </button>
-      )}
       <label title={t("Le parole cercate vengono inviate a DuckDuckGo")}>
         <input
           type="checkbox"
@@ -91,7 +96,7 @@ export function ToolsBar({ settings, folderCount, disabled, onChange, onOpenSett
         />
         {t("Ricerca web")}
       </label>
-      <label title={t("Cerca nei documenti resi consultabili in Impostazioni")}>
+      <label title={t("Cerca nei documenti resi consultabili in Conoscenza & Estensioni")}>
         <input
           type="checkbox"
           checked={settings.documents ?? false}
@@ -100,7 +105,7 @@ export function ToolsBar({ settings, folderCount, disabled, onChange, onOpenSett
         />
         {t("Documenti")}
       </label>
-      <label title={t("Istruzioni preparate per certi compiti, in Impostazioni → Skill")}>
+      <label title={t("Istruzioni preparate per certi compiti, in Conoscenza & Estensioni → Estensioni")}>
         <input
           type="checkbox"
           checked={settings.skills ?? false}
@@ -109,7 +114,7 @@ export function ToolsBar({ settings, folderCount, disabled, onChange, onOpenSett
         />
         {t("Skill")}
       </label>
-      <label title={t("Ricorda fatti e preferenze tra una conversazione e l'altra: Impostazioni → Memoria")}>
+      <label title={t("Ricorda fatti e preferenze tra una conversazione e l'altra: Conoscenza & Estensioni → Memoria")}>
         <input
           type="checkbox"
           checked={settings.memory ?? true}
@@ -118,6 +123,17 @@ export function ToolsBar({ settings, folderCount, disabled, onChange, onOpenSett
         />
         {t("Memoria")}
       </label>
+    </>
+  );
+
+  return (
+    <div className={layout === "stacked" ? "tools-bar stacked" : "tools-bar"}>
+      {layout === "stacked" ? <div className="tools-toggles">{toggles}</div> : toggles}
+      {settings.files && folderCount === 0 && (
+        <button className="btn-link" onClick={onOpenSettings}>
+          {t("Concedi una cartella")}
+        </button>
+      )}
       <McpPicker settings={settings} disabled={disabled} onChange={onChange} />
       {fallback && (
         <FallbackPicker

@@ -16,13 +16,27 @@ import {
 } from "../api";
 import { msg, t } from "../i18n";
 import { confirmAction } from "../dialogs";
+import {
+  CloudModelFields,
+  TargetToggle,
+  cloudQualitiesFor,
+  resolveCloudSelection,
+  type MediaTarget,
+} from "./MediaCloud";
 
-// Immagini → Modifica, LoRA e modelli aggiunti (fase 2 dell'ADR 0040).
+// Immagini → Modifica, LoRA e modelli aggiunti (fasi 2 e 3 dell'ADR 0040).
 
-export type EditTool = Exclude<EditMode, "create">;
+export type EditTool = Exclude<
+  EditMode,
+  "create" | "createVideo" | "upscaleVideo" | "editVideo" | "extendVideo"
+>;
 
 /** Il modulo di "Modifica". */
 export type EditForm = {
+  target: MediaTarget;
+  cloudProviderId: string | null;
+  cloudModel: string | null;
+  cloudQuality: string;
   source: string | null;
   tool: EditTool;
   prompt: string;
@@ -43,6 +57,10 @@ export const NO_EXPAND: Expand = { left: 0, top: 0, right: 0, bottom: 0 };
 
 export function emptyEditForm(previous?: Partial<EditForm>): EditForm {
   return {
+    target: "local",
+    cloudProviderId: null,
+    cloudModel: null,
+    cloudQuality: "auto",
     source: null,
     tool: "instruct",
     prompt: "",
@@ -62,8 +80,22 @@ export function emptyEditForm(previous?: Partial<EditForm>): EditForm {
 /** Il modulo di "Modifica" con le scelte di un lavoro della galleria (per "Rifai"). */
 export function editFormOf(request: Partial<ImageRequest>, seed: number | null): EditForm | null {
   const tool = request.mode;
-  if (!tool || tool === "create" || !request.sourceImage) return null;
+  if (
+    !tool ||
+    tool === "create" ||
+    tool === "createVideo" ||
+    tool === "upscaleVideo" ||
+    tool === "editVideo" ||
+    tool === "extendVideo" ||
+    !request.sourceImage
+  ) {
+    return null;
+  }
   return emptyEditForm({
+    target: request.providerId ? "cloud" : "local",
+    cloudProviderId: request.providerId ?? null,
+    cloudModel: request.providerId ? (request.model ?? null) : null,
+    cloudQuality: request.cloudQuality ?? "auto",
     source: request.sourceImage,
     tool,
     prompt: request.prompt ?? "",
@@ -84,6 +116,8 @@ const SETTING_OF: Record<ModelUse, keyof MediaSettings> = {
   editImage: "editModel",
   inpaint: "inpaintModel",
   upscale: "upscaleModel",
+  createVideo: "videoModel",
+  editVideo: "videoEditModel",
 };
 
 const USE_OF: Record<EditTool, ModelUse> = {
@@ -126,6 +160,7 @@ export function EditSection({
   form,
   setForm,
   onSettings,
+  onRefresh,
   onError,
   onChange,
 }: {
@@ -134,6 +169,7 @@ export function EditSection({
   form: EditForm;
   setForm: (form: EditForm) => void;
   onSettings: (patch: Partial<MediaSettings>) => void;
+  onRefresh: () => void;
   onError: (error: string | null) => void;
   onChange: () => void;
 }) {
@@ -146,10 +182,10 @@ export function EditSection({
 
   // L'immagine da modificare, letta dal nucleo (solo PNG e JPEG).
   useEffect(() => {
+    setUrl(null);
     setNatural(null);
     setPainted(false);
     if (!form.source) {
-      setUrl(null);
       return;
     }
     let created: string | null = null;
@@ -171,15 +207,22 @@ export function EditSection({
     };
   }, [form.source, onError]);
 
+  const isCloud = form.target === "cloud";
+  const { provider: cloudProvider, model: cloudModel } = resolveCloudSelection(
+    status,
+    form.cloudProviderId,
+    form.cloudModel,
+  );
   const use = USE_OF[form.tool];
   const models = status.models.filter((m) => m.ready && canDo(m, use));
   const model = modelFor(status, use);
 
-  if (status.active === null) {
+  if (!isCloud && status.active === null) {
     return (
       <section className="section" ref={sectionRef}>
         <h2>{t("Modifica")}</h2>
-        <div className="estimate bad">{t("Per modificare immagini installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello.")}</div>
+        <TargetToggle value={form.target} onChange={(target) => update({ target })} />
+        <div className="estimate bad">{t("Per modificare immagini in locale installa stable-diffusion.cpp (in fondo alla pagina) e scarica un modello, oppure passa a Servizio cloud.")}</div>
       </section>
     );
   }
@@ -197,8 +240,15 @@ export function EditSection({
   const expanded = natural ? [w + e.left + e.right, h + e.top + e.bottom] : null;
   const zoneReady = painted || form.maskFile !== null;
   const needsPrompt = form.tool === "instruct" || form.tool === "inpaint";
+  const cloudToolUnsupported =
+    isCloud &&
+    (form.tool === "upscale" ||
+      (cloudProvider?.service === "google" && (form.tool === "inpaint" || form.tool === "outpaint")));
+  const engineReady = isCloud
+    ? cloudProvider !== null && cloudProvider.hasKey && cloudModel !== "" && !cloudToolUnsupported
+    : model !== null;
   const ready =
-    model !== null &&
+    engineReady &&
     form.source !== null &&
     natural !== null &&
     (!needsPrompt || form.prompt.trim() !== "") &&
@@ -206,33 +256,60 @@ export function EditSection({
     (form.tool !== "outpaint" || e.left + e.right + e.top + e.bottom > 0);
 
   const start = async () => {
-    if (!model || !form.source) return;
+    if (!form.source) return;
+    if (isCloud && (!cloudProvider || !cloudModel)) return;
+    if (!isCloud && !model) return;
     onError(null);
     setBusy(true);
     try {
       const maskPng = form.tool === "inpaint" && painted ? (maskRef.current?.toDataURL("image/png") ?? null) : null;
       const upscale = form.tool === "upscale";
-      const request: ImageRequest = {
-        model: model.id,
-        prompt: upscale ? "" : form.prompt,
-        negativePrompt: model.negative && !upscale ? form.negativePrompt : "",
-        width: 0,
-        height: 0,
-        count: upscale ? 1 : form.count,
-        seed: form.randomSeed || upscale ? null : form.seed,
-        steps: null,
-        cfg: null,
-        initImage: null,
-        strength: form.tool === "inpaint" ? form.strength : null,
-        memory: "auto",
-        mode: form.tool,
-        sourceImage: form.source,
-        maskPng,
-        maskFile: maskPng ? null : form.tool === "inpaint" ? form.maskFile : null,
-        expand: form.tool === "outpaint" ? form.expand : NO_EXPAND,
-        scale: form.scale,
-        loras: upscale ? [] : form.loras,
-      };
+      const request: ImageRequest = isCloud
+        ? {
+            model: cloudModel,
+            providerId: cloudProvider!.id,
+            cloudQuality: form.cloudQuality === "auto" ? null : form.cloudQuality,
+            cloudFormat: null,
+            prompt: form.prompt,
+            negativePrompt: "",
+            width: 0,
+            height: 0,
+            count: Math.min(10, Math.max(1, form.count)),
+            seed: null,
+            steps: null,
+            cfg: null,
+            initImage: null,
+            strength: null,
+            memory: "auto",
+            mode: form.tool,
+            sourceImage: form.source,
+            maskPng,
+            maskFile: maskPng ? null : form.tool === "inpaint" ? form.maskFile : null,
+            expand: form.tool === "outpaint" ? form.expand : NO_EXPAND,
+            scale: 2,
+            loras: [],
+          }
+        : {
+            model: model!.id,
+            prompt: upscale ? "" : form.prompt,
+            negativePrompt: model!.negative && !upscale ? form.negativePrompt : "",
+            width: 0,
+            height: 0,
+            count: upscale ? 1 : form.count,
+            seed: form.randomSeed || upscale ? null : form.seed,
+            steps: null,
+            cfg: null,
+            initImage: null,
+            strength: form.tool === "inpaint" ? form.strength : null,
+            memory: "auto",
+            mode: form.tool,
+            sourceImage: form.source,
+            maskPng,
+            maskFile: maskPng ? null : form.tool === "inpaint" ? form.maskFile : null,
+            expand: form.tool === "outpaint" ? form.expand : NO_EXPAND,
+            scale: form.scale,
+            loras: upscale ? [] : form.loras,
+          };
       await api.startImageJob(request);
     } catch (err) {
       onError(String(err));
@@ -246,11 +323,14 @@ export function EditSection({
     editImage: t("per modificare a parole"),
     inpaint: t("per rifare una zona"),
     upscale: t("per ingrandire"),
+    createVideo: t("per creare video"),
+    editVideo: t("per modificare video"),
   };
 
   return (
     <section className="section" ref={sectionRef}>
       <h2>{t("Modifica")}</h2>
+      <TargetToggle value={form.target} onChange={(target) => update({ target })} />
       <div className="field">
         <span className="row">
           <span>{t("Immagine da modificare")}</span>
@@ -277,7 +357,31 @@ export function EditSection({
         </div>
       </div>
 
-      {model === null ? (
+      {isCloud ? (
+        <>
+          <CloudModelFields
+            idPrefix="edit"
+            status={status}
+            provider={cloudProvider}
+            model={cloudModel}
+            sendsImage={true}
+            onSelect={(cloudProviderId, cloudModel) => update({ cloudProviderId, cloudModel, cloudQuality: "auto" })}
+            onSettings={onSettings}
+            onRefresh={onRefresh}
+            onError={onError}
+          />
+          {form.tool === "upscale" && (
+            <div className="estimate bad">
+              {t("L'ingrandimento ×2 o ×4 è disponibile solo in locale (con Real-ESRGAN).")}
+            </div>
+          )}
+          {cloudProvider?.service === "google" && (form.tool === "inpaint" || form.tool === "outpaint") && (
+            <div className="estimate bad">
+              {t("Google Gemini modifica solo a parole: per rifare una zona o allargare la tela usa un modello locale o OpenAI.")}
+            </div>
+          )}
+        </>
+      ) : model === null ? (
         <div className="estimate bad">{t("Scarica un modello {use} (qui sotto, in Modelli).", { use: useLabel[use] })}</div>
       ) : (
         models.length > 1 && (
@@ -300,6 +404,7 @@ export function EditSection({
 
       {url && form.tool === "inpaint" && (
         <MaskPainter
+          key={form.source ?? "none"}
           url={url}
           canvasRef={maskRef}
           onSize={(size) => setNatural(size)}
@@ -409,13 +514,13 @@ export function EditSection({
           />
         </div>
       )}
-      {model?.negative && form.tool !== "upscale" && (
+      {!isCloud && model?.negative && form.tool !== "upscale" && (
         <div className="field">
           <label htmlFor="edit-negative">{t("Cosa evitare")}</label>
           <input id="edit-negative" value={form.negativePrompt} onChange={(ev) => update({ negativePrompt: ev.target.value })} />
         </div>
       )}
-      {form.tool === "inpaint" && model && (
+      {!isCloud && form.tool === "inpaint" && model && (
         <div className="field">
           <span className="row">
             <label htmlFor="edit-strength">{t("Quanto cambiare la zona")}</label>
@@ -433,7 +538,7 @@ export function EditSection({
           <span className="dim note">{t("Al 100% la zona si rifà da capo; più in basso tiene forme e colori di prima.")}</span>
         </div>
       )}
-      {form.tool !== "upscale" && (
+      {form.tool !== "upscale" && !cloudToolUnsupported && (
         <>
           <div className="row media-numbers">
             <div className="field">
@@ -442,17 +547,39 @@ export function EditSection({
                 id="edit-count"
                 type="number"
                 min={1}
-                max={100}
-                value={form.count}
-                onChange={(ev) => update({ count: Math.max(1, Number(ev.target.value) || 1) })}
+                max={isCloud ? 10 : 100}
+                value={isCloud ? Math.min(10, form.count) : form.count}
+                onChange={(ev) => update({ count: Math.max(1, Math.min(isCloud ? 10 : 100, Number(ev.target.value) || 1)) })}
               />
             </div>
+            {isCloud && cloudProvider && (
+              <div className="field">
+                <label htmlFor="edit-cloud-quality">
+                  {cloudProvider.service === "openAi" ? t("Qualità") : t("Risoluzione")}
+                </label>
+                <select
+                  id="edit-cloud-quality"
+                  value={form.cloudQuality}
+                  onChange={(ev) => update({ cloudQuality: ev.target.value })}
+                >
+                  {cloudQualitiesFor(cloudProvider.service).map((q) => (
+                    <option key={q.id} value={q.id}>
+                      {t(q.label)}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
-          <SeedField randomSeed={form.randomSeed} seed={form.seed} onChange={(patch) => update(patch)} />
-          <LoraPicker loras={status.settings.loras} value={form.loras} onChange={(loras) => update({ loras })} />
+          {!isCloud && (
+            <>
+              <SeedField randomSeed={form.randomSeed} seed={form.seed} onChange={(patch) => update(patch)} />
+              <LoraPicker loras={status.settings.loras} value={form.loras} onChange={(loras) => update({ loras })} />
+            </>
+          )}
         </>
       )}
-      {form.tool === "instruct" && model && !model.reference && (
+      {!isCloud && form.tool === "instruct" && model && !model.reference && (
         <span className="dim note block">{t("Questo modello non riceve l'immagine come riferimento: il risultato può allontanarsi molto.")}</span>
       )}
       <div className="row">
@@ -725,7 +852,16 @@ function OutpaintPreview({
 const KIND_LABEL: Record<UserModelKind, string> = {
   sd1: msg("Stable Diffusion 1.x (un file)"),
   sdxl: msg("SDXL o derivato (un file)"),
-  variant: msg("Variante di un modello del catalogo"),
+  variant: msg("Variante di un modello del catalogo (immagini o video)"),
+};
+
+const SLOT_LABEL: Record<string, string> = {
+  vae: "VAE",
+  t5xxl: "T5-XXL (text encoder)",
+  llm: "LLM (text encoder)",
+  clip_l: "CLIP-L",
+  clip_g: "CLIP-G",
+  high_noise_diffusion_model: "High-noise diffusion model",
 };
 
 /** "Aggiungi un modello…" e i LoRA. */
@@ -736,27 +872,74 @@ export function UserFilesSection({
   status: MediaStatus;
   act: (action: () => Promise<unknown>) => Promise<void>;
 }) {
-  const [adding, setAdding] = useState<{ path: string; kind: UserModelKind; base: string; name: string } | null>(null);
+  const [adding, setAdding] = useState<{
+    path: string;
+    kind: UserModelKind;
+    base: string;
+    name: string;
+    extraSlots: Record<string, string>;
+  } | null>(null);
   const [working, setWorking] = useState(false);
-  const bases = status.models.filter((m) => !m.user && m.uses.some((u) => u === "createImage" || u === "editImage"));
+  const bases = status.models.filter((m) => !m.user);
+  const imageBases = bases.filter((m) => !m.uses.some((u) => u === "createVideo" || u === "editVideo"));
+  const videoBases = bases.filter((m) => m.uses.some((u) => u === "createVideo" || u === "editVideo"));
 
   const pickModel = async () => {
     const picked = await open({
       title: t("Scegli il file del modello"),
-      filters: [{ name: t("Modelli"), extensions: ["safetensors", "gguf", "ckpt", "sft"] }],
+      filters: [{ name: t("Modelli"), extensions: ["safetensors", "gguf", "ckpt", "sft", "pth"] }],
     });
     if (typeof picked !== "string") return;
     const name = fileName(picked).replace(/\.[^.]+$/, "");
-    setAdding({ path: picked, kind: "sdxl", base: bases[0]?.id ?? "", name });
+    const looksVideo = /wan|vace|ltx|video|i2v|t2v/i.test(name);
+    setAdding({
+      path: picked,
+      kind: looksVideo && videoBases.length > 0 ? "variant" : "sdxl",
+      base: (looksVideo && videoBases[0]?.id) || bases[0]?.id || "",
+      name,
+      extraSlots: {},
+    });
+  };
+
+  const pickSlotFile = async (slot: string) => {
+    const picked = await open({
+      title: t("Scegli il file per {slot}", { slot: SLOT_LABEL[slot] ?? slot }),
+      filters: [{ name: t("Modelli"), extensions: ["safetensors", "gguf", "ckpt", "sft"] }],
+    });
+    if (typeof picked !== "string") return;
+    setAdding((prev) => (prev ? { ...prev, extraSlots: { ...prev.extraSlots, [slot]: picked } } : prev));
+  };
+
+  const clearSlotFile = (slot: string) => {
+    setAdding((prev) => {
+      if (!prev) return prev;
+      const next = { ...prev.extraSlots };
+      delete next[slot];
+      return { ...prev, extraSlots: next };
+    });
   };
 
   const addModel = async () => {
     if (!adding) return;
     setWorking(true);
-    await act(() => api.addMediaModel(adding.path, adding.kind, adding.kind === "variant" ? adding.base : null, adding.name));
+    await act(() =>
+      api.addMediaModel(
+        adding.path,
+        adding.kind,
+        adding.kind === "variant" ? adding.base : null,
+        adding.name,
+        adding.kind === "variant" ? adding.extraSlots : undefined,
+      ),
+    );
     setWorking(false);
     setAdding(null);
   };
+
+  const selectedBase = adding?.kind === "variant" ? bases.find((m) => m.id === adding.base) ?? null : null;
+  const secondarySlots =
+    selectedBase?.files.filter(
+      (f) => f.slot && f.slot !== "diffusion_model" && f.slot !== "model" && f.slot !== "upscale_model",
+    ) ?? [];
 
   const pickLora = async () => {
     const picked = await open({
@@ -783,7 +966,9 @@ export function UserFilesSection({
             <button className="btn" disabled={working} onClick={pickModel}>
               {t("Aggiungi un modello…")}
             </button>
-            <span className="dim note">{t("Un file .safetensors o .gguf scaricato da te (per esempio da Civitai o Hugging Face).")}</span>
+            <span className="dim note">
+              {t("Un file .safetensors o .gguf scaricato da te per immagini o video (per esempio da Civitai o Hugging Face).")}
+            </span>
           </span>
         ) : (
           <div className="estimate">
@@ -794,7 +979,11 @@ export function UserFilesSection({
             </div>
             <div className="field">
               <label htmlFor="user-model-kind">{t("Che modello è")}</label>
-              <select id="user-model-kind" value={adding.kind} onChange={(e) => setAdding({ ...adding, kind: e.target.value as UserModelKind })}>
+              <select
+                id="user-model-kind"
+                value={adding.kind}
+                onChange={(e) => setAdding({ ...adding, kind: e.target.value as UserModelKind, extraSlots: {} })}
+              >
                 {(Object.keys(KIND_LABEL) as UserModelKind[]).map((kind) => (
                   <option key={kind} value={kind}>
                     {t(KIND_LABEL[kind])}
@@ -803,18 +992,73 @@ export function UserFilesSection({
               </select>
             </div>
             {adding.kind === "variant" && (
-              <div className="field">
-                <label htmlFor="user-model-base">{t("Di quale modello è una variante")}</label>
-                <select id="user-model-base" value={adding.base} onChange={(e) => setAdding({ ...adding, base: e.target.value })}>
-                  {bases.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.displayName}
-                      {m.ready ? "" : ` — ${t("da scaricare")}`}
-                    </option>
-                  ))}
-                </select>
-                <span className="dim note">{t("Il file sostituisce il modello di diffusione; encoder e VAE vengono da quello scelto, che va scaricato.")}</span>
-              </div>
+              <>
+                <div className="field">
+                  <label htmlFor="user-model-base">{t("Di quale modello è una variante")}</label>
+                  <select
+                    id="user-model-base"
+                    value={adding.base}
+                    onChange={(e) => setAdding({ ...adding, base: e.target.value, extraSlots: {} })}
+                  >
+                    {imageBases.length > 0 && (
+                      <optgroup label={t("Immagini")}>
+                        {imageBases.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.displayName}
+                            {m.ready ? "" : ` — ${t("da scaricare")}`}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {videoBases.length > 0 && (
+                      <optgroup label={t("Video")}>
+                        {videoBases.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {m.displayName}
+                            {m.ready ? "" : ` — ${t("da scaricare")}`}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                  <span className="dim note">
+                    {t(
+                      "Il file sostituisce il modello principale; gli altri file (encoder, VAE…) vengono dal modello base oppure puoi sceglierli qui sotto.",
+                    )}
+                  </span>
+                </div>
+                {secondarySlots.length > 0 && (
+                  <details className="field">
+                    <summary>{t("File secondari personalizzati (facoltativi)")}</summary>
+                    <div className="engine-list">
+                      {secondarySlots.map((f) => {
+                        const slot = f.slot!;
+                        const chosen = adding.extraSlots[slot];
+                        return (
+                          <div className="folder" key={slot}>
+                            <span>
+                              <strong>{SLOT_LABEL[slot] ?? slot}</strong>
+                              <span className="dim block mono">
+                                {chosen ? fileName(chosen) : `${f.file} (${f.ready ? t("pronto") : t("dal catalogo")})`}
+                              </span>
+                            </span>
+                            <span className="row">
+                              <button className="btn-link" type="button" onClick={() => pickSlotFile(slot)}>
+                                {chosen ? t("Cambia…") : t("Scegli file…")}
+                              </button>
+                              {chosen && (
+                                <button className="btn-link" type="button" onClick={() => clearSlotFile(slot)}>
+                                  {t("Togli")}
+                                </button>
+                              )}
+                            </span>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </details>
+                )}
+              </>
             )}
             <span className="row">
               <button className="btn primary" disabled={working || adding.name.trim() === "" || (adding.kind === "variant" && !adding.base)} onClick={addModel}>

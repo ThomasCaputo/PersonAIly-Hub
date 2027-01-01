@@ -58,7 +58,7 @@ export function editPrompt(target: EditTarget, instruction: string): string {
 export function fence(code: string, languageId = ""): string {
   const longest = Math.max(2, ...(code.match(/`+/g) ?? []).map((run) => run.length));
   const ticks = "`".repeat(longest + 1);
-  return `${ticks}${languageId}\n${code.replace(/\n$/, "")}\n${ticks}`;
+  return `${ticks}${languageId}\n${code.replace(/\r?\n$/, "")}\n${ticks}`;
 }
 
 /**
@@ -66,15 +66,16 @@ export function fence(code: string, languageId = ""): string {
  * risposta, oppure tutto il testo se non ce ne sono. `null` se è vuoto.
  */
 export function extractCode(reply: string): string | null {
+  const clean = reply.replace(/\r\n/g, "\n");
   const blocks: string[] = [];
   const re = /(^|\n)(`{3,}|~{3,})[^\n]*\n([\s\S]*?)\n\2[ \t]*(?=\n|$)/g;
-  for (let match = re.exec(reply); match; match = re.exec(reply)) blocks.push(match[3]);
+  for (let match = re.exec(clean); match; match = re.exec(clean)) blocks.push(match[3]);
   // Un blocco aperto e mai chiuso (risposta troncata) vale comunque.
   if (blocks.length === 0) {
-    const open = reply.match(/(^|\n)(`{3,}|~{3,})[^\n]*\n([\s\S]*)$/);
+    const open = clean.match(/(^|\n)(`{3,}|~{3,})[^\n]*\n([\s\S]*)$/);
     if (open) blocks.push(open[3]);
   }
-  const code = blocks.length > 0 ? blocks.reduce((a, b) => (b.length > a.length ? b : a)) : reply.trim();
+  const code = blocks.length > 0 ? blocks.reduce((a, b) => (b.length > a.length ? b : a)) : clean.trim();
   return code.trim() ? code : null;
 }
 

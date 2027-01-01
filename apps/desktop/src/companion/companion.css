@@ -107,6 +107,29 @@ body,
   margin-top: 6px;
 }
 
+.companion-media-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0;
+}
+
+.companion-media-btn {
+  padding: 0;
+  border: 1px solid #6d7a76;
+  border-radius: 8px;
+  background: transparent;
+  overflow: hidden;
+  cursor: pointer;
+}
+
+.companion-media-img {
+  display: block;
+  max-width: 240px;
+  max-height: 180px;
+  object-fit: contain;
+}
+
 .companion-grow {
   flex: 1;
 }

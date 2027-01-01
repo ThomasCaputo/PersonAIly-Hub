@@ -21,9 +21,9 @@ use crate::error::{Error, Result};
 pub const SHERPA_ONNX_VERSION: &str = "1.13.8";
 
 #[cfg(windows)]
-const LIBRARY: &str = "sherpa-onnx-c-api.dll";
+pub(crate) const LIBRARY: &str = "sherpa-onnx-c-api.dll";
 #[cfg(not(windows))]
-const LIBRARY: &str = "libsherpa-onnx-c-api.so";
+pub(crate) const LIBRARY: &str = "libsherpa-onnx-c-api.so";
 
 #[repr(C)]
 struct VitsConfig {
@@ -135,6 +135,19 @@ struct GeneratedAudio {
     samples: *const c_float,
     n: i32,
     sample_rate: i32,
+}
+
+#[repr(C)]
+struct GenerationConfig {
+    silence_scale: c_float,
+    speed: c_float,
+    sid: i32,
+    reference_audio: *const c_float,
+    reference_audio_len: i32,
+    reference_sample_rate: i32,
+    reference_text: *const c_char,
+    num_steps: i32,
+    extra: *const c_char,
 }
 
 // ── Riconoscimento del parlato (riconoscitore offline) ──────────────────
@@ -308,6 +321,13 @@ type CreateFn = unsafe extern "C" fn(*const TtsConfig) -> *const c_void;
 type DestroyFn = unsafe extern "C" fn(*const c_void);
 type GenerateFn =
     unsafe extern "C" fn(*const c_void, *const c_char, i32, c_float) -> *const GeneratedAudio;
+type GenerateWithConfigFn = unsafe extern "C" fn(
+    *const c_void,
+    *const c_char,
+    *const GenerationConfig,
+    *const c_void,
+    *mut c_void,
+) -> *const GeneratedAudio;
 type DestroyAudioFn = unsafe extern "C" fn(*const GeneratedAudio);
 type CreateRecognizerFn = unsafe extern "C" fn(*const RecognizerConfig) -> *const c_void;
 type DestroyRecognizerFn = unsafe extern "C" fn(*const c_void);
@@ -323,6 +343,7 @@ pub struct Library {
     create: CreateFn,
     destroy: DestroyFn,
     generate: GenerateFn,
+    generate_with_config: Option<GenerateWithConfigFn>,
     destroy_audio: DestroyAudioFn,
     create_recognizer: CreateRecognizerFn,
     destroy_recognizer: DestroyRecognizerFn,
@@ -334,6 +355,8 @@ pub struct Library {
     destroy_result: DestroyResultFn,
     // Resta caricata finché servono i puntatori qui sopra.
     _lib: libloading::Library,
+    #[cfg(unix)]
+    _deps: Vec<libloading::Library>,
 }
 
 impl Library {
@@ -357,6 +380,36 @@ impl Library {
             )
             .map_err(failed)?
             .into();
+            #[cfg(unix)]
+            let deps = {
+                // Su Linux `libsherpa-onnx-c-api.so` dipende da `libonnxruntime.so`
+                // nella stessa cartella: precaricarla con RTLD_GLOBAL evita di
+                // dipendere da `LD_LIBRARY_PATH` o dall'RPATH dell'archivio.
+                let mut loaded = Vec::new();
+                let mut ort_path = Some(dir.join("libonnxruntime.so")).filter(|p| p.is_file());
+                if ort_path.is_none()
+                    && let Ok(entries) = std::fs::read_dir(&dir)
+                {
+                    ort_path = entries
+                        .flatten()
+                        .map(|e| e.path())
+                        .find(|p| {
+                            p.is_file()
+                                && p.file_name()
+                                    .and_then(|n| n.to_str())
+                                    .is_some_and(|n| n.starts_with("libonnxruntime.so."))
+                        });
+                }
+                if let Some(ort) = ort_path
+                    && let Ok(dep) = libloading::os::unix::Library::open(
+                        Some(&ort),
+                        libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_GLOBAL,
+                    )
+                {
+                    loaded.push(dep.into());
+                }
+                loaded
+            };
             #[cfg(not(windows))]
             let lib = libloading::Library::new(&path).map_err(failed)?;
             Ok(Self {
@@ -369,6 +422,10 @@ impl Library {
                 generate: *lib
                     .get::<GenerateFn>(b"SherpaOnnxOfflineTtsGenerate\0")
                     .map_err(failed)?,
+                generate_with_config: lib
+                    .get::<GenerateWithConfigFn>(b"SherpaOnnxOfflineTtsGenerateWithConfig\0")
+                    .ok()
+                    .map(|f| *f),
                 destroy_audio: *lib
                     .get::<DestroyAudioFn>(b"SherpaOnnxDestroyOfflineTtsGeneratedAudio\0")
                     .map_err(failed)?,
@@ -397,9 +454,50 @@ impl Library {
                     .get::<DestroyResultFn>(b"SherpaOnnxDestroyOfflineRecognizerResult\0")
                     .map_err(failed)?,
                 _lib: lib,
+                #[cfg(unix)]
+                _deps: deps,
             })
         }
     }
+}
+
+/// Se `dir` ha una sola sottocartella (come negli archivi estratti) entra lì.
+fn unwrap_single_dir(dir: &Path) -> PathBuf {
+    let entries: Vec<PathBuf> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|e| e.path())
+        .collect();
+    if entries.len() == 1 && entries[0].is_dir() {
+        return entries[0].clone();
+    }
+    // Negli archivi scaricati spesso c'è solo la sottocartella del modello,
+    // oppure anche espeak-ng-data accanto ai file: entra nella sottocartella
+    // se nella radice non ci sono `.onnx` né `tokens.txt`.
+    let has_root_files = entries.iter().any(|p| {
+        p.is_file()
+            && (p.extension().is_some_and(|e| e == "onnx")
+                || p.file_name()
+                    .is_some_and(|n| n == "tokens.txt" || n == "vocab.json"))
+    });
+    if !has_root_files && let Some(sub) = entries.iter().find(|p| p.is_dir()) {
+        return sub.clone();
+    }
+    dir.to_path_buf()
+}
+
+fn find_onnx_prefix(dir: &Path, prefix: &str) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| {
+            p.is_file()
+                && p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with(prefix) && n.ends_with(".onnx"))
+        })
 }
 
 /// I file di una voce Piper: il modello, i simboli e i dati di espeak-ng.
@@ -414,20 +512,27 @@ impl PiperFiles {
     /// Cerca i file nella cartella di una voce scaricata (l'archivio ha una
     /// cartella in più, con il nome della voce).
     pub fn find(dir: &Path) -> Option<Self> {
-        let inner = std::fs::read_dir(dir)
-            .ok()?
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| p.is_dir())
-            .unwrap_or_else(|| dir.to_path_buf());
+        Self::find_with_espeak(dir, None)
+    }
+
+    pub fn find_with_espeak(dir: &Path, fallback_espeak: Option<&Path>) -> Option<Self> {
+        let inner = unwrap_single_dir(dir);
         let model = std::fs::read_dir(&inner)
             .ok()?
             .flatten()
             .map(|e| e.path())
-            .find(|p| p.extension().is_some_and(|e| e == "onnx"))?;
+            .find(|p| p.is_file() && p.extension().is_some_and(|e| e == "onnx"))?;
         let tokens = inner.join("tokens.txt");
-        let data_dir = inner.join("espeak-ng-data");
-        (tokens.is_file() && data_dir.is_dir()).then_some(Self {
+        if !tokens.is_file() {
+            return None;
+        }
+        let local_espeak = inner.join("espeak-ng-data");
+        let data_dir = if local_espeak.is_dir() {
+            local_espeak
+        } else {
+            fallback_espeak.filter(|p| p.is_dir())?.to_path_buf()
+        };
+        Some(Self {
             model,
             tokens,
             data_dir,
@@ -435,16 +540,357 @@ impl PiperFiles {
     }
 }
 
+/// I file di Pocket TTS (clonazione vocale zero-shot con audio di riferimento).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PocketFiles {
+    pub lm_flow: PathBuf,
+    pub lm_main: PathBuf,
+    pub encoder: PathBuf,
+    pub decoder: PathBuf,
+    pub text_conditioner: PathBuf,
+    pub vocab_json: PathBuf,
+    pub token_scores_json: PathBuf,
+}
+
+impl PocketFiles {
+    pub fn find(dir: &Path) -> Option<Self> {
+        let inner = unwrap_single_dir(dir);
+        let vocab_json = inner.join("vocab.json");
+        let token_scores_json = inner.join("token_scores.json");
+        if !vocab_json.is_file() || !token_scores_json.is_file() {
+            return None;
+        }
+        Some(Self {
+            lm_flow: find_onnx_prefix(&inner, "lm_flow")?,
+            lm_main: find_onnx_prefix(&inner, "lm_main")?,
+            encoder: find_onnx_prefix(&inner, "encoder")?,
+            decoder: find_onnx_prefix(&inner, "decoder")?,
+            text_conditioner: find_onnx_prefix(&inner, "text_conditioner")?,
+            vocab_json,
+            token_scores_json,
+        })
+    }
+}
+
+/// I file di un modello Kokoro (multi-voce) per sherpa-onnx.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KokoroFiles {
+    pub model: PathBuf,
+    pub voices: PathBuf,
+    pub tokens: PathBuf,
+    pub data_dir: PathBuf,
+    pub lexicon: Option<PathBuf>,
+    pub lang: Option<String>,
+}
+
+impl KokoroFiles {
+    pub fn find_with_espeak(dir: &Path, fallback_espeak: Option<&Path>) -> Option<Self> {
+        let inner = unwrap_single_dir(dir);
+        let voices = inner.join("voices.bin");
+        let tokens = inner.join("tokens.txt");
+        if !voices.is_file() || !tokens.is_file() {
+            return None;
+        }
+        let model = find_onnx_prefix(&inner, "model")?;
+        let local_espeak = inner.join("espeak-ng-data");
+        let data_dir = if local_espeak.is_dir() {
+            local_espeak
+        } else {
+            fallback_espeak.filter(|p| p.is_dir())?.to_path_buf()
+        };
+        let lexicon = std::fs::read_dir(&inner)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("lexicon") && n.ends_with(".txt"))
+            });
+        Some(Self {
+            model,
+            voices,
+            tokens,
+            data_dir,
+            lexicon,
+            lang: None,
+        })
+    }
+}
+
+/// I file di un modello Matcha (modello acustico + vocoder) per sherpa-onnx.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MatchaFiles {
+    pub acoustic_model: PathBuf,
+    pub vocoder: PathBuf,
+    pub tokens: PathBuf,
+    pub data_dir: Option<PathBuf>,
+    pub lexicon: Option<PathBuf>,
+}
+
+impl MatchaFiles {
+    pub fn find_with_espeak(dir: &Path, fallback_espeak: Option<&Path>) -> Option<Self> {
+        let inner = unwrap_single_dir(dir);
+        let tokens = inner.join("tokens.txt");
+        if !tokens.is_file() {
+            return None;
+        }
+        let files: Vec<PathBuf> = std::fs::read_dir(&inner)
+            .ok()?
+            .flatten()
+            .map(|e| e.path())
+            .collect();
+        let vocoder = files
+            .iter()
+            .find(|p| {
+                p.is_file()
+                    && p.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                        let low = n.to_ascii_lowercase();
+                        low.ends_with(".onnx")
+                            && (low.contains("vocos")
+                                || low.contains("hifigan")
+                                || low.contains("vocoder"))
+                    })
+            })?
+            .clone();
+        let acoustic_model = files
+            .iter()
+            .find(|p| p.is_file() && p.extension().is_some_and(|e| e == "onnx") && **p != vocoder)?
+            .clone();
+        let local_espeak = inner.join("espeak-ng-data");
+        let data_dir = if local_espeak.is_dir() {
+            Some(local_espeak)
+        } else {
+            fallback_espeak
+                .filter(|p| p.is_dir())
+                .map(Path::to_path_buf)
+        };
+        let lexicon = files
+            .iter()
+            .find(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .is_some_and(|n| n.starts_with("lexicon") && n.ends_with(".txt"))
+            })
+            .cloned();
+        Some(Self {
+            acoustic_model,
+            vocoder,
+            tokens,
+            data_dir,
+            lexicon,
+        })
+    }
+}
+
+/// Qualsiasi modello TTS riconosciuto da sherpa-onnx.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TtsModelFiles {
+    Vits(PiperFiles),
+    Pocket(PocketFiles),
+    Kokoro(KokoroFiles),
+    Matcha(MatchaFiles),
+}
+
+impl TtsModelFiles {
+    /// Riconosce automaticamente l'architettura TTS nella cartella.
+    pub fn find(dir: &Path, fallback_espeak: Option<&Path>) -> Option<Self> {
+        if let Some(p) = PocketFiles::find(dir) {
+            return Some(Self::Pocket(p));
+        }
+        if let Some(k) = KokoroFiles::find_with_espeak(dir, fallback_espeak) {
+            return Some(Self::Kokoro(k));
+        }
+        if let Some(m) = MatchaFiles::find_with_espeak(dir, fallback_espeak) {
+            return Some(Self::Matcha(m));
+        }
+        PiperFiles::find_with_espeak(dir, fallback_espeak).map(Self::Vits)
+    }
+
+    pub fn kind_name(&self) -> &'static str {
+        match self {
+            Self::Vits(_) => "piper",
+            Self::Pocket(_) => "pocket",
+            Self::Kokoro(_) => "kokoro",
+            Self::Matcha(_) => "matcha",
+        }
+    }
+}
+
+/// Informazioni estratte durante l'importazione di un modello Piper `.onnx` + `.onnx.json`.
+#[derive(Debug, Clone)]
+pub struct PiperImportInfo {
+    pub language: Option<String>,
+    pub num_speakers: i32,
+    pub noise: (f32, f32),
+}
+
+/// Importa un file Piper `.onnx` con il suo `.onnx.json` in `dest_dir`,
+/// generando `tokens.txt` e aggiungendo i metadati ONNX richiesti da
+/// sherpa-onnx se mancano. Non modifica i file originali.
+pub fn import_piper_onnx(
+    onnx_src: &Path,
+    json_src: &Path,
+    dest_dir: &Path,
+) -> Result<PiperImportInfo> {
+    let raw = std::fs::read_to_string(json_src)
+        .map_err(|_| Error::msg("File di configurazione .onnx.json non leggibile."))?;
+    let cfg: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|_| Error::msg("Il file .onnx.json non è un JSON valido."))?;
+    let phoneme_map = cfg
+        .get("phoneme_id_map")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| Error::msg("Nel file .onnx.json manca phoneme_id_map."))?;
+
+    let mut tokens: Vec<(i64, &str)> = Vec::with_capacity(phoneme_map.len());
+    for (phoneme, ids) in phoneme_map {
+        if let Some(id) = ids
+            .as_array()
+            .and_then(|a| a.first())
+            .and_then(|v| v.as_i64())
+        {
+            tokens.push((id, phoneme.as_str()));
+        }
+    }
+    if tokens.is_empty() {
+        return Err(Error::msg(
+            "Nel file .onnx.json non ci sono simboli (phoneme_id_map).",
+        ));
+    }
+    tokens.sort_by_key(|(id, _)| *id);
+
+    let sample_rate = cfg
+        .pointer("/audio/sample_rate")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(22_050);
+    let num_speakers = cfg
+        .get("num_speakers")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1)
+        .max(1) as i32;
+    let voice = cfg
+        .pointer("/espeak/voice")
+        .and_then(|v| v.as_str())
+        .unwrap_or("en-us");
+    let language_name = cfg
+        .pointer("/language/name_english")
+        .and_then(|v| v.as_str())
+        .unwrap_or("English");
+    let lang_code = cfg
+        .pointer("/language/family")
+        .and_then(|v| v.as_str())
+        .or_else(|| cfg.pointer("/language/code").and_then(|v| v.as_str()))
+        .map(|s| s.split(['_', '-']).next().unwrap_or(s).to_ascii_lowercase());
+    let noise_scale = cfg
+        .pointer("/inference/noise_scale")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.667) as f32;
+    let noise_w = cfg
+        .pointer("/inference/noise_w")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.8) as f32;
+
+    std::fs::create_dir_all(dest_dir)?;
+    let mut tokens_txt = String::new();
+    for (id, phoneme) in &tokens {
+        if phoneme.contains(['\n', '\r']) || phoneme.is_empty() {
+            continue;
+        }
+        tokens_txt.push_str(phoneme);
+        tokens_txt.push(' ');
+        tokens_txt.push_str(&id.to_string());
+        tokens_txt.push('\n');
+    }
+    std::fs::write(dest_dir.join("tokens.txt"), tokens_txt)?;
+
+    let file_name = onnx_src
+        .file_name()
+        .and_then(|n| n.to_str())
+        .filter(|n| n.ends_with(".onnx"))
+        .unwrap_or("model.onnx");
+    let dest_onnx = dest_dir.join(file_name);
+    std::fs::copy(onnx_src, &dest_onnx)?;
+
+    if !crate::companion::has_sherpa_metadata(&dest_onnx) {
+        let meta = [
+            ("model_type", "vits".to_string()),
+            ("comment", "piper".to_string()),
+            ("language", language_name.to_string()),
+            ("voice", voice.to_string()),
+            ("has_espeak", "1".to_string()),
+            ("n_speakers", num_speakers.to_string()),
+            ("sample_rate", sample_rate.to_string()),
+        ];
+        append_onnx_metadata(&dest_onnx, &meta)?;
+    }
+
+    Ok(PiperImportInfo {
+        language: lang_code,
+        num_speakers,
+        noise: (noise_scale, noise_w),
+    })
+}
+
+/// Appende coppie `(key, value)` al campo ripetuto `metadata_props` (campo 14,
+/// tipo 2) di un file ONNX (Protobuf `ModelProto`).
+fn append_onnx_metadata(onnx_path: &Path, entries: &[(&str, String)]) -> Result<()> {
+    use std::io::Write;
+    let mut buf = Vec::new();
+    for (key, value) in entries {
+        let mut entry = Vec::new();
+        encode_pb_string(&mut entry, 1, key.as_bytes());
+        encode_pb_string(&mut entry, 2, value.as_bytes());
+        // Campo 14 (metadata_props), wire type 2 (length-delimited): (14 << 3) | 2 = 0x72.
+        buf.push(0x72);
+        encode_pb_varint(&mut buf, entry.len() as u64);
+        buf.extend_from_slice(&entry);
+    }
+    let mut file = std::fs::OpenOptions::new().append(true).open(onnx_path)?;
+    file.write_all(&buf)?;
+    Ok(())
+}
+
+fn encode_pb_varint(out: &mut Vec<u8>, mut value: u64) {
+    loop {
+        let mut byte = (value & 0x7f) as u8;
+        value >>= 7;
+        if value != 0 {
+            byte |= 0x80;
+        }
+        out.push(byte);
+        if value == 0 {
+            break;
+        }
+    }
+}
+
+fn encode_pb_string(out: &mut Vec<u8>, field: u8, bytes: &[u8]) {
+    out.push((field << 3) | 2);
+    encode_pb_varint(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
 /// Una voce caricata.
 pub struct Voice {
     lib: Arc<Library>,
     tts: *const c_void,
-    pub files: PiperFiles,
+    pub files: TtsModelFiles,
 }
 
 fn c_path(path: &Path) -> Result<CString> {
-    CString::new(path.to_string_lossy().as_bytes())
-        .map_err(|_| Error::msg("percorso della voce non valido"))
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| Error::msg("percorso della voce non valido"))
+    }
+    #[cfg(not(unix))]
+    {
+        CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|_| Error::msg("percorso della voce non valido"))
+    }
 }
 
 impl Voice {
@@ -454,41 +900,138 @@ impl Voice {
         threads: i32,
         noise: (f32, f32),
     ) -> Result<Self> {
-        let model = c_path(&files.model)?;
-        let tokens = c_path(&files.tokens)?;
-        let data_dir = c_path(&files.data_dir)?;
+        Self::load_model(lib, TtsModelFiles::Vits(files), threads, noise)
+    }
+
+    pub fn load_model(
+        lib: Arc<Library>,
+        files: TtsModelFiles,
+        threads: i32,
+        noise: (f32, f32),
+    ) -> Result<Self> {
         let provider = CString::new("cpu").expect("senza zeri");
         // SAFETY: una struttura C fatta di puntatori, numeri e altre strutture
         // dello stesso tipo: tutta a zero vuol dire "non impostato".
         let mut config: TtsConfig = unsafe { std::mem::zeroed() };
-        config.model.vits.model = model.as_ptr();
-        config.model.vits.tokens = tokens.as_ptr();
-        config.model.vits.data_dir = data_dir.as_ptr();
-        // I valori consigliati dal modello.
-        config.model.vits.noise_scale = noise.0;
-        config.model.vits.noise_scale_w = noise.1;
-        config.model.vits.length_scale = 1.0;
+        // Tiene in vita tutte le `CString` fino al termine di `create`.
+        let mut keep: Vec<CString> = Vec::new();
+        let mut hold = |s: CString| -> *const c_char {
+            let ptr = s.as_ptr();
+            keep.push(s);
+            ptr
+        };
+        match &files {
+            TtsModelFiles::Vits(f) => {
+                config.model.vits.model = hold(c_path(&f.model)?);
+                config.model.vits.tokens = hold(c_path(&f.tokens)?);
+                config.model.vits.data_dir = hold(c_path(&f.data_dir)?);
+                config.model.vits.noise_scale = noise.0;
+                config.model.vits.noise_scale_w = noise.1;
+                config.model.vits.length_scale = 1.0;
+            }
+            TtsModelFiles::Pocket(f) => {
+                config.model.pocket.lm_flow = hold(c_path(&f.lm_flow)?);
+                config.model.pocket.lm_main = hold(c_path(&f.lm_main)?);
+                config.model.pocket.encoder = hold(c_path(&f.encoder)?);
+                config.model.pocket.decoder = hold(c_path(&f.decoder)?);
+                config.model.pocket.text_conditioner = hold(c_path(&f.text_conditioner)?);
+                config.model.pocket.vocab_json = hold(c_path(&f.vocab_json)?);
+                config.model.pocket.token_scores_json = hold(c_path(&f.token_scores_json)?);
+                config.model.pocket.voice_embedding_cache_capacity = 50;
+            }
+            TtsModelFiles::Kokoro(f) => {
+                config.model.kokoro.model = hold(c_path(&f.model)?);
+                config.model.kokoro.voices = hold(c_path(&f.voices)?);
+                config.model.kokoro.tokens = hold(c_path(&f.tokens)?);
+                config.model.kokoro.data_dir = hold(c_path(&f.data_dir)?);
+                config.model.kokoro.length_scale = 1.0;
+                if let Some(lex) = &f.lexicon {
+                    config.model.kokoro.lexicon = hold(c_path(lex)?);
+                }
+                if let Some(lang) = &f.lang
+                    && let Ok(c) = CString::new(lang.as_str())
+                {
+                    config.model.kokoro.lang = hold(c);
+                }
+            }
+            TtsModelFiles::Matcha(f) => {
+                config.model.matcha.acoustic_model = hold(c_path(&f.acoustic_model)?);
+                config.model.matcha.vocoder = hold(c_path(&f.vocoder)?);
+                config.model.matcha.tokens = hold(c_path(&f.tokens)?);
+                if let Some(dd) = &f.data_dir {
+                    config.model.matcha.data_dir = hold(c_path(dd)?);
+                }
+                if let Some(lex) = &f.lexicon {
+                    config.model.matcha.lexicon = hold(c_path(lex)?);
+                }
+                config.model.matcha.noise_scale = noise.0;
+                config.model.matcha.length_scale = 1.0;
+            }
+        }
         config.model.num_threads = threads;
         config.model.provider = provider.as_ptr();
         config.max_num_sentences = 1;
         config.silence_scale = 0.2;
         // SAFETY: le stringhe vivono fino alla fine della chiamata, che le copia.
         let tts = unsafe { (lib.create)(&config) };
+        drop(keep);
         if tts.is_null() {
-            return Err(Error::msg(
-                "La voce Piper non si carica: prova a scaricarla di nuovo.",
-            ));
+            return Err(Error::msg(match &files {
+                TtsModelFiles::Pocket(_) => {
+                    "Il modello per le voci campionate (Pocket TTS) non si carica: prova a scaricarlo di nuovo."
+                }
+                _ => "La voce Piper non si carica: prova a scaricarla di nuovo.",
+            }));
         }
         Ok(Self { lib, tts, files })
     }
 
     /// Dice `text`: campioni mono e frequenza. `speed` 1 = normale.
     pub fn speak(&self, text: &str, speed: f32) -> Result<(Vec<f32>, u32)> {
+        self.speak_with(text, speed, 0, None)
+    }
+
+    /// Come [`Voice::speak`], ma supporta `sid` (multi-voce) e audio di
+    /// riferimento per la clonazione vocale zero-shot (Pocket TTS).
+    pub fn speak_with(
+        &self,
+        text: &str,
+        speed: f32,
+        sid: i32,
+        reference: Option<(&[f32], u32)>,
+    ) -> Result<(Vec<f32>, u32)> {
         let text = CString::new(text.replace('\0', " ")).expect("zeri tolti");
+        let speed = speed.clamp(0.5, 3.0);
         // SAFETY: `tts` è valido finché esiste `self`; l'audio restituito si
         // copia e si libera subito con la funzione della libreria.
         unsafe {
-            let audio = (self.lib.generate)(self.tts, text.as_ptr(), 0, speed.clamp(0.5, 3.0));
+            let audio = if let Some(gen_cfg) = self.lib.generate_with_config {
+                let mut cfg: GenerationConfig = std::mem::zeroed();
+                cfg.silence_scale = 0.2;
+                cfg.speed = speed;
+                cfg.sid = sid;
+                let extra =
+                    CString::new("{\"max_reference_audio_len\": 15.0}").expect("senza zeri");
+                if let Some((samples, sample_rate)) = reference {
+                    cfg.reference_audio = samples.as_ptr();
+                    cfg.reference_audio_len = i32::try_from(samples.len()).unwrap_or(i32::MAX);
+                    cfg.reference_sample_rate = sample_rate as i32;
+                    cfg.extra = extra.as_ptr();
+                }
+                gen_cfg(
+                    self.tts,
+                    text.as_ptr(),
+                    &cfg,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                )
+            } else if reference.is_some() {
+                return Err(Error::msg(
+                    "Questa versione di sherpa-onnx non supporta le voci campionate.",
+                ));
+            } else {
+                (self.lib.generate)(self.tts, text.as_ptr(), sid, speed)
+            };
             if audio.is_null() {
                 return Err(Error::msg("La voce Piper non ha prodotto audio."));
             }
@@ -526,12 +1069,7 @@ impl AsrFiles {
     /// Cerca i file nella cartella del modello scaricato (l'archivio ha una
     /// cartella in più, con il nome del modello).
     pub fn find(dir: &Path) -> Option<Self> {
-        let inner = std::fs::read_dir(dir)
-            .ok()?
-            .flatten()
-            .map(|e| e.path())
-            .find(|p| p.is_dir())
-            .unwrap_or_else(|| dir.to_path_buf());
+        let inner = unwrap_single_dir(dir);
         let files: Vec<PathBuf> = std::fs::read_dir(&inner)
             .ok()?
             .flatten()
@@ -663,6 +1201,63 @@ mod tests {
         assert_eq!(size_of::<KittenConfig>(), 40);
         assert_eq!(offset_of!(TtsConfig, max_num_sentences), 424);
         assert_eq!(offset_of!(TtsConfig, silence_scale), 440);
+        assert_eq!(size_of::<GenerationConfig>(), 56);
+        assert_eq!(offset_of!(GenerationConfig, reference_audio), 16);
+        assert_eq!(offset_of!(GenerationConfig, reference_sample_rate), 28);
+        assert_eq!(offset_of!(GenerationConfig, reference_text), 32);
+        assert_eq!(offset_of!(GenerationConfig, extra), 48);
+    }
+
+    #[test]
+    fn importa_piper_onnx_e_trova_pocket() {
+        let dir = std::env::temp_dir().join(format!("voce-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src_onnx = dir.join("mia.onnx");
+        let src_json = dir.join("mia.onnx.json");
+        std::fs::write(&src_onnx, b"\x08\x07").unwrap();
+        std::fs::write(
+            &src_json,
+            r#"{
+              "audio": { "sample_rate": 22050 },
+              "espeak": { "voice": "it" },
+              "language": { "code": "it_IT", "family": "it", "name_english": "Italian" },
+              "num_speakers": 1,
+              "inference": { "noise_scale": 0.5, "noise_w": 0.4 },
+              "phoneme_id_map": { "_": [0], "a": [14] }
+            }"#,
+        )
+        .unwrap();
+        let dest = dir.join("out");
+        let info = import_piper_onnx(&src_onnx, &src_json, &dest).unwrap();
+        assert_eq!(info.language.as_deref(), Some("it"));
+        assert_eq!(info.num_speakers, 1);
+        assert!(crate::companion::has_sherpa_metadata(
+            &dest.join("mia.onnx")
+        ));
+        assert_eq!(
+            std::fs::read_to_string(dest.join("tokens.txt")).unwrap(),
+            "_ 0\na 14\n"
+        );
+
+        let pocket = dir.join("pocket");
+        std::fs::create_dir_all(&pocket).unwrap();
+        for name in [
+            "lm_flow.int8.onnx",
+            "lm_main.int8.onnx",
+            "encoder.onnx",
+            "decoder.int8.onnx",
+            "text_conditioner.onnx",
+            "vocab.json",
+            "token_scores.json",
+        ] {
+            std::fs::write(pocket.join(name), b"x").unwrap();
+        }
+        assert!(matches!(
+            TtsModelFiles::find(&pocket, None),
+            Some(TtsModelFiles::Pocket(_))
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

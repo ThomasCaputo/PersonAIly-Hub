@@ -110,12 +110,12 @@
       "editor/title": [
         {
           "command": "personailyHub.acceptProposal",
-          "when": "resourceScheme == personaily-proposta",
+          "when": "resourceScheme == personaily-proposta || personailyHub.viewingProposal",
           "group": "navigation@1"
         },
         {
           "command": "personailyHub.rejectProposal",
-          "when": "resourceScheme == personaily-proposta",
+          "when": "resourceScheme == personaily-proposta || personailyHub.viewingProposal",
           "group": "navigation@2"
         }
       ],
@@ -129,11 +129,11 @@
       "commandPalette": [
         {
           "command": "personailyHub.acceptProposal",
-          "when": "resourceScheme == personaily-proposta"
+          "when": "resourceScheme == personaily-proposta || personailyHub.viewingProposal"
         },
         {
           "command": "personailyHub.rejectProposal",
-          "when": "resourceScheme == personaily-proposta"
+          "when": "resourceScheme == personaily-proposta || personailyHub.viewingProposal"
         }
       ]
     },

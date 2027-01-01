@@ -78,33 +78,54 @@ impl SdVariant {
         Self::ALL.into_iter().find(|v| v.id() == id)
     }
 
-    /// Gli archivi della variante (Windows x64), con le impronte pubblicate
-    /// da GitHub nella release (controllate il 03-12-2026).
+    /// Gli archivi della variante per la piattaforma corrente (Windows x64 o
+    /// Linux x64), con le impronte pubblicate da GitHub nella release.
     pub fn files(self) -> &'static [EngineFile] {
-        match self {
-            Self::Cuda => &[
-                EngineFile {
-                    name: "sd-master-deb32ba-bin-win-cuda12-x64.zip",
-                    size: 429_598_486,
-                    sha256: "8ab983f1b15c181a8a9be4386f8bdd68c47f16bcfb6dc85525ab73f35f7696e9",
-                },
-                // Le librerie CUDA 12 di NVIDIA.
-                EngineFile {
-                    name: "cudart-sd-bin-win-cu12-x64.zip",
-                    size: 563_452_046,
-                    sha256: "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d",
-                },
-            ],
-            Self::Vulkan => &[EngineFile {
-                name: "sd-master-deb32ba-bin-win-vulkan-x64.zip",
-                size: 32_477_418,
-                sha256: "f30386057a6403f16870068306db672323a7394fbb0814e3730da6b728675e0c",
-            }],
-            Self::Cpu => &[EngineFile {
-                name: "sd-master-deb32ba-bin-win-cpu-x64.zip",
-                size: 20_444_925,
-                sha256: "23255f3e08455979276e7579371d4f935e526aea6b4e89488649e202e90c439b",
-            }],
+        #[cfg(target_os = "linux")]
+        {
+            match self {
+                // stable-diffusion.cpp pubblica su Linux Vulkan (copre anche
+                // le GPU NVIDIA) e solo processore, non CUDA.
+                Self::Cuda => &[],
+                Self::Vulkan => &[EngineFile {
+                    name: "sd-master-deb32ba-bin-Linux-Ubuntu-26.04-x86_64-vulkan.zip",
+                    size: 50_805_398,
+                    sha256: "d58c5b208f5308114caa05dcc2b81379597e059353768d97b74498f3b753d433",
+                }],
+                Self::Cpu => &[EngineFile {
+                    name: "sd-master-deb32ba-bin-Linux-Ubuntu-26.04-x86_64.zip",
+                    size: 37_591_861,
+                    sha256: "b009a684eb12439b2d1d54064fa777cad47253b45594b05e09fd2d2dc5fd9a70",
+                }],
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            match self {
+                Self::Cuda => &[
+                    EngineFile {
+                        name: "sd-master-deb32ba-bin-win-cuda12-x64.zip",
+                        size: 429_598_486,
+                        sha256: "8ab983f1b15c181a8a9be4386f8bdd68c47f16bcfb6dc85525ab73f35f7696e9",
+                    },
+                    // Le librerie CUDA 12 di NVIDIA.
+                    EngineFile {
+                        name: "cudart-sd-bin-win-cu12-x64.zip",
+                        size: 563_452_046,
+                        sha256: "fe20366827d357c00797eebb58244dddab7fd9a348d70090c3871004c320f38d",
+                    },
+                ],
+                Self::Vulkan => &[EngineFile {
+                    name: "sd-master-deb32ba-bin-win-vulkan-x64.zip",
+                    size: 32_477_418,
+                    sha256: "f30386057a6403f16870068306db672323a7394fbb0814e3730da6b728675e0c",
+                }],
+                Self::Cpu => &[EngineFile {
+                    name: "sd-master-deb32ba-bin-win-cpu-x64.zip",
+                    size: 20_444_925,
+                    sha256: "23255f3e08455979276e7579371d4f935e526aea6b4e89488649e202e90c439b",
+                }],
+            }
         }
     }
 
@@ -128,16 +149,45 @@ impl SdVariant {
         files: &[crate::local::update::ReleaseFile],
     ) -> Option<Vec<crate::local::update::ReleaseFile>> {
         let hash = tag.rsplit('-').next()?;
-        let find = |name: String| files.iter().find(|f| f.name == name).cloned();
-        let base = format!("sd-master-{hash}-bin-win-");
-        Some(match self {
-            Self::Cuda => vec![
-                find(format!("{base}cuda12-x64.zip"))?,
-                find("cudart-sd-bin-win-cu12-x64.zip".into())?,
-            ],
-            Self::Vulkan => vec![find(format!("{base}vulkan-x64.zip"))?],
-            Self::Cpu => vec![find(format!("{base}cpu-x64.zip"))?],
-        })
+        #[cfg(target_os = "linux")]
+        {
+            // I nomi Linux contengono la versione di Ubuntu del runner
+            // (`sd-master-<hash>-bin-Linux-Ubuntu-24.04-x86_64[-vulkan].zip`).
+            // Se ce ne sono più di uno si sceglie la versione più bassa
+            // (glibc meno recente → funziona su più distribuzioni).
+            let prefix = format!("sd-master-{hash}-bin-Linux-Ubuntu-");
+            let suffix = match self {
+                Self::Cuda => return None,
+                Self::Vulkan => "-x86_64-vulkan.zip",
+                Self::Cpu => "-x86_64.zip",
+            };
+            let mut matches: Vec<&crate::local::update::ReleaseFile> = files
+                .iter()
+                .filter(|f| {
+                    f.name
+                        .strip_prefix(&prefix)
+                        .and_then(|rest| rest.strip_suffix(suffix))
+                        .is_some_and(|ver| {
+                            !ver.is_empty() && ver.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+                        })
+                })
+                .collect();
+            matches.sort_by(|a, b| a.name.cmp(&b.name));
+            Some(vec![(*matches.first()?).clone()])
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let find = |name: String| files.iter().find(|f| f.name == name).cloned();
+            let base = format!("sd-master-{hash}-bin-win-");
+            Some(match self {
+                Self::Cuda => vec![
+                    find(format!("{base}cuda12-x64.zip"))?,
+                    find("cudart-sd-bin-win-cu12-x64.zip".into())?,
+                ],
+                Self::Vulkan => vec![find(format!("{base}vulkan-x64.zip"))?],
+                Self::Cpu => vec![find(format!("{base}cpu-x64.zip"))?],
+            })
+        }
     }
 }
 
@@ -198,10 +248,7 @@ pub fn installed(data_dir: &Path) -> Vec<InstalledSd> {
             if dir_name.ends_with(".tmp") || dir_name.starts_with('_') {
                 return None;
             }
-            let dir = entry.path();
-            let exe = [dir.join(SERVER_EXE), dir.join("bin").join(SERVER_EXE)]
-                .into_iter()
-                .find(|p| p.is_file())?;
+            let exe = crate::local::runtime::find_exe_in_dir(&entry.path(), SERVER_EXE)?;
             Some(InstalledSd {
                 variant: SdVariant::from_dir_name(&dir_name),
                 dir_name,
@@ -258,7 +305,7 @@ impl Component {
 }
 
 /// A che cosa serve un modello.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ts_rs::TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ModelUse {
     /// Creare un'immagine da una descrizione (anche con una di partenza).
@@ -270,6 +317,29 @@ pub enum ModelUse {
     Inpaint,
     /// Ingrandire con un modello ESRGAN (`sd-cli -M upscale`).
     Upscale,
+    /// Creare un video (Wan 2.2) con `sd-server /sdcpp/v1/vid_gen`.
+    CreateVideo,
+    /// Modificare un video a parole (Wan 2.1 VACE) con `sd-server /sdcpp/v1/vid_gen`.
+    EditVideo,
+}
+
+/// Parametri video di un modello del catalogo (ADR 0040, fase 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VideoDefaults {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+    /// Fotogrammi consigliati (per esempio 49 ≈ 2-3 s).
+    pub default_frames: u32,
+    /// Massimo consigliato dal modello (oltre si può andare, con avviso).
+    pub max_frames: u32,
+    /// I fotogrammi validi sono `frame_step * n + 1` (Wan: 4n + 1).
+    pub frame_step: u32,
+    /// Accetta un'immagine di partenza (`init_image`).
+    pub init_image: bool,
+    /// Accetta un ultimo fotogramma (`end_image`).
+    pub end_image: bool,
 }
 
 /// Un modello del catalogo: una famiglia in una quantizzazione.
@@ -310,6 +380,8 @@ pub struct CatalogModel {
     /// Quanto cambiare la zona dipinta, se il modello ha un valore suo
     /// (FLUX.1 Fill vuole 1: rifà tutta la zona).
     pub mask_strength: Option<f32>,
+    /// Parametri video (solo per i modelli di creazione video).
+    pub video: Option<VideoDefaults>,
 }
 
 impl CatalogModel {
@@ -351,6 +423,7 @@ impl CatalogModel {
             size_multiple: self.size_multiple,
             reference: self.reference,
             mask_strength: self.mask_strength,
+            video: self.video,
         }
     }
 }
@@ -382,6 +455,7 @@ pub struct ModelSpec {
     pub size_multiple: u32,
     pub reference: bool,
     pub mask_strength: Option<f32>,
+    pub video: Option<VideoDefaults>,
 }
 
 impl ModelSpec {
@@ -402,6 +476,12 @@ impl ModelSpec {
     /// (con la maschera sulle immagini latenti).
     pub fn can_inpaint(&self) -> bool {
         self.can(ModelUse::Inpaint) || self.can(ModelUse::CreateImage)
+    }
+
+    /// Sa continuare un video partendo dall'ultimo fotogramma.
+    pub fn can_extend_video(&self) -> bool {
+        (self.can(ModelUse::CreateVideo) || self.can(ModelUse::EditVideo))
+            && self.video.is_some_and(|v| v.init_image)
     }
 }
 
@@ -664,6 +744,127 @@ static REALESRGAN_X4: Component = hf(
     "4fa0d38905f75ac06eb49a7951b426670021be3018265fd191d2125df9d682f1",
 );
 
+// Fase 4: creare video in locale con Wan 2.2 (dimensioni e SHA-256 verificati
+// dai puntatori Git LFS su Hugging Face il 13-12-2026).
+static UMT5_XXL_Q4: Component = hf(
+    "city96/umt5-xxl-encoder-gguf",
+    "umt5-xxl-encoder-Q4_K_M.gguf",
+    TEXT,
+    "umt5-xxl-encoder-Q4_K_M.gguf",
+    3_655_145_312,
+    "17cf97a5bbbc60a646d6105b832b6f657ce904a8a1ad970e4b59df0c67584a40",
+);
+static UMT5_XXL_Q8: Component = hf(
+    "city96/umt5-xxl-encoder-gguf",
+    "umt5-xxl-encoder-Q8_0.gguf",
+    TEXT,
+    "umt5-xxl-encoder-Q8_0.gguf",
+    6_043_068_256,
+    "2521d4de0bf9e1cc6549866463ceae85e4ec3239bc6063f7488810be39033bbc",
+);
+/// Il VAE di Wan 2.2 TI2V 5B (non intercambiabile con il VAE 2.1).
+static WAN22_VAE: Component = hf(
+    "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+    "split_files/vae/wan2.2_vae.safetensors",
+    VAE,
+    "wan2.2_vae.safetensors",
+    1_409_400_960,
+    "e40321bd36b9709991dae2530eb4ac303dd168276980d3e9bc4b6e2b75fed156",
+);
+/// Il VAE di Wan 2.1 / Wan 2.2 A14B.
+static WAN21_VAE: Component = hf(
+    "Comfy-Org/Wan_2.2_ComfyUI_Repackaged",
+    "split_files/vae/wan_2.1_vae.safetensors",
+    VAE,
+    "wan_2.1_vae.safetensors",
+    253_815_318,
+    "2fc39d31359a4b0a64f55876d8ff7fa8d780956ae2cb13463b0223e15148976b",
+);
+static WAN22_TI2V_5B_Q4: Component = hf(
+    "QuantStack/Wan2.2-TI2V-5B-GGUF",
+    "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+    DIFF,
+    "Wan2.2-TI2V-5B-Q4_K_M.gguf",
+    3_433_116_000,
+    "95b19697b7f98e65b0a543640e9ca7b4dfec32e2a6e3731e8e10708be52655e2",
+);
+static WAN22_TI2V_5B_Q8: Component = hf(
+    "QuantStack/Wan2.2-TI2V-5B-GGUF",
+    "Wan2.2-TI2V-5B-Q8_0.gguf",
+    DIFF,
+    "Wan2.2-TI2V-5B-Q8_0.gguf",
+    5_400_179_040,
+    "57bece983817ab2f957546683bb670f13be7d99022d45674840cd999a050ea8f",
+);
+static WAN22_T2V_14B_HIGH_Q4: Component = hf(
+    "QuantStack/Wan2.2-T2V-A14B-GGUF",
+    "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
+    DIFF,
+    "Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf",
+    9_650_090_496,
+    "e0c490c6e316fd91ff52034e4ca66b825717e33ff11624585c0ccfcb5d410c59",
+);
+static WAN22_T2V_14B_LOW_Q4: Component = hf(
+    "QuantStack/Wan2.2-T2V-A14B-GGUF",
+    "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
+    DIFF,
+    "Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
+    9_650_090_496,
+    "091a5bae02e14aa016bc9b10a7892efda4c629346b81c5dcebbe30ea2ac8923a",
+);
+static WAN22_T2V_14B_HIGH_Q8: Component = hf(
+    "QuantStack/Wan2.2-T2V-A14B-GGUF",
+    "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q8_0.gguf",
+    DIFF,
+    "Wan2.2-T2V-A14B-HighNoise-Q8_0.gguf",
+    15_404_970_496,
+    "e15fecd4ce8f7effe1c4d9ab2c51d37b071bf3dd8b7f1b73e9fc27ac28f6820a",
+);
+static WAN22_T2V_14B_LOW_Q8: Component = hf(
+    "QuantStack/Wan2.2-T2V-A14B-GGUF",
+    "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q8_0.gguf",
+    DIFF,
+    "Wan2.2-T2V-A14B-LowNoise-Q8_0.gguf",
+    15_404_970_496,
+    "71574f62260f3ba305c31085c922a2b1b6672dbfdbe07717c066688ea56966fc",
+);
+
+// Fase 5: modificare video in locale con Wan 2.1 VACE (dimensioni e SHA-256
+// verificati dai puntatori Git LFS su Hugging Face il 13-12-2026). Condividono
+// l'encoder `umt5-xxl` e `wan_2.1_vae.safetensors` già presenti nel catalogo.
+static WAN21_VACE_1_3B_Q4: Component = hf(
+    "calcuis/wan-1.3b-gguf",
+    "wan2.1-vace-1.3b-q4_k_m.gguf",
+    DIFF,
+    "wan2.1-vace-1.3b-q4_k_m.gguf",
+    1_520_837_312,
+    "bee9f9289e98b1f9a0a68c791228f9286d1fccfdd1408bc3a13be727572b22ab",
+);
+static WAN21_VACE_1_3B_Q8: Component = hf(
+    "calcuis/wan-1.3b-gguf",
+    "wan2.1-vace-1.3b-q8_0.gguf",
+    DIFF,
+    "wan2.1-vace-1.3b-q8_0.gguf",
+    2_369_289_920,
+    "28eac76977716fc0ae5a63ea7082bf809ef7ce94c56a0df3c0ca5f228b328281",
+);
+static WAN21_VACE_14B_Q4: Component = hf(
+    "QuantStack/Wan2.1_14B_VACE-GGUF",
+    "Wan2.1_14B_VACE-Q4_K_M.gguf",
+    DIFF,
+    "Wan2.1_14B_VACE-Q4_K_M.gguf",
+    11_639_453_600,
+    "d03b2280e996172e55d91e8c41cc8a0c28fd89afc6ddbdb0572caa97fd8cc5a6",
+);
+static WAN21_VACE_14B_Q8: Component = hf(
+    "QuantStack/Wan2.1_14B_VACE-GGUF",
+    "Wan2.1_14B_VACE-Q8_0.gguf",
+    DIFF,
+    "Wan2.1_14B_VACE-Q8_0.gguf",
+    18_663_274_400,
+    "3c5e7ff7718e65df4940a0dbf4dcd986e0f63f6e46ee2b397a7173f3461fb0f8",
+);
+
 const APACHE: &str = "Apache 2.0";
 
 /// Z-Image Turbo: veloce (9 passi), 6 GB per tutta la catena in Q4.
@@ -693,6 +894,7 @@ const fn z_image(
         quality,
         reference: false,
         mask_strength: None,
+        video: None,
     }
 }
 
@@ -722,6 +924,7 @@ const fn flux_schnell(
         quality,
         reference: false,
         mask_strength: None,
+        video: None,
     }
 }
 
@@ -751,6 +954,7 @@ const fn qwen_image(
         quality,
         reference: false,
         mask_strength: None,
+        video: None,
     }
 }
 
@@ -782,6 +986,7 @@ const fn qwen_edit(
         quality,
         reference: true,
         mask_strength: None,
+        video: None,
     }
 }
 
@@ -814,6 +1019,7 @@ const fn kontext(
         quality,
         reference: true,
         mask_strength: None,
+        video: None,
     }
 }
 
@@ -844,10 +1050,138 @@ const fn flux_fill(
         quality,
         reference: false,
         mask_strength: Some(1.0),
+        video: None,
     }
 }
 
-/// I modelli proposti (ADR 0040, fase 1: creare immagini).
+/// Wan 2.2 TI2V 5B: crea video dal testo, da un'immagine o tra primo e ultimo
+/// fotogramma; entra anche su schede di fascia media (12–16 GB con offload).
+const fn wan_ti2v_5b(
+    id: &'static str,
+    quant: &'static str,
+    slots: &'static [(&'static str, &'static Component)],
+    quality: u8,
+) -> CatalogModel {
+    CatalogModel {
+        id,
+        name: "Wan 2.2 TI2V 5B",
+        quant,
+        recipe: "wan22-ti2v-5b",
+        uses: &[ModelUse::CreateVideo],
+        slots,
+        license: APACHE,
+        license_url: "https://huggingface.co/Wan-AI/Wan2.2-TI2V-5B",
+        commercial: true,
+        steps: 20,
+        cfg: 5.0,
+        negative: true,
+        base_side: 640,
+        max_megapixels: 0.95,
+        size_multiple: 32,
+        fast: true,
+        quality,
+        reference: false,
+        mask_strength: None,
+        video: Some(VideoDefaults {
+            width: 832,
+            height: 480,
+            fps: 24,
+            default_frames: 49,
+            max_frames: 121,
+            frame_step: 4,
+            init_image: true,
+            end_image: true,
+        }),
+    }
+}
+
+/// Wan 2.2 T2V A14B: modello MoE (alto + basso rumore) di alta qualità per PC
+/// con molta memoria (24 GB o più, oppure con offload in RAM).
+const fn wan_t2v_14b(
+    id: &'static str,
+    quant: &'static str,
+    slots: &'static [(&'static str, &'static Component)],
+    quality: u8,
+) -> CatalogModel {
+    CatalogModel {
+        id,
+        name: "Wan 2.2 T2V A14B",
+        quant,
+        recipe: "wan22-t2v",
+        uses: &[ModelUse::CreateVideo],
+        slots,
+        license: APACHE,
+        license_url: "https://huggingface.co/Wan-AI/Wan2.2-T2V-A14B",
+        commercial: true,
+        steps: 20,
+        cfg: 3.5,
+        negative: true,
+        base_side: 640,
+        max_megapixels: 0.95,
+        size_multiple: 16,
+        fast: false,
+        quality,
+        reference: false,
+        mask_strength: None,
+        video: Some(VideoDefaults {
+            width: 832,
+            height: 480,
+            fps: 16,
+            default_frames: 49,
+            max_frames: 81,
+            frame_step: 4,
+            init_image: false,
+            end_image: false,
+        }),
+    }
+}
+
+/// Wan 2.1 VACE: modifica stile e contenuto di un video tramite `control_frames`
+/// e `vace_strength`. La versione 1.3B entra anche su GPU da 8–12 GB; la 14B è
+/// per PC con 24 GB o più di VRAM (o con offload in RAM).
+const fn wan_vace(
+    id: &'static str,
+    name: &'static str,
+    quant: &'static str,
+    license_url: &'static str,
+    slots: &'static [(&'static str, &'static Component)],
+    fast: bool,
+    quality: u8,
+) -> CatalogModel {
+    CatalogModel {
+        id,
+        name,
+        quant,
+        recipe: "wan21-vace",
+        uses: &[ModelUse::EditVideo],
+        slots,
+        license: APACHE,
+        license_url,
+        commercial: true,
+        steps: 20,
+        cfg: 5.0,
+        negative: true,
+        base_side: 640,
+        max_megapixels: 0.95,
+        size_multiple: 16,
+        fast,
+        quality,
+        reference: true,
+        mask_strength: None,
+        video: Some(VideoDefaults {
+            width: 832,
+            height: 480,
+            fps: 16,
+            default_frames: 49,
+            max_frames: 81,
+            frame_step: 4,
+            init_image: true,
+            end_image: true,
+        }),
+    }
+}
+
+/// I modelli proposti (ADR 0040).
 pub static CATALOG: &[CatalogModel] = &[
     z_image(
         "z-image-turbo-q4_k",
@@ -942,6 +1276,7 @@ pub static CATALOG: &[CatalogModel] = &[
         quality: 1,
         reference: false,
         mask_strength: None,
+        video: None,
     },
     qwen_edit(
         "qwen-image-edit-2511-q4_k_m",
@@ -1030,7 +1365,102 @@ pub static CATALOG: &[CatalogModel] = &[
         quality: 1,
         reference: false,
         mask_strength: None,
+        video: None,
     },
+    wan_ti2v_5b(
+        "wan22-ti2v-5b-q4_k_m",
+        "Q4_K_M",
+        &[
+            ("diffusion_model", &WAN22_TI2V_5B_Q4),
+            ("t5xxl", &UMT5_XXL_Q4),
+            ("vae", &WAN22_VAE),
+        ],
+        1,
+    ),
+    wan_ti2v_5b(
+        "wan22-ti2v-5b-q8_0",
+        "Q8_0",
+        &[
+            ("diffusion_model", &WAN22_TI2V_5B_Q8),
+            ("t5xxl", &UMT5_XXL_Q8),
+            ("vae", &WAN22_VAE),
+        ],
+        2,
+    ),
+    wan_t2v_14b(
+        "wan22-t2v-a14b-q4_k_m",
+        "Q4_K_M",
+        &[
+            ("diffusion_model", &WAN22_T2V_14B_LOW_Q4),
+            ("high_noise_diffusion_model", &WAN22_T2V_14B_HIGH_Q4),
+            ("t5xxl", &UMT5_XXL_Q4),
+            ("vae", &WAN21_VAE),
+        ],
+        3,
+    ),
+    wan_t2v_14b(
+        "wan22-t2v-a14b-q8_0",
+        "Q8_0",
+        &[
+            ("diffusion_model", &WAN22_T2V_14B_LOW_Q8),
+            ("high_noise_diffusion_model", &WAN22_T2V_14B_HIGH_Q8),
+            ("t5xxl", &UMT5_XXL_Q8),
+            ("vae", &WAN21_VAE),
+        ],
+        4,
+    ),
+    wan_vace(
+        "wan21-vace-1.3b-q4_k_m",
+        "Wan 2.1 VACE 1.3B",
+        "Q4_K_M",
+        "https://huggingface.co/Wan-AI/Wan2.1-VACE-1.3B",
+        &[
+            ("diffusion_model", &WAN21_VACE_1_3B_Q4),
+            ("t5xxl", &UMT5_XXL_Q4),
+            ("vae", &WAN21_VAE),
+        ],
+        true,
+        1,
+    ),
+    wan_vace(
+        "wan21-vace-1.3b-q8_0",
+        "Wan 2.1 VACE 1.3B",
+        "Q8_0",
+        "https://huggingface.co/Wan-AI/Wan2.1-VACE-1.3B",
+        &[
+            ("diffusion_model", &WAN21_VACE_1_3B_Q8),
+            ("t5xxl", &UMT5_XXL_Q8),
+            ("vae", &WAN21_VAE),
+        ],
+        true,
+        2,
+    ),
+    wan_vace(
+        "wan21-vace-14b-q4_k_m",
+        "Wan 2.1 VACE 14B",
+        "Q4_K_M",
+        "https://huggingface.co/Wan-AI/Wan2.1-VACE-14B",
+        &[
+            ("diffusion_model", &WAN21_VACE_14B_Q4),
+            ("t5xxl", &UMT5_XXL_Q4),
+            ("vae", &WAN21_VAE),
+        ],
+        false,
+        3,
+    ),
+    wan_vace(
+        "wan21-vace-14b-q8_0",
+        "Wan 2.1 VACE 14B",
+        "Q8_0",
+        "https://huggingface.co/Wan-AI/Wan2.1-VACE-14B",
+        &[
+            ("diffusion_model", &WAN21_VACE_14B_Q8),
+            ("t5xxl", &UMT5_XXL_Q8),
+            ("vae", &WAN21_VAE),
+        ],
+        false,
+        4,
+    ),
 ];
 
 pub fn catalog_model(id: &str) -> Option<&'static CatalogModel> {
@@ -1097,12 +1527,20 @@ pub struct MemoryNeed {
 /// Per ingrandire con ESRGAN: si lavora a riquadri piccoli (128 pixel), la
 /// memoria non cresce con l'immagine.
 const UPSCALE_COMPUTE: u64 = 1024 * 1024 * 1024;
+/// Calcolo video per megapixel e fotogramma latente (fattore temporale ~4×)
+/// con VAE intero e con VAE a riquadri (stima da tarare su misure reali).
+const VIDEO_COMPUTE_PER_MP_LATENT: u64 = 720 * 1024 * 1024;
+const VIDEO_TILED_PER_MP_LATENT: u64 = 260 * 1024 * 1024;
 
-/// La stima per un modello e una grandezza d'immagine. Le immagini di un
-/// lavoro si fanno una dopo l'altra: il numero non conta. I modelli che
-/// ricevono l'immagine da modificare come riferimento lavorano su due
-/// immagini: il calcolo raddoppia (stima, da tarare con le misure).
+/// La stima per un modello e una grandezza d'immagine (o, per i modelli video,
+/// alla durata consigliata dal modello). Le immagini di un lavoro si fanno una
+/// dopo l'altra: il numero non conta. I modelli che ricevono l'immagine da
+/// modificare come riferimento lavorano su due immagini: il calcolo raddoppia
+/// (stima, da tarare con le misure).
 pub fn memory_need(model: &ModelSpec, width: u32, height: u32) -> MemoryNeed {
+    if let Some(video) = model.video {
+        return video_memory_need(model, width, height, video.default_frames);
+    }
     let weights = model.download_bytes();
     if model.can(ModelUse::Upscale) {
         let need = weights + UPSCALE_COMPUTE;
@@ -1125,10 +1563,40 @@ pub fn memory_need(model: &ModelSpec, width: u32, height: u32) -> MemoryNeed {
     }
 }
 
+/// La stima di memoria per un lavoro video di `(width, height, frames)`:
+/// cresce con i megapixel e con i fotogrammi latenti (`frames / 4`), senza
+/// limiti fissi legati a un PC in particolare (ADR 0040).
+pub fn video_memory_need(model: &ModelSpec, width: u32, height: u32, frames: u32) -> MemoryNeed {
+    let weights = model.download_bytes();
+    let megapixels = f64::from(width) * f64::from(height) / 1_000_000.0;
+    let latent_frames = (f64::from(frames.max(1)) / 4.0).max(1.0);
+    let factor = if model.reference { 1.35 } else { 1.0 };
+    let scale = megapixels * latent_frames * factor;
+    let compute = COMPUTE_BASE + (VIDEO_COMPUTE_PER_MP_LATENT as f64 * scale) as u64;
+    let tiled = COMPUTE_BASE + (VIDEO_TILED_PER_MP_LATENT as f64 * scale) as u64;
+    MemoryNeed {
+        gpu_bytes: weights + compute,
+        tiled_gpu_bytes: weights + tiled,
+        offload_gpu_bytes: model.largest_component() + tiled,
+        offload_ram_bytes: weights,
+    }
+}
+
 /// Dimensioni arrotondate al multiplo del modello, almeno un multiplo.
 pub fn align(value: u32, multiple: u32) -> u32 {
     let multiple = multiple.max(1);
     ((value + multiple / 2) / multiple).max(1) * multiple
+}
+
+/// Fotogrammi arrotondati alla forma `step * n + 1` voluta dai modelli video
+/// (per Wan: `4n + 1`, minimo 5 fotogrammi).
+pub fn align_video_frames(frames: u32, step: u32) -> u32 {
+    let step = step.max(1);
+    if frames <= step + 1 {
+        return step + 1;
+    }
+    let n = (frames - 1 + step / 2) / step;
+    n.max(1) * step + 1
 }
 
 // ── Il server ───────────────────────────────────────────────────────────
@@ -1241,6 +1709,23 @@ impl RemoteJob {
         items.sort_by_key(|(index, _)| *index);
         Ok(items.into_iter().map(|(_, bytes)| bytes).collect())
     }
+
+    /// Il video restituito da `/sdcpp/v1/vid_gen` (AVI MJPEG), decodificato.
+    pub fn video_bytes(&self) -> Result<Vec<u8>> {
+        use base64::Engine;
+        let result = self
+            .result
+            .as_ref()
+            .ok_or_else(|| Error::msg("sd-server non ha restituito nessun video."))?;
+        let data = result
+            .get("b64_json")
+            .and_then(Value::as_str)
+            .or_else(|| result.pointer("/video/b64_json").and_then(Value::as_str))
+            .ok_or_else(|| Error::msg("sd-server ha restituito un video vuoto."))?;
+        base64::engine::general_purpose::STANDARD
+            .decode(data.trim())
+            .map_err(|e| Error::msg(format!("video di sd-server non valido: {e}")))
+    }
 }
 
 impl SdServer {
@@ -1258,9 +1743,14 @@ impl SdServer {
         }
         // La chiave passa da un file, letto all'avvio e poi cancellato: tra
         // gli argomenti la vedrebbe chiunque elenchi i processi.
-        std::fs::create_dir_all(tmp_dir)?;
+        crate::instance::ensure_private_dir(tmp_dir)?;
         let key_file = tmp_dir.join(format!("sd-server-{port}.key"));
-        std::fs::write(&key_file, &key)?;
+        let _ = std::fs::remove_file(&key_file);
+        {
+            use std::io::Write;
+            let mut kf = crate::instance::create_private_file(&key_file)?;
+            kf.write_all(key.as_bytes())?;
+        }
         // Si cancella anche se l'avvio viene interrotto a metà (lavoro fermato).
         let _key_guard = RemoveOnDrop(key_file.clone());
         let log = File::create(log_path)?;
@@ -1275,13 +1765,8 @@ impl SdServer {
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(crate::local::runtime::CREATE_NO_WINDOW);
-        let spawned = cmd.spawn();
-        let mut child = match spawned {
-            Ok(child) => child,
-            Err(e) => {
-                return Err(e.into());
-            }
-        };
+        crate::local::runtime::configure_unix_engine(&mut cmd, &config.exe, None);
+        let mut child = crate::local::runtime::spawn_engine(cmd)?;
         #[cfg(windows)]
         let job = {
             let mut job = None;
@@ -1337,8 +1822,22 @@ impl SdServer {
 
     /// Manda un lavoro di immagini e restituisce il suo identificatore.
     pub async fn submit_image(&self, http: &reqwest::Client, body: &Value) -> Result<String> {
+        self.submit_job(http, "/sdcpp/v1/img_gen", body).await
+    }
+
+    /// Manda un lavoro video (`/sdcpp/v1/vid_gen`) e restituisce l'id.
+    pub async fn submit_video(&self, http: &reqwest::Client, body: &Value) -> Result<String> {
+        self.submit_job(http, "/sdcpp/v1/vid_gen", body).await
+    }
+
+    async fn submit_job(
+        &self,
+        http: &reqwest::Client,
+        endpoint: &str,
+        body: &Value,
+    ) -> Result<String> {
         let response = http
-            .post(self.url("/sdcpp/v1/img_gen"))
+            .post(self.url(endpoint))
             .bearer_auth(&self.key)
             .json(body)
             .timeout(Duration::from_secs(60))
@@ -1478,7 +1977,9 @@ pub async fn list_devices(exe: &Path) -> Result<Vec<Device>> {
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(crate::local::runtime::CREATE_NO_WINDOW);
-    let output = tokio::time::timeout(Duration::from_secs(60), cmd.output())
+    crate::local::runtime::configure_unix_engine(&mut cmd, exe, None);
+    let child = crate::local::runtime::spawn_engine(cmd)?;
+    let output = tokio::time::timeout(Duration::from_secs(60), child.wait_with_output())
         .await
         .map_err(|_| Error::msg("sd-server non ha elencato i dispositivi in tempo."))??;
     Ok(parse_devices(&String::from_utf8_lossy(&output.stdout)))
@@ -1538,7 +2039,14 @@ pub(crate) async fn upscale(
         .kill_on_drop(true);
     #[cfg(windows)]
     cmd.creation_flags(crate::local::runtime::CREATE_NO_WINDOW);
-    let mut child = cmd.spawn()?;
+    crate::local::runtime::configure_unix_engine(&mut cmd, cli, None);
+    let mut child = crate::local::runtime::spawn_engine(cmd)?;
+    #[cfg(windows)]
+    let _job = {
+        let mut job = None;
+        crate::local::runtime::bind_to_job(&mut job, &child);
+        job
+    };
     let mut stdout = child.stdout.take().expect("stdout richiesto");
     let mut buffer = [0u8; 4096];
     let mut pending = String::new();
@@ -1659,6 +2167,86 @@ pub fn image_body(request: &ImageRequest<'_>) -> Value {
     body
 }
 
+/// Ciò che si chiede per un video locale (`POST /sdcpp/v1/vid_gen`).
+#[derive(Debug, Clone)]
+pub struct VideoRequest<'a> {
+    pub model: &'a ModelSpec,
+    pub prompt: &'a str,
+    pub negative_prompt: &'a str,
+    pub width: u32,
+    pub height: u32,
+    pub video_frames: u32,
+    pub fps: u32,
+    pub seed: i64,
+    pub steps: u32,
+    pub cfg: f32,
+    pub vae_tiling: bool,
+    /// Primo fotogramma facoltativo (PNG o JPEG) e quanto cambiarlo (0-1).
+    pub init_image: Option<(&'a [u8], f32)>,
+    /// Ultimo fotogramma facoltativo (PNG o JPEG) per interpolazione.
+    pub end_image: Option<&'a [u8]>,
+    /// Fotogrammi di controllo per Wan VACE (PNG).
+    pub control_frames: Vec<&'a [u8]>,
+    /// Forza del condizionamento VACE (0-2, tipicamente 0.85–1.0).
+    pub vace_strength: Option<f32>,
+    pub loras: &'a [(String, f32)],
+}
+
+/// Il corpo di `POST /sdcpp/v1/vid_gen`. Chiede AVI MJPEG (nativo in
+/// `sd-server`, senza ffmpeg), che il nucleo converte poi in MP4 H.264.
+pub fn video_body(request: &VideoRequest<'_>) -> Value {
+    use base64::Engine;
+    let models: serde_json::Map<String, Value> = request
+        .model
+        .slots
+        .iter()
+        .map(|s| (s.slot.clone(), Value::String(s.file_id.clone())))
+        .collect();
+    let mut body = json!({
+        "prompt": request.prompt,
+        "negative_prompt": request.negative_prompt,
+        "width": request.width,
+        "height": request.height,
+        "video_frames": request.video_frames,
+        "fps": request.fps,
+        "seed": request.seed,
+        "preview": "proj",
+        "preview_interval": 1,
+        "output_format": "avi",
+        "sample_params": {
+            "sample_steps": request.steps,
+            "guidance": { "txt_cfg": request.cfg },
+        },
+        "vae_tiling_params": { "enabled": request.vae_tiling },
+        "model": { "recipe": request.model.recipe, "models": models },
+    });
+    let b64 = |bytes: &[u8]| Value::String(base64::engine::general_purpose::STANDARD.encode(bytes));
+    if let Some((image, strength)) = request.init_image {
+        body["init_image"] = b64(image);
+        body["strength"] = json!(strength.clamp(0.0, 1.0));
+    }
+    if let Some(end) = request.end_image {
+        body["end_image"] = b64(end);
+    }
+    if !request.control_frames.is_empty() {
+        body["control_frames"] =
+            Value::Array(request.control_frames.iter().map(|f| b64(f)).collect());
+    }
+    if let Some(vace) = request.vace_strength {
+        body["vace_strength"] = json!(vace.clamp(0.0, 2.0));
+    }
+    if !request.loras.is_empty() {
+        body["lora"] = Value::Array(
+            request
+                .loras
+                .iter()
+                .map(|(path, weight)| json!({ "path": path, "multiplier": weight, "is_high_noise": false }))
+                .collect(),
+        );
+    }
+    body
+}
+
 // ── PNG ─────────────────────────────────────────────────────────────────
 
 /// Larghezza e altezza di un PNG, dall'intestazione.
@@ -1721,8 +2309,14 @@ fn crc32(bytes: &[u8]) -> u32 {
 pub fn thumbnail(png_bytes: &[u8], max_side: u32) -> Result<Vec<u8>> {
     let invalid = |e: &dyn std::fmt::Display| Error::msg(format!("immagine non leggibile: {e}"));
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
-    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    decoder.set_transformations(
+        png::Transformations::EXPAND | png::Transformations::STRIP_16,
+    );
     let mut reader = decoder.read_info().map_err(|e| invalid(&e))?;
+    let (hdr_w, hdr_h) = (reader.info().width, reader.info().height);
+    if hdr_w == 0 || hdr_h == 0 || hdr_w > crate::picture::MAX_SIDE || hdr_h > crate::picture::MAX_SIDE {
+        return Err(Error::msg("dimensioni dell'immagine non valide o troppo grandi"));
+    }
     let mut buffer = vec![
         0;
         reader
@@ -1730,7 +2324,7 @@ pub fn thumbnail(png_bytes: &[u8], max_side: u32) -> Result<Vec<u8>> {
             .ok_or_else(|| Error::msg("immagine troppo grande"))?
     ];
     let info = reader.next_frame(&mut buffer).map_err(|e| invalid(&e))?;
-    let channels = match info.color_type {
+    let channels: usize = match info.color_type {
         png::ColorType::Grayscale => 1,
         png::ColorType::GrayscaleAlpha => 2,
         png::ColorType::Rgb => 3,
@@ -1741,19 +2335,19 @@ pub fn thumbnail(png_bytes: &[u8], max_side: u32) -> Result<Vec<u8>> {
     let scale = (f64::from(max_side) / f64::from(width.max(height))).min(1.0);
     let out_w = ((f64::from(width) * scale).round() as u32).max(1);
     let out_h = ((f64::from(height) * scale).round() as u32).max(1);
-    let mut out = vec![0u8; (out_w * out_h * 3) as usize];
+    let mut out = vec![0u8; (out_w as usize) * (out_h as usize) * 3];
     for y in 0..out_h {
-        let y0 = y * height / out_h;
-        let y1 = ((y + 1) * height / out_h).max(y0 + 1);
+        let y0 = ((u64::from(y) * u64::from(height)) / u64::from(out_h)) as u32;
+        let y1 = (((u64::from(y + 1) * u64::from(height)) / u64::from(out_h)) as u32).max(y0 + 1);
         for x in 0..out_w {
-            let x0 = x * width / out_w;
-            let x1 = ((x + 1) * width / out_w).max(x0 + 1);
+            let x0 = ((u64::from(x) * u64::from(width)) / u64::from(out_w)) as u32;
+            let x1 = (((u64::from(x + 1) * u64::from(width)) / u64::from(out_w)) as u32).max(x0 + 1);
             let mut sum = [0u32; 3];
             let mut n = 0u32;
             for sy in y0..y1 {
                 for sx in x0..x1 {
-                    let at = ((sy * width + sx) * channels) as usize;
-                    let px = &buffer[at..at + channels as usize];
+                    let at = ((sy as usize) * (width as usize) + (sx as usize)) * channels;
+                    let px = &buffer[at..at + channels];
                     let rgb = if channels >= 3 {
                         [px[0], px[1], px[2]]
                     } else {
@@ -1840,14 +2434,24 @@ mod tests {
             file("sd-master-abc1234-bin-win-cuda12-x64.zip"),
             file("cudart-sd-bin-win-cu12-x64.zip"),
             file("sd-master-abc1234-bin-win-vulkan-x64.zip"),
+            file("sd-master-abc1234-bin-Linux-Ubuntu-24.04-x86_64-vulkan.zip"),
         ];
         let tag = "master-1200-abc1234";
-        assert_eq!(
-            SdVariant::Cuda.release_files(tag, &files).map(|f| f.len()),
-            Some(2)
-        );
-        assert!(SdVariant::Vulkan.release_files(tag, &files).is_some());
-        assert!(SdVariant::Cpu.release_files(tag, &files).is_none());
+        #[cfg(target_os = "linux")]
+        {
+            assert!(SdVariant::Cuda.release_files(tag, &files).is_none());
+            assert!(SdVariant::Vulkan.release_files(tag, &files).is_some());
+            assert!(SdVariant::Cpu.release_files(tag, &files).is_none());
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            assert_eq!(
+                SdVariant::Cuda.release_files(tag, &files).map(|f| f.len()),
+                Some(2)
+            );
+            assert!(SdVariant::Vulkan.release_files(tag, &files).is_some());
+            assert!(SdVariant::Cpu.release_files(tag, &files).is_none());
+        }
     }
 
     #[test]
@@ -2008,5 +2612,90 @@ mod tests {
 
         let thumb = thumbnail(&png_bytes, 2).unwrap();
         assert_eq!(png_size(&thumb), Some((2, 1)));
+    }
+
+    #[test]
+    fn catalogo_video_e_corpo_vid_gen() {
+        let m5b = catalog_model("wan22-ti2v-5b-q4_k_m").unwrap().spec();
+        assert!(m5b.can(ModelUse::CreateVideo));
+        let v = m5b.video.expect("parametri video");
+        assert_eq!((v.width, v.height, v.fps), (832, 480, 24));
+        assert!(v.init_image && v.end_image);
+
+        let m14b = catalog_model("wan22-t2v-a14b-q4_k_m").unwrap().spec();
+        assert!(
+            m14b.slots
+                .iter()
+                .any(|s| s.slot == "high_noise_diffusion_model")
+        );
+        assert!(
+            video_memory_need(&m5b, 832, 480, 81).gpu_bytes
+                > video_memory_need(&m5b, 832, 480, 25).gpu_bytes
+        );
+        assert_eq!(align_video_frames(1, 4), 5);
+        assert_eq!(align_video_frames(48, 4), 49);
+        assert_eq!(align_video_frames(50, 4), 49);
+        assert_eq!(align_video_frames(80, 4), 81);
+
+        let body = video_body(&VideoRequest {
+            model: &m5b,
+            prompt: "onde sulla spiaggia",
+            negative_prompt: "sfocato",
+            width: 832,
+            height: 480,
+            video_frames: 49,
+            fps: 24,
+            seed: 7,
+            steps: 20,
+            cfg: 5.0,
+            vae_tiling: true,
+            init_image: Some((b"start", 0.8)),
+            end_image: Some(b"end"),
+            control_frames: Vec::new(),
+            vace_strength: None,
+            loras: &[],
+        });
+        assert_eq!(body["model"]["recipe"], "wan22-ti2v-5b");
+        assert_eq!(body["video_frames"], 49);
+        assert_eq!(body["fps"], 24);
+        assert_eq!(body["output_format"], "avi");
+        assert_eq!(body["init_image"], "c3RhcnQ=");
+        assert_eq!(body["end_image"], "ZW5k");
+        assert!(body.get("control_frames").is_none());
+
+        let vace = catalog_model("wan21-vace-1.3b-q4_k_m").unwrap().spec();
+        assert!(vace.can(ModelUse::EditVideo));
+        assert!(vace.can_extend_video());
+        assert!(m5b.can_extend_video());
+        assert!(!m14b.can_extend_video());
+        let vace_body = video_body(&VideoRequest {
+            model: &vace,
+            prompt: "stile acquerello",
+            negative_prompt: "",
+            width: 832,
+            height: 480,
+            video_frames: 17,
+            fps: 16,
+            seed: 9,
+            steps: 20,
+            cfg: 5.0,
+            vae_tiling: true,
+            init_image: None,
+            end_image: None,
+            control_frames: vec![b"f1", b"f2"],
+            vace_strength: Some(0.85),
+            loras: &[],
+        });
+        assert_eq!(vace_body["model"]["recipe"], "wan21-vace");
+        assert_eq!(vace_body["control_frames"][0], "ZjE=");
+        assert_eq!(vace_body["control_frames"][1], "ZjI=");
+        assert!((vace_body["vace_strength"].as_f64().unwrap() - 0.85).abs() < 1e-4);
+
+        let job = RemoteJob {
+            status: "completed".into(),
+            result: Some(json!({ "b64_json": "UklGRg==", "output_format": "avi" })),
+            ..Default::default()
+        };
+        assert_eq!(job.video_bytes().unwrap(), b"RIFF");
     }
 }

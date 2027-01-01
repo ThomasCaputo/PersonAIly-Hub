@@ -21,7 +21,10 @@ const MarkdownRenderer = memo(function MarkdownRenderer({ text }: { text: string
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath, remarkLineBreaks]}
         rehypePlugins={[rehypeKatex, rehypeHighlight]}
-        components={{ a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink> }}
+        components={{
+          a: ({ href, children }) => <ExternalLink href={href}>{children}</ExternalLink>,
+          img: ({ src, alt }) => <SafeImage src={src} alt={alt} />,
+        }}
       >
         {normalizeMath(text)}
       </ReactMarkdown>
@@ -72,11 +75,29 @@ function ExternalLink({ href, children }: { href?: string; children: ReactNode }
     api.openExternal(href).catch((e) => showAlert(String(e)));
   };
 
+  const onAuxClick = (event: MouseEvent) => {
+    event.preventDefault();
+    if (event.button === 1) void openIt(event);
+  };
+
   return (
-    <a href={href} title={href} onClick={openIt}>
+    <a href={href} title={href} rel="noopener noreferrer" onClick={openIt} onAuxClick={onAuxClick}>
       {children}
     </a>
   );
+}
+
+/**
+ * Blocca immagini remote `http(s):` nei messaggi Markdown per evitare tracking
+ * pixel o esfiltrazione automatica di dati dal contesto.
+ */
+function SafeImage({ src, alt }: { src?: string; alt?: string }) {
+  if (!src) return null;
+  const local = /^(data:image\/|blob:|asset:|https?:\/\/asset\.localhost\/)/i.test(src);
+  if (!local) {
+    return <span className="link-disabled">{alt ? `[${alt}]` : "[img]"}</span>;
+  }
+  return <img src={src} alt={alt ?? ""} loading="lazy" />;
 }
 
 /**
@@ -85,15 +106,14 @@ function ExternalLink({ href, children }: { href?: string; children: ReactNode }
  * prima forma nella seconda, lasciando intatto il codice.
  */
 export function normalizeMath(text: string): string {
-  // Le parti di indice dispari sono codice (blocchi ``` o `in linea`).
-  return text
-    .split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/g)
-    .map((part, index) =>
-      index % 2 === 1
-        ? part
-        : part
-            .replace(/\\\[([\s\S]+?)\\\]/g, (_, formula) => `\n$$\n${formula.trim()}\n$$\n`)
-            .replace(/\\\(([\s\S]+?)\\\)/g, (_, formula) => `$${formula.trim()}$`),
-    )
-    .join("");
+  // Salta blocchi recintati (3+ backtick o tilde) e codice in linea, convertendo
+  // solo le formule nel testo normale.
+  return text.replace(
+    /(`{3,})[\s\S]*?(?:\1|$)|(~{3,})[\s\S]*?(?:\2|$)|(`+)[^`\n]*?\3|\\\[([\s\S]+?)\\\]|\\\(([\s\S]+?)\\\)/g,
+    (match, _bt, _tl, _inl, displayFormula: string | undefined, inlineFormula: string | undefined) => {
+      if (displayFormula !== undefined) return `\n$$\n${displayFormula.trim()}\n$$\n`;
+      if (inlineFormula !== undefined) return `$${inlineFormula.trim()}$`;
+      return match;
+    },
+  );
 }

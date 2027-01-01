@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api, onVoiceEvent } from "../api";
 import { t } from "../i18n";
-import { matchesShortcut, releasesShortcut, shortcutLabel } from "../voice";
+import { isCharacterOnlyShortcut, matchesShortcut, releasesShortcut, shortcutLabel } from "../voice";
 
 /** Come va il microfono. */
 export type MicState = "idle" | "starting" | "recording" | "transcribing";
@@ -94,8 +94,16 @@ export function MicButton({ disabled, shortcut, onText, onError, onNotice }: Pro
   // La scorciatoia, tenuta premuta in qualsiasi punto della finestra.
   useEffect(() => {
     if (!shortcut) return;
+    const charOnly = isCharacterOnlyShortcut(shortcut);
     const down = (e: KeyboardEvent) => {
       if (e.repeat || !matchesShortcut(e, shortcut)) return;
+      if (
+        charOnly &&
+        e.target instanceof Element &&
+        e.target.closest('input, textarea, select, [contenteditable="true"]')
+      ) {
+        return;
+      }
       e.preventDefault();
       heldByKey.current = true;
       void press();
@@ -119,6 +127,14 @@ export function MicButton({ disabled, shortcut, onText, onError, onNotice }: Pro
       window.removeEventListener("keydown", down);
       window.removeEventListener("keyup", up);
       window.removeEventListener("blur", blur);
+      if (heldByKey.current) {
+        heldByKey.current = false;
+        releaseWanted.current = false;
+        if (stateRef.current === "recording" || stateRef.current === "starting") {
+          change("idle");
+          api.cancelDictation().catch(() => {});
+        }
+      }
     };
     // `press` e `release` leggono lo stato dai riferimenti: basta la scorciatoia.
     // eslint-disable-next-line react-hooks/exhaustive-deps
